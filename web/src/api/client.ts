@@ -3,6 +3,7 @@
 import type {
   CharacterCard,
   CharacterSheet,
+  CreatePresetWikiRequest,
   CreateSessionRequest,
   CreateSessionResponse,
   DiceRollResponse,
@@ -193,6 +194,17 @@ export const listPresetWikis = (ruleset?: string) =>
   request<PresetWikiSummary[]>(
     ruleset ? `/api/preset-wikis?ruleset=${encodeURIComponent(ruleset)}` : '/api/preset-wikis',
   )
+
+export const createPresetWiki = (body: CreatePresetWikiRequest) =>
+  request<PresetWikiSummary>('/api/preset-wikis', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const deletePresetWiki = (presetId: string) =>
+  request<{ ok: boolean }>(`/api/preset-wikis/${encodeURIComponent(presetId)}`, {
+    method: 'DELETE',
+  })
 
 export const importPresetWikiToSession = (
   sessionId: string,

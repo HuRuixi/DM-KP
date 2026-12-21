@@ -54,6 +54,13 @@ def get_styles_dir() -> Path:
     return p
 
 
+def get_user_preset_wikis_dir() -> Path:
+    """用户自定义预埋世界观 Wiki 目录（<data_dir>/trpg/preset_wikis）。"""
+    p = get_trpg_dir() / "preset_wikis"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def get_trpg_store() -> TRPGStore:
     """构造指向当前数据目录的 TRPGStore。"""
     return TRPGStore(get_trpg_dir() / "sessions")

@@ -18,6 +18,7 @@ from ..deps import (
     get_client,
     get_session_lock,
     get_trpg_store,
+    get_user_preset_wikis_dir,
     get_work_store,
     public_session_payload,
     require_client,
@@ -183,7 +184,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         from trpg.preset_wikis import build_world_wiki_from_preset
 
         try:
-            wiki = build_world_wiki_from_preset(preset_wiki_id)
+            wiki = build_world_wiki_from_preset(preset_wiki_id, extra_dir=get_user_preset_wikis_dir())
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -577,6 +578,7 @@ def import_preset_wiki_to_session(session_id: str, body: ImportPresetWikiRequest
                 state.wiki,
                 body.preset_wiki_id.strip(),
                 mode=mode,  # type: ignore[arg-type]
+                extra_dir=get_user_preset_wikis_dir(),
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

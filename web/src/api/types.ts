@@ -174,6 +174,18 @@ export interface PresetWikiSummary {
   description: string
   page_count: number
   categories: string[]
+  builtin?: boolean
+}
+
+export interface CreatePresetWikiRequest {
+  id?: string
+  title?: string
+  ruleset?: string
+  description?: string
+  content?: string
+  raw_json?: string
+  work_id?: string
+  use_llm?: boolean
 }
 
 export interface CreateSessionRequest {

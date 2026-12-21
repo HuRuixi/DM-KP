@@ -526,6 +526,26 @@ def test_preset_wikis_and_campaign_prep_api():
     assert r_imp.json()["added"] >= 5
     assert r_imp.json()["total_pages"] >= 10
 
+    # 5. 大厅入口：玩家新增自定义预埋 Wiki（文本建库）并删除（内置不可删）
+    r_add = client.post(
+        "/api/preset-wikis",
+        json={
+            "title": "蒸汽雾都自定义设定",
+            "ruleset": "coc7",
+            "description": "玩家自建的维多利亚蒸汽背景。",
+            "content": "蒸汽与煤烟笼罩着旧城运河。\n\n### 核心法则\n发条机械需定期校准。",
+        },
+    )
+    assert r_add.status_code == 200
+    custom_id = r_add.json()["id"]
+    assert r_add.json()["builtin"] is False
+    assert custom_id in {p["id"] for p in client.get("/api/preset-wikis").json()}
+    # 内置不可删
+    assert client.delete("/api/preset-wikis/coc7_mythos").status_code == 400
+    # 自定义可删
+    assert client.delete(f"/api/preset-wikis/{custom_id}").status_code == 200
+    assert custom_id not in {p["id"] for p in client.get("/api/preset-wikis").json()}
+
 
 # -------------------- 入口 --------------------
 
