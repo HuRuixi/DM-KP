@@ -58,6 +58,10 @@ export interface WorkDocument {
   doc_stale: boolean
   doc_change_mode: string
   setting_stale: boolean
+  understanding?: string
+  has_reference?: boolean
+  reference_title?: string
+  active_style?: string
 }
 
 export interface SnapshotItem {
@@ -98,6 +102,10 @@ export interface StudioWiki {
   doc_stale: boolean
   doc_change_mode: string
   setting_stale: boolean
+  understanding?: string
+  has_reference?: boolean
+  reference_title?: string
+  active_style?: string
 }
 
 export interface LintIssue {
@@ -368,3 +376,288 @@ export const runCouncil = (workId: string, text?: string) =>
     method: 'POST',
     body: JSON.stringify({ text }),
   })
+
+/* -------------------- 理解对齐 / 同人参考 / 二重身风格 -------------------- */
+
+export interface ReferenceWork {
+  title: string
+  author: string
+  genre: string
+  summary: string
+  characters: Array<Record<string, unknown>>
+  world_rules: Array<Record<string, unknown>>
+  tone: string
+  sources: string[]
+}
+
+export interface WritingStyleSkill {
+  author: string
+  style_summary: string
+  language_traits: string[]
+  narrative_prefs: string[]
+  sentence_rhythm: string
+  tone: string
+  vocabulary: string[]
+  exemplar_snippets: string[]
+  source_note: string
+}
+
+export interface ResearchBrief {
+  topic: string
+  search_queries: string[]
+  facts: string[]
+  real_world_prototypes: string[]
+  sources: string[]
+}
+
+export interface PlotOutline {
+  plot_direction: string
+  style_notes: string
+  scene_beats: string[]
+  characters_involved: string[]
+}
+
+export interface RedteamIssue {
+  aspect: string
+  description: string
+  suggestion: string
+}
+
+export interface RedteamReport {
+  issues: RedteamIssue[]
+  revision_plan: string
+  user_feedback: string
+}
+
+export interface SimulationBeat {
+  event: {
+    description: string
+    location: string
+    participants: string[]
+    effects: string[]
+  }
+  state_changes: Array<{ target: string; field: string; value: string; reason: string }>
+  dramatic_score: number
+  rationale: string
+}
+
+export interface SimulationResult {
+  beats: SimulationBeat[]
+  depth: number
+  lines_explored: number
+  lines_pruned: number
+}
+
+export interface CollabLanguageResult {
+  research_brief: ResearchBrief
+  plot_outline: PlotOutline
+  draft_text: string
+  violations: Violation[]
+  iterations: number
+  is_valid: boolean
+}
+
+export interface CoCreationTurn {
+  turn_index: number
+  user_prompt: string
+  generated_text: string
+  edited_text: string
+  final_text: string
+  is_edited: boolean
+  violations: Violation[]
+  created_at: string
+  edited_at: string
+}
+
+export interface CoCreationSessionData {
+  base_context: string
+  turns: CoCreationTurn[]
+  story_text: string
+  turn_count: number
+}
+
+export const generateUnderstanding = (workId: string, source: 'document' | 'setting' = 'document') =>
+  request<{ understanding: string }>(`/api/studio/works/${enc(workId)}/understanding`, {
+    method: 'POST',
+    body: JSON.stringify({ source }),
+  })
+
+export const saveUnderstanding = (workId: string, understanding: string) =>
+  request<{ understanding: string }>(`/api/studio/works/${enc(workId)}/understanding`, {
+    method: 'PUT',
+    body: JSON.stringify({ understanding }),
+  })
+
+export const getReference = (workId: string) =>
+  request<{ reference: ReferenceWork | null; context: string }>(
+    `/api/studio/works/${enc(workId)}/reference`,
+  )
+
+export const retrieveReference = (workId: string, work_title: string, hint = '') =>
+  request<{ reference: ReferenceWork; context: string }>(
+    `/api/studio/works/${enc(workId)}/reference/retrieve`,
+    { method: 'POST', body: JSON.stringify({ work_title, hint }) },
+  )
+
+export const extractReference = (workId: string, text: string) =>
+  request<{ reference: ReferenceWork; context: string }>(
+    `/api/studio/works/${enc(workId)}/reference/extract`,
+    { method: 'POST', body: JSON.stringify({ text }) },
+  )
+
+export const deleteReference = (workId: string) =>
+  request<{ ok: boolean }>(`/api/studio/works/${enc(workId)}/reference`, { method: 'DELETE' })
+
+export const listStyles = () =>
+  request<{ authors: string[]; styles: WritingStyleSkill[] }>('/api/studio/styles')
+
+export const distillStyle = (
+  workId: string,
+  body: {
+    author: string
+    source: 'document' | 'selected' | 'custom'
+    text?: string
+    source_note?: string
+    activate?: boolean
+  },
+) =>
+  request<{ skill: WritingStyleSkill; active_style: string }>(
+    `/api/studio/works/${enc(workId)}/styles/distill`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+
+export const setActiveStyle = (workId: string, author: string) =>
+  request<{ active_style: string }>(`/api/studio/works/${enc(workId)}/style/active`, {
+    method: 'PUT',
+    body: JSON.stringify({ author }),
+  })
+
+export const deleteStyle = (author: string) =>
+  request<{ ok: boolean }>(`/api/studio/styles/${enc(author)}`, { method: 'DELETE' })
+
+/* -------------------- 协作流水线与世界推演 -------------------- */
+
+export const collabSimulate = (
+  workId: string,
+  body: {
+    context?: string
+    research_brief?: ResearchBrief
+    user_background?: string
+    depth?: number
+    branching?: number
+    beam?: number
+  },
+) =>
+  request<{ simulation: SimulationResult; context_text: string }>(
+    `/api/studio/works/${enc(workId)}/collab/simulate`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+
+export const collabResearch = (
+  workId: string,
+  body: { context?: string; user_queries?: string[] },
+) =>
+  request<{ research_brief: ResearchBrief }>(`/api/studio/works/${enc(workId)}/collab/research`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const collabPlot = (
+  workId: string,
+  body: {
+    context?: string
+    research_brief: ResearchBrief
+    user_background?: string
+    mode?: 'continue' | 'rewrite'
+    simulation?: string
+  },
+) =>
+  request<{ plot_outline: PlotOutline }>(`/api/studio/works/${enc(workId)}/collab/plot`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const collabLanguage = (
+  workId: string,
+  body: {
+    context?: string
+    research_brief: ResearchBrief
+    plot_outline: PlotOutline
+    user_plot_guidance?: string
+    mode?: 'continue' | 'rewrite'
+  },
+) =>
+  request<CollabLanguageResult>(`/api/studio/works/${enc(workId)}/collab/language`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const collabRedteam = (
+  workId: string,
+  body: { context?: string; draft: string; user_feedback: string },
+) =>
+  request<{ redteam_report: RedteamReport }>(`/api/studio/works/${enc(workId)}/collab/redteam`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const collabRevise = (
+  workId: string,
+  body: {
+    context?: string
+    draft: string
+    redteam_report: RedteamReport
+    user_feedback?: string
+  },
+) =>
+  request<{ draft_text: string; violations: Violation[]; is_valid: boolean }>(
+    `/api/studio/works/${enc(workId)}/collab/revise`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+
+export const collabAppend = (workId: string, text: string) =>
+  request<WorkDocument>(`/api/studio/works/${enc(workId)}/collab/append`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+
+/* -------------------- 共创续写 -------------------- */
+
+export const getCoCreation = (workId: string) =>
+  request<CoCreationSessionData>(`/api/studio/works/${enc(workId)}/cocreation`)
+
+export const resetCoCreation = (workId: string) =>
+  request<CoCreationSessionData>(`/api/studio/works/${enc(workId)}/cocreation/reset`, {
+    method: 'POST',
+  })
+
+export const runCoCreationTurn = (
+  workId: string,
+  body: { user_prompt: string; mode?: 'continue' | 'rewrite'; use_research?: boolean },
+) =>
+  request<{ turn: CoCreationTurn; session: CoCreationSessionData }>(
+    `/api/studio/works/${enc(workId)}/cocreation/turn`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+
+export const editCoCreationTurn = (workId: string, turnIndex: number, edited_text: string) =>
+  request<{ edited: boolean; session: CoCreationSessionData }>(
+    `/api/studio/works/${enc(workId)}/cocreation/turns/${turnIndex}`,
+    { method: 'PUT', body: JSON.stringify({ edited_text }) },
+  )
+
+export const regenerateCoCreationTurn = (
+  workId: string,
+  turnIndex: number,
+  use_research = false,
+) =>
+  request<{ turn: CoCreationTurn; session: CoCreationSessionData }>(
+    `/api/studio/works/${enc(workId)}/cocreation/turns/${turnIndex}/regenerate`,
+    { method: 'POST', body: JSON.stringify({ use_research }) },
+  )
+
+export const applyCoCreation = (workId: string, clear_after = false) =>
+  request<{ document: WorkDocument; session: CoCreationSessionData }>(
+    `/api/studio/works/${enc(workId)}/cocreation/apply`,
+    { method: 'POST', body: JSON.stringify({ clear_after }) },
+  )

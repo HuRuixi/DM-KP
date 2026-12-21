@@ -17,14 +17,17 @@
 - **世界 Wiki 抽屉**：跑团过程中自动/手动增量维护，支持浏览、编辑、沉淀导出回作品库（`WorkStore`）。
 
 ### 🛠️ 写作工坊 Studio（`/studio/*`）
-原写作助理核心工具已合并进 Web 平台：
+原写作助理全部核心能力已整合进 Web 平台：
 - 作品库管理（新建/切换/重命名/删除）
 - 主文本 / 设定文本双通道编辑与 `.docx` 上传下载
 - 手动快照（创建/恢复/删除）
+- **三智能体协作流水线 + 世界推演 + 红队审校**：ResearchAgent 联网调研 → 可选 WorldSimulationAgent 束搜索推演 → PlotAgent 情节编排 → LanguageAgent 成文校验 → RedteamAgent 打回挑刺与修订循环 → 一键追加定稿
+- **共创续写（CoCreation）**：多轮对话式共创，支持逐轮编辑（修改自动纳入后续上下文）、重生成最新轮、一键同步至正文
+- **设定注入（理解对齐 / 同人模式 / 二重身风格）**：`UnderstandingAgent` 理解纠偏、`ReferenceAgent` 原著检索/提炼、`DistillationAgent` + `SkillStore` 风格蒸馏与激活，自动注入全部写作工具与协作/共创流程
 - 世界 Wiki 全流程（生成、主文本增量更新、天意干预、对话维护、体检与批量修复、整本 Markdown 可逆编辑、单页 CRUD）
 - 写作工具：设定评价、续写、优化、文生图提示词、集群审议
 
-> 暂未合入 Studio v1 的能力（留作未来规划）：三智能体协作流水线、共创续写、世界推演。原有 Streamlit 入口 `app.py` / `trpg_app.py` 仍保留可用。
+> 原有 Streamlit 入口 `app.py` / `trpg_app.py` 仍保留可用。
 
 ---
 
@@ -95,11 +98,11 @@ DM-KP/
 │   └── fake_llm.py           # 离线模拟 LLM（测试与演示）
 ├── src/writing_assistant/    # 原写作助理核心引擎（新增 chat_completion_stream）
 ├── data/modules/             # 原创模组 JSON（纳入 git）
-├── tests/                    # 无 Key / 无外网测试脚本（共 136 个用例）
+├── tests/                    # 无 Key / 无外网测试脚本（共 139 个用例）
 │   ├── test_basic.py         # 82 个基础与旧功能回归测试
 │   ├── test_trpg_engine.py   # 38 个规则集/流式协议/会话引擎测试
 │   ├── test_server.py        # 9 个 FastAPI/SSE/锁/脱敏集成测试
-│   └── test_studio_api.py    # 7 个写作工坊 API 测试
+│   └── test_studio_api.py    # 10 个写作工坊 API 测试
 ├── app.py / trpg_app.py      # 保留的原 Streamlit 入口
 └── 启动跑团平台.bat          # Windows 一键启动脚本
 ```

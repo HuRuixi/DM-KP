@@ -327,6 +327,55 @@ class FakeLLMClient:
             return model_class(title="离线设定")
         if cls_name == "PlotOutline":
             return model_class(plot_direction="离线演示情节走向", scene_beats=["引入", "发现线索", "冲突升级"])
+        if cls_name == "ResearchBrief":
+            return model_class(
+                topic="离线演示调研主题",
+                search_queries=["示例检索词"],
+                facts=["离线演示模式下返回的示例背景事实。"],
+                real_world_prototypes=["示例原型"],
+                sources=[],
+            )
+        if cls_name == "RedteamReport":
+            return model_class(
+                issues=[{"aspect": "节奏", "description": "中段过渡略显仓促", "suggestion": "补充环境与心理过渡描写"}],
+                revision_plan="按审稿意见补足中段细节并收紧结尾。",
+                user_feedback="离线演示反馈",
+            )
+        if cls_name == "ReferenceWork":
+            return model_class(
+                title="离线参考作品",
+                author="示例作者",
+                genre="奇幻/悬疑",
+                summary="离线演示模式提炼的参考设定摘要。",
+                tone="克制冷静",
+            )
+        if cls_name == "WritingStyleSkill":
+            return model_class(
+                author="离线风格",
+                style_summary="短句紧凑、意象克制、节奏张弛有度。",
+                language_traits=["偏好具体感官动词", "少用空泛形容词"],
+                narrative_prefs=["第三人称有限视角"],
+                sentence_rhythm="长短句交替，关键处以短句收束",
+                tone="冷峻克制",
+                vocabulary=["阴影", "回响", "微光"],
+                exemplar_snippets=["灯火摇曳了一下，门后的脚步声骤然停住。"],
+            )
+        if cls_name == "SceneBeatProposal":
+            return model_class(
+                beats=[
+                    {
+                        "event": {
+                            "description": "主角在昏暗走廊中发现异常记号",
+                            "location": "前厅走廊",
+                            "participants": [],
+                            "effects": ["获得新线索"],
+                        },
+                        "state_changes": [],
+                        "dramatic_score": 8,
+                        "rationale": "离线演示推演节拍，自然推进悬念。",
+                    }
+                ]
+            )
 
         # 通用兜底：尝试无参构造
         try:

@@ -1,14 +1,15 @@
 """写作工坊（Studio）REST API 路由（前缀 /api/studio）。
 
-v1 范围（普通 JSON/表单请求，无流式）：
+完整写作引擎能力（普通 JSON/表单请求）：
 - 作品管理（WorkStore）：列表 / 新建 / 激活 / 重命名 / 删除
 - 主文本与设定文本：GET / PUT document_text 与 setting_text
 - .docx 上传 / 下载（DocxIO）
 - 快照管理：列表 / 创建 / 恢复 / 删除
 - 世界 wiki：生成 / 按主文本更新 / 天意干预（按设定文本更新）/ 对话维护 / 体检 / 批量修复 / Markdown 可逆编辑 / 页面 CRUD
-- 写作工具：设定评价、续写、优化、文生图提示词、集群审议
-
-暂不纳入 v1：三智能体协作流水线、共创续写、世界推演。
+- 上下文注入：理解对齐（UnderstandingAgent）、同人模式（ReferenceWork）、二重身风格（WritingStyleSkill / SkillStore）
+- 写作工具：设定评价、续写、优化、文生图提示词、集群审议（均自动注入 reference/style/understanding）
+- 三智能体协作流水线：Research → 可选世界推演（WorldSimulation）→ Plot → Language → Redteam 打回修改循环
+- 共创续写（CoCreationSession）：多轮对话式共创、轮次编辑记录与一键同步至正文
 """
 
 import io  # noqa: F401 - 保留便于后续扩展
@@ -26,12 +27,25 @@ from writing_assistant.agents import (
     ContinuationAgent,
     ImagePromptAgent,
     SettingFeedbackAgent,
+    UnderstandingAgent,
     WritingOptimizer,
 )
+from writing_assistant.cocreation_agent import CoCreationSession
+from writing_assistant.collaborative_agents import CollaborativeWritingPipeline
 from writing_assistant.council_agents import EditorCouncilAgent
 from writing_assistant.docx_io import DocxIO
 from writing_assistant.llm_client import LLMError
 from writing_assistant.memory import DocumentMemory
+from writing_assistant.models import (
+    PlotOutline,
+    RedteamReport,
+    ReferenceWork,
+    ResearchBrief,
+    WritingStyleSkill,
+)
+from writing_assistant.reference_agent import ReferenceAgent
+from writing_assistant.simulation_agent import WorldSimulationAgent
+from writing_assistant.style_distiller import DistillationAgent, SkillStore
 from writing_assistant.work_store import WorkStore
 from writing_assistant.world_wiki import WIKI_CATEGORIES, WikiPage, WorldWiki
 from writing_assistant.world_wiki_agent import LintIssue, WorldWikiAgent
@@ -57,6 +71,71 @@ def get_client() -> Any:
 def get_work_store() -> WorkStore:
     """基于当前数据根目录构造 WorkStore（复用 server.deps.get_work_store）。"""
     return deps.get_work_store()
+
+
+def get_skill_store() -> SkillStore:
+    """基于当前数据根目录构造二重身风格库 SkillStore。"""
+    return SkillStore(base_dir=deps.get_styles_dir())
+
+
+def _resolve_injection_context(
+    memory: DocumentMemory,
+    understanding_override: str = "",
+    style_author_override: Optional[str] = None,
+    use_reference: bool = True,
+    use_style: bool = True,
+) -> tuple[str, str, str]:
+    """统一解析 (understanding, reference_ctx, style_ctx) 上下文注入段。"""
+    understanding = (understanding_override or "").strip() or (memory.understanding or "").strip()
+    reference_ctx = (
+        ReferenceAgent.to_context(memory.reference_work)
+        if use_reference and memory.reference_work is not None
+        else ""
+    )
+    style_ctx = ""
+    if use_style:
+        author = (
+            style_author_override.strip()
+            if style_author_override is not None
+            else str(memory.metadata.get("active_style", "")).strip()
+        )
+        if author:
+            skill = get_skill_store().load(author)
+            if skill is not None:
+                style_ctx = DistillationAgent.to_context(skill)
+    return understanding, reference_ctx, style_ctx
+
+
+def _load_cocreation(memory: DocumentMemory) -> CoCreationSession:
+    """从 memory.metadata 恢复共创会话，不存在则以当前正文初始化。"""
+    raw = memory.metadata.get("cocreation")
+    if isinstance(raw, dict) and "turns" in raw:
+        try:
+            return CoCreationSession.from_dict(raw)
+        except Exception:
+            pass
+    return CoCreationSession(base_context=memory.document_text)
+
+
+def _save_cocreation(memory: DocumentMemory, session: CoCreationSession) -> None:
+    """将共创会话写回 memory.metadata。"""
+    memory.metadata["cocreation"] = session.to_dict()
+
+
+def _serialize_cocreation(session: CoCreationSession) -> Dict[str, Any]:
+    return {
+        "base_context": session.base_context,
+        "turns": [
+            {
+                **t.model_dump(),
+                "final_text": t.final_text,
+                "is_edited": t.is_edited,
+            }
+            for t in session.turns
+        ],
+        "story_text": session.story_text(),
+        "turn_count": len(session.turns),
+    }
 
 
 def _require_llm_client() -> Any:
@@ -128,6 +207,10 @@ def _serialize_document(entry: Dict[str, Any], memory: DocumentMemory) -> Dict[s
         "doc_stale": doc_stale,
         "doc_change_mode": doc_mode,
         "setting_stale": setting_stale,
+        "understanding": memory.understanding or "",
+        "has_reference": memory.reference_work is not None,
+        "reference_title": memory.reference_work.title if memory.reference_work is not None else "",
+        "active_style": str(memory.metadata.get("active_style", "") or ""),
     }
 
 
@@ -170,6 +253,10 @@ def _serialize_wiki(memory: DocumentMemory) -> Dict[str, Any]:
         "doc_stale": doc_stale,
         "doc_change_mode": doc_mode,
         "setting_stale": setting_stale,
+        "understanding": memory.understanding or "",
+        "has_reference": memory.reference_work is not None,
+        "reference_title": memory.reference_work.title if memory.reference_work is not None else "",
+        "active_style": str(memory.metadata.get("active_style", "") or ""),
     }
 
 
@@ -840,9 +927,12 @@ def tool_setting_feedback(work_id: str, body: FeedbackToolRequest) -> Dict[str, 
     text = (body.setting_text if body.setting_text is not None else memory.setting_text).strip()
     if not text:
         raise HTTPException(status_code=400, detail="设定文本为空，请先输入或保存设定文本。")
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
     client = _require_llm_client()
     agent = SettingFeedbackAgent(client)
-    feedback = _call_llm(lambda: agent.run(text, understanding=body.understanding))
+    feedback = _call_llm(
+        lambda: agent.run(text, understanding=understanding, reference=reference_ctx, style=style_ctx)
+    )
     memory.record("setting_feedback", input_summary=f"{len(text)} 字", output_summary=f"{len(feedback)} 字")
     store.save_work(work_id, memory)
     return {"feedback": feedback}
@@ -860,6 +950,7 @@ def tool_continue(work_id: str, body: ContinueToolRequest) -> Dict[str, Any]:
     )
     if not context:
         raise HTTPException(status_code=400, detail="主文本为空，无法续写。")
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
     client = _require_llm_client()
     agent = ContinuationAgent(
         client,
@@ -869,7 +960,9 @@ def tool_continue(work_id: str, body: ContinueToolRequest) -> Dict[str, Any]:
     result = _call_llm(
         lambda: agent.run(
             context=context,
-            understanding=body.understanding,
+            understanding=understanding,
+            reference=reference_ctx,
+            style=style_ctx,
             temperature=body.temperature,
         )
     )
@@ -895,6 +988,7 @@ def tool_optimize(work_id: str, body: OptimizeToolRequest) -> Dict[str, Any]:
     if not selected:
         raise HTTPException(status_code=400, detail="请选择或输入需要优化的段落。")
     doc_context = memory.document_text if body.use_document_context else ""
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
     client = _require_llm_client()
     optimizer = WritingOptimizer(
         client,
@@ -905,7 +999,9 @@ def tool_optimize(work_id: str, body: OptimizeToolRequest) -> Dict[str, Any]:
         lambda: optimizer.run(
             selected_text=selected,
             document_context=doc_context,
-            understanding=body.understanding,
+            understanding=understanding,
+            reference=reference_ctx,
+            style=style_ctx,
             temperature=body.temperature,
         )
     )
@@ -937,6 +1033,7 @@ def tool_image_prompts(work_id: str, body: ImagePromptsToolRequest) -> Dict[str,
     )
     if not text:
         raise HTTPException(status_code=400, detail="没有可用于生成图片提示词的文本。")
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
     client = _require_llm_client()
     agent = ImagePromptAgent(client)
     prompts = _call_llm(
@@ -945,7 +1042,9 @@ def tool_image_prompts(work_id: str, body: ImagePromptsToolRequest) -> Dict[str,
             image_type=body.image_type,
             target_model=body.target_model,
             count=body.count,
-            understanding=body.understanding,
+            understanding=understanding,
+            reference=reference_ctx,
+            style=style_ctx,
         )
     )
     memory.record("image_prompts", input_summary=f"{body.image_type}/{body.target_model}", output_summary=f"{len(prompts)} 条")
@@ -961,9 +1060,595 @@ def tool_council(work_id: str, body: CouncilToolRequest) -> Dict[str, Any]:
     text = (body.text if body.text is not None and body.text.strip() else memory.document_text).strip()
     if not text:
         raise HTTPException(status_code=400, detail="没有可供集群审议的文本。")
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
     client = _require_llm_client()
     agent = EditorCouncilAgent(client)
-    report = _call_llm(lambda: agent.run(text=text, understanding=body.understanding))
+    report = _call_llm(
+        lambda: agent.run(
+            text=text,
+            understanding=understanding,
+            reference=reference_ctx,
+            style=style_ctx,
+        )
+    )
     memory.record("editor_council", input_summary=f"{len(text)} 字", output_summary=f"评分 {report.overall_score}/10")
     store.save_work(work_id, memory)
     return report.model_dump()
+
+
+# -------------------- 理解对齐 / 同人模式 / 二重身风格 --------------------
+
+
+class UnderstandingGenerateRequest(BaseModel):
+    source: Literal["document", "setting"] = "document"
+
+
+class UnderstandingUpdateRequest(BaseModel):
+    understanding: str = ""
+
+
+class ReferenceRetrieveRequest(BaseModel):
+    work_title: str = Field(..., min_length=1)
+    hint: str = ""
+
+
+class ReferenceExtractRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+
+
+class ReferenceUpdateRequest(BaseModel):
+    reference: ReferenceWork
+
+
+class StyleDistillRequest(BaseModel):
+    author: str = Field(..., min_length=1)
+    source: Literal["document", "selected", "custom"] = "document"
+    text: str = ""
+    source_note: str = ""
+    activate: bool = True
+
+
+class ActiveStyleRequest(BaseModel):
+    author: str = ""
+
+
+@router.post("/works/{work_id}/understanding")
+def generate_understanding(work_id: str, body: UnderstandingGenerateRequest) -> Dict[str, Any]:
+    """生成对作品主文本或设定文本的理解概括并缓存。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    text = (memory.setting_text if body.source == "setting" else memory.document_text).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="目标文本为空，请先输入内容。")
+    client = _require_llm_client()
+    summary = _call_llm(lambda: UnderstandingAgent(client).run(text))
+    memory.understanding = summary
+    store.save_work(work_id, memory)
+    return {"understanding": memory.understanding}
+
+
+@router.put("/works/{work_id}/understanding")
+def update_understanding(work_id: str, body: UnderstandingUpdateRequest) -> Dict[str, Any]:
+    """保存用户审阅/纠偏后的理解概括。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    memory.understanding = body.understanding.strip()
+    store.save_work(work_id, memory)
+    return {"understanding": memory.understanding}
+
+
+@router.get("/works/{work_id}/reference")
+def get_reference(work_id: str) -> Dict[str, Any]:
+    """读取当前作品的同人参考作品设定。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    return {
+        "reference": memory.reference_work.model_dump() if memory.reference_work else None,
+        "context": ReferenceAgent.to_context(memory.reference_work),
+    }
+
+
+@router.post("/works/{work_id}/reference/retrieve")
+def retrieve_reference(work_id: str, body: ReferenceRetrieveRequest) -> Dict[str, Any]:
+    """联网检索并提炼同人参考作品设定。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    client = _require_llm_client()
+    ref = _call_llm(lambda: ReferenceAgent(client).retrieve(body.work_title.strip(), hint=body.hint.strip()))
+    memory.reference_work = ref
+    store.save_work(work_id, memory)
+    return {"reference": ref.model_dump(), "context": ReferenceAgent.to_context(ref)}
+
+
+@router.post("/works/{work_id}/reference/extract")
+def extract_reference(work_id: str, body: ReferenceExtractRequest) -> Dict[str, Any]:
+    """从粘贴文本提炼同人参考作品设定。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    client = _require_llm_client()
+    ref = _call_llm(lambda: ReferenceAgent(client).extract(body.text.strip()))
+    memory.reference_work = ref
+    store.save_work(work_id, memory)
+    return {"reference": ref.model_dump(), "context": ReferenceAgent.to_context(ref)}
+
+
+@router.put("/works/{work_id}/reference")
+def save_reference(work_id: str, body: ReferenceUpdateRequest) -> Dict[str, Any]:
+    """手动保存同人参考作品设定。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    memory.reference_work = body.reference
+    store.save_work(work_id, memory)
+    return {"reference": body.reference.model_dump(), "context": ReferenceAgent.to_context(body.reference)}
+
+
+@router.delete("/works/{work_id}/reference")
+def delete_reference(work_id: str) -> Dict[str, Any]:
+    """清空同人参考作品设定。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    memory.reference_work = None
+    store.save_work(work_id, memory)
+    return {"ok": True}
+
+
+@router.get("/styles")
+def list_styles() -> Dict[str, Any]:
+    """列出全部已蒸馏的二重身写作风格 skill。"""
+    skill_store = get_skill_store()
+    authors = skill_store.list_authors()
+    items = []
+    for author in authors:
+        skill = skill_store.load(author)
+        if skill is not None:
+            items.append(skill.model_dump())
+    return {"authors": authors, "styles": items}
+
+
+@router.get("/styles/{author}")
+def get_style(author: str) -> Dict[str, Any]:
+    """查看某位作者的写作风格 skill。"""
+    skill = get_skill_store().load(author)
+    if skill is None:
+        raise HTTPException(status_code=404, detail=f"未找到风格 skill：{author}")
+    return {"skill": skill.model_dump(), "context": DistillationAgent.to_context(skill)}
+
+
+@router.post("/works/{work_id}/styles/distill")
+def distill_style(work_id: str, body: StyleDistillRequest) -> Dict[str, Any]:
+    """从当前作品或自定义文本蒸馏写作风格 skill 并持久化。"""
+    store = get_work_store()
+    entry, memory = _load_work(store, work_id)
+    if body.source == "custom":
+        text = body.text.strip()
+    elif body.source == "selected":
+        text = (body.text.strip() or memory.selected_text.strip())
+    else:
+        text = memory.document_text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="用于蒸馏风格的文本为空。")
+    client = _require_llm_client()
+    note = body.source_note.strip() or entry.get("title", "")
+    skill = _call_llm(lambda: DistillationAgent(client).distill(text, author=body.author.strip(), source_note=note))
+    get_skill_store().save(skill)
+    if body.activate:
+        memory.metadata["active_style"] = skill.author
+        store.save_work(work_id, memory)
+    return {
+        "skill": skill.model_dump(),
+        "active_style": str(memory.metadata.get("active_style", "")),
+    }
+
+
+@router.put("/works/{work_id}/style/active")
+def set_active_style(work_id: str, body: ActiveStyleRequest) -> Dict[str, Any]:
+    """为当前作品激活或关闭二重身风格（author 为空字符串即关闭）。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    author = body.author.strip()
+    if author and get_skill_store().load(author) is None:
+        raise HTTPException(status_code=404, detail=f"未找到风格 skill：{author}")
+    memory.metadata["active_style"] = author
+    store.save_work(work_id, memory)
+    return {"active_style": author}
+
+
+@router.delete("/styles/{author}")
+def delete_style(author: str) -> Dict[str, Any]:
+    """删除持久化风格 skill。"""
+    ok = get_skill_store().delete(author)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"未找到风格 skill：{author}")
+    return {"ok": True}
+
+
+# -------------------- 三智能体协作流水线与世界推演 --------------------
+
+
+class CollabSimulateRequest(BaseModel):
+    context: Optional[str] = None
+    research_brief: Optional[ResearchBrief] = None
+    user_background: str = ""
+    depth: int = Field(default=2, ge=1, le=5)
+    branching: int = Field(default=3, ge=1, le=5)
+    beam: int = Field(default=2, ge=1, le=4)
+
+
+class CollabResearchRequest(BaseModel):
+    context: Optional[str] = None
+    user_queries: Optional[List[str]] = None
+
+
+class CollabPlotRequest(BaseModel):
+    context: Optional[str] = None
+    research_brief: ResearchBrief
+    user_background: str = ""
+    mode: Literal["continue", "rewrite"] = "continue"
+    simulation: str = ""
+
+
+class CollabLanguageRequest(BaseModel):
+    context: Optional[str] = None
+    research_brief: ResearchBrief
+    plot_outline: PlotOutline
+    user_plot_guidance: str = ""
+    mode: Literal["continue", "rewrite"] = "continue"
+
+
+class CollabRedteamRequest(BaseModel):
+    context: Optional[str] = None
+    draft: str = Field(..., min_length=1)
+    user_feedback: str = ""
+
+
+class CollabReviseRequest(BaseModel):
+    context: Optional[str] = None
+    draft: str = Field(..., min_length=1)
+    redteam_report: RedteamReport
+    user_feedback: str = ""
+
+
+class CollabAppendRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+
+
+def _collab_context(memory: DocumentMemory, override: Optional[str]) -> str:
+    ctx = (override.strip() if override and override.strip() else memory.get_context_for_continuation().strip())
+    if not ctx:
+        ctx = memory.setting_text.strip()
+    if not ctx:
+        raise HTTPException(status_code=400, detail="作品正文与设定均为空，无法启动协作流水线。")
+    return ctx
+
+
+@router.post("/works/{work_id}/collab/simulate")
+def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]:
+    """世界推演（WorldSimulationAgent）：束搜索生成候选节拍轨迹。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    ctx = _collab_context(memory, body.context)
+    _understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    client = _require_llm_client()
+    agent = WorldSimulationAgent(client, world_wiki=memory.world_wiki)
+    result = _call_llm(
+        lambda: agent.run(
+            context=ctx,
+            research_brief=body.research_brief,
+            user_background=body.user_background,
+            reference=reference_ctx,
+            style=style_ctx,
+            depth=body.depth,
+            branching=body.branching,
+            beam=body.beam,
+        )
+    )
+    memory.record("world_simulation", input_summary=f"depth={body.depth}", output_summary=f"{len(result.beats)} 拍")
+    store.save_work(work_id, memory)
+    return {"simulation": result.model_dump(), "context_text": result.to_context()}
+
+
+@router.post("/works/{work_id}/collab/research")
+def collab_research(work_id: str, body: CollabResearchRequest) -> Dict[str, Any]:
+    """协作阶段 1：ResearchAgent 联网调研，输出知识简报。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    ctx = _collab_context(memory, body.context)
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+    brief = _call_llm(lambda: pipeline.run_research(ctx, user_queries=body.user_queries))
+    return {"research_brief": brief.model_dump()}
+
+
+@router.post("/works/{work_id}/collab/plot")
+def collab_plot(work_id: str, body: CollabPlotRequest) -> Dict[str, Any]:
+    """协作阶段 2：PlotAgent 情节与风格编排。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    ctx = _collab_context(memory, body.context)
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    if understanding:
+        ctx = f"【已确认的文本理解】\n{understanding}\n\n【原文上下文】\n{ctx}"
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+    outline = _call_llm(
+        lambda: pipeline.run_plot(
+            ctx,
+            body.research_brief,
+            user_background=body.user_background,
+            reference=reference_ctx,
+            style=style_ctx,
+            mode=body.mode,
+            simulation=body.simulation,
+        )
+    )
+    return {"plot_outline": outline.model_dump()}
+
+
+@router.post("/works/{work_id}/collab/language")
+def collab_language(work_id: str, body: CollabLanguageRequest) -> Dict[str, Any]:
+    """协作阶段 3：LanguageAgent 成文 + 符号逻辑校验与修正。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    ctx = _collab_context(memory, body.context)
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    if understanding:
+        ctx = f"【已确认的文本理解】\n{understanding}\n\n【原文上下文】\n{ctx}"
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+    result = _call_llm(
+        lambda: pipeline.run_from_plot(
+            ctx,
+            body.research_brief,
+            body.plot_outline,
+            user_plot_guidance=body.user_plot_guidance,
+            reference=reference_ctx,
+            style=style_ctx,
+            mode=body.mode,
+        )
+    )
+    memory.record("collab_language", input_summary=f"mode={body.mode}", output_summary=f"{len(result.draft_text)} 字")
+    store.save_work(work_id, memory)
+    return result.model_dump()
+
+
+@router.post("/works/{work_id}/collab/redteam")
+def collab_redteam(work_id: str, body: CollabRedteamRequest) -> Dict[str, Any]:
+    """协作阶段 4a：RedteamAgent 结合用户打回意见挑刺审稿。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    ctx = _collab_context(memory, body.context)
+    _understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+    report = _call_llm(
+        lambda: pipeline.run_redteam(
+            ctx,
+            body.draft,
+            user_feedback=body.user_feedback,
+            reference=reference_ctx,
+            style=style_ctx,
+        )
+    )
+    return {"redteam_report": report.model_dump()}
+
+
+@router.post("/works/{work_id}/collab/revise")
+def collab_revise(work_id: str, body: CollabReviseRequest) -> Dict[str, Any]:
+    """协作阶段 4b：LanguageAgent 按 Redteam 意见修改并重新校验。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    ctx = _collab_context(memory, body.context)
+    _understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+    revised, violations = _call_llm(
+        lambda: pipeline.run_revise(
+            ctx,
+            body.draft,
+            body.redteam_report,
+            user_feedback=body.user_feedback,
+            reference=reference_ctx,
+            style=style_ctx,
+        )
+    )
+    memory.record("collab_revise", input_summary=f"{len(body.draft)} 字", output_summary=f"{len(revised)} 字")
+    store.save_work(work_id, memory)
+    return {
+        "draft_text": revised,
+        "violations": [v.model_dump() for v in violations],
+        "is_valid": not violations,
+    }
+
+
+@router.post("/works/{work_id}/collab/append")
+def collab_append(work_id: str, body: CollabAppendRequest) -> Dict[str, Any]:
+    """将协作流水线产出的定稿追加到作品主文本。"""
+    store = get_work_store()
+    entry, memory = _load_work(store, work_id)
+    memory.append_text(body.text.strip())
+    memory.record("collab_append", input_summary="采纳协作定稿", output_summary=f"{len(body.text.strip())} 字")
+    store.save_work(work_id, memory)
+    return _serialize_document(entry, memory)
+
+
+# -------------------- 共创续写（CoCreationSession） --------------------
+
+
+class CoCreationTurnRequest(BaseModel):
+    user_prompt: str = Field(..., min_length=1)
+    mode: Literal["continue", "rewrite"] = "continue"
+    use_research: bool = False
+
+
+class CoCreationEditRequest(BaseModel):
+    edited_text: str = Field(..., min_length=1)
+
+
+class CoCreationRegenerateRequest(BaseModel):
+    use_research: bool = False
+
+
+class CoCreationApplyRequest(BaseModel):
+    clear_after: bool = False
+
+
+@router.get("/works/{work_id}/cocreation")
+def get_cocreation(work_id: str) -> Dict[str, Any]:
+    """获取当前作品的共创续写会话。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    session = _load_cocreation(memory)
+    return _serialize_cocreation(session)
+
+
+@router.post("/works/{work_id}/cocreation/reset")
+def reset_cocreation(work_id: str) -> Dict[str, Any]:
+    """以当前作品正文重置共创续写会话。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    session = CoCreationSession(base_context=memory.document_text)
+    _save_cocreation(memory, session)
+    store.save_work(work_id, memory)
+    return _serialize_cocreation(session)
+
+
+@router.post("/works/{work_id}/cocreation/turn")
+def cocreation_turn(work_id: str, body: CoCreationTurnRequest) -> Dict[str, Any]:
+    """执行一轮共创：用户走向提示 → 三智能体成文 → 记入会话。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    session = _load_cocreation(memory)
+    if not session.base_context.strip() and memory.document_text.strip():
+        session.base_context = memory.document_text
+
+    ctx = session.build_context() or memory.setting_text.strip() or body.user_prompt.strip()
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+
+    def _run_turn():
+        if body.use_research:
+            brief = pipeline.run_research(ctx)
+        else:
+            brief = ResearchBrief(topic=body.user_prompt.strip()[:40])
+        full_ctx = (
+            f"【已确认的文本理解】\n{understanding}\n\n{ctx}"
+            if understanding
+            else ctx
+        )
+        outline = pipeline.run_plot(
+            full_ctx,
+            brief,
+            user_background=f"本轮用户走向提示：{body.user_prompt.strip()}",
+            reference=reference_ctx,
+            style=style_ctx,
+            mode=body.mode,
+        )
+        return pipeline.run_from_plot(
+            full_ctx,
+            brief,
+            outline,
+            user_plot_guidance=body.user_prompt.strip(),
+            reference=reference_ctx,
+            style=style_ctx,
+            mode=body.mode,
+        )
+
+    result = _call_llm(_run_turn)
+    turn = session.add_turn(
+        user_prompt=body.user_prompt.strip(),
+        generated_text=result.draft_text,
+        violations=result.violations,
+    )
+    _save_cocreation(memory, session)
+    memory.record("cocreation_turn", input_summary=body.user_prompt.strip()[:30], output_summary=f"第{turn.turn_index}轮 {len(result.draft_text)} 字")
+    store.save_work(work_id, memory)
+    return {
+        "turn": {**turn.model_dump(), "final_text": turn.final_text, "is_edited": turn.is_edited},
+        "session": _serialize_cocreation(session),
+    }
+
+
+@router.put("/works/{work_id}/cocreation/turns/{turn_index}")
+def cocreation_edit_turn(work_id: str, turn_index: int, body: CoCreationEditRequest) -> Dict[str, Any]:
+    """记录用户对某一共创轮次的修改（将自动进入后续轮次上下文）。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    session = _load_cocreation(memory)
+    if session.get_turn(turn_index) is None:
+        raise HTTPException(status_code=404, detail=f"未找到第 {turn_index} 轮共创记录。")
+    edited = session.record_edit(turn_index, body.edited_text)
+    _save_cocreation(memory, session)
+    store.save_work(work_id, memory)
+    return {"edited": edited, "session": _serialize_cocreation(session)}
+
+
+@router.post("/works/{work_id}/cocreation/turns/{turn_index}/regenerate")
+def cocreation_regenerate_turn(
+    work_id: str, turn_index: int, body: CoCreationRegenerateRequest
+) -> Dict[str, Any]:
+    """重新生成最新一轮共创文段。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    session = _load_cocreation(memory)
+    if not session.turns or session.turns[-1].turn_index != turn_index:
+        raise HTTPException(status_code=400, detail="仅支持重新生成最新一轮共创文段。")
+
+    last_prompt = session.turns[-1].user_prompt
+    # 用不含最后一轮的上下文重生成
+    prior = CoCreationSession(base_context=session.base_context)
+    prior.turns = list(session.turns[:-1])
+    ctx = prior.build_context() or memory.setting_text.strip() or last_prompt
+    understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    client = _require_llm_client()
+    pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
+
+    def _rerun():
+        brief = pipeline.run_research(ctx) if body.use_research else ResearchBrief(topic=last_prompt[:40])
+        full_ctx = f"【已确认的文本理解】\n{understanding}\n\n{ctx}" if understanding else ctx
+        outline = pipeline.run_plot(
+            full_ctx,
+            brief,
+            user_background=f"本轮用户走向提示：{last_prompt}",
+            reference=reference_ctx,
+            style=style_ctx,
+        )
+        return pipeline.run_from_plot(
+            full_ctx,
+            brief,
+            outline,
+            user_plot_guidance=last_prompt,
+            reference=reference_ctx,
+            style=style_ctx,
+        )
+
+    result = _call_llm(_rerun)
+    session.replace_generated(turn_index, result.draft_text, violations=result.violations)
+    _save_cocreation(memory, session)
+    store.save_work(work_id, memory)
+    turn = session.turns[-1]
+    return {
+        "turn": {**turn.model_dump(), "final_text": turn.final_text, "is_edited": turn.is_edited},
+        "session": _serialize_cocreation(session),
+    }
+
+
+@router.post("/works/{work_id}/cocreation/apply")
+def cocreation_apply(work_id: str, body: CoCreationApplyRequest) -> Dict[str, Any]:
+    """将共创产生的正文追加至作品主文本，可选清空共创轮次。"""
+    store = get_work_store()
+    entry, memory = _load_work(store, work_id)
+    session = _load_cocreation(memory)
+    story = session.story_text().strip()
+    if not story:
+        raise HTTPException(status_code=400, detail="当前没有可追加的共创正文。")
+    memory.append_text(story)
+    if body.clear_after:
+        session = CoCreationSession(base_context=memory.document_text)
+        _save_cocreation(memory, session)
+    memory.record("cocreation_apply", input_summary=f"{len(session.turns)} 轮", output_summary=f"追加 {len(story)} 字")
+    store.save_work(work_id, memory)
+    return {
+        "document": _serialize_document(entry, memory),
+        "session": _serialize_cocreation(session),
+    }

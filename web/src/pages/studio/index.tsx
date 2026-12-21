@@ -9,13 +9,16 @@ import {
   type WorkDocument,
   type WorkEntry,
 } from '../../api/studio'
+import { CoCreationTab } from './CoCreationTab'
+import { CollabTab } from './CollabTab'
+import { ContextTab } from './ContextTab'
 import { EditorTab } from './EditorTab'
 import { SnapshotsTab } from './SnapshotsTab'
 import { ToolsTab } from './ToolsTab'
 import { WikiTab } from './WikiTab'
 import './studio.css'
 
-type StudioTab = 'editor' | 'snapshots' | 'wiki' | 'tools'
+type StudioTab = 'editor' | 'collab' | 'cocreation' | 'context' | 'wiki' | 'tools' | 'snapshots'
 
 export default function StudioPage() {
   const [works, setWorks] = useState<WorkEntry[]>([])
@@ -215,6 +218,12 @@ export default function StudioPage() {
                     {doc.has_wiki && (
                       <span className="badge badge-info mono">Wiki v{doc.wiki_version}</span>
                     )}
+                    {doc.active_style && (
+                      <span className="badge badge-accent">风格：{doc.active_style}</span>
+                    )}
+                    {doc.has_reference && (
+                      <span className="badge badge-info">同人：{doc.reference_title}</span>
+                    )}
                     <span className="badge mono">{doc.word_count} 字</span>
                   </div>
                 </div>
@@ -236,10 +245,22 @@ export default function StudioPage() {
                   编辑器
                 </button>
                 <button
-                  className={`tab-btn ${tab === 'snapshots' ? 'active' : ''}`}
-                  onClick={() => setTab('snapshots')}
+                  className={`tab-btn ${tab === 'collab' ? 'active' : ''}`}
+                  onClick={() => setTab('collab')}
                 >
-                  快照
+                  协作流水线
+                </button>
+                <button
+                  className={`tab-btn ${tab === 'cocreation' ? 'active' : ''}`}
+                  onClick={() => setTab('cocreation')}
+                >
+                  共创续写
+                </button>
+                <button
+                  className={`tab-btn ${tab === 'context' ? 'active' : ''}`}
+                  onClick={() => setTab('context')}
+                >
+                  设定注入
                 </button>
                 <button
                   className={`tab-btn ${tab === 'wiki' ? 'active' : ''}`}
@@ -253,6 +274,12 @@ export default function StudioPage() {
                 >
                   写作工具
                 </button>
+                <button
+                  className={`tab-btn ${tab === 'snapshots' ? 'active' : ''}`}
+                  onClick={() => setTab('snapshots')}
+                >
+                  快照
+                </button>
               </div>
             </div>
 
@@ -261,6 +288,29 @@ export default function StudioPage() {
                 workId={doc.work_id}
                 doc={doc}
                 onDocUpdated={setDoc}
+                onNotify={notify}
+              />
+            )}
+            {tab === 'collab' && (
+              <CollabTab
+                workId={doc.work_id}
+                doc={doc}
+                onDocUpdated={setDoc}
+                onNotify={notify}
+              />
+            )}
+            {tab === 'cocreation' && (
+              <CoCreationTab
+                workId={doc.work_id}
+                onDocUpdated={setDoc}
+                onNotify={notify}
+              />
+            )}
+            {tab === 'context' && (
+              <ContextTab
+                workId={doc.work_id}
+                doc={doc}
+                onRefreshDoc={() => loadDoc(doc.work_id)}
                 onNotify={notify}
               />
             )}

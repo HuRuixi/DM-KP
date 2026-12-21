@@ -53,10 +53,10 @@ streamlit run trpg_app.py                                     # 保留的原 TRP
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_basic.py        # 82 个基础回归测试
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 38 个 TRPG 引擎/规则/流式测试
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 9 个 FastAPI/SSE 集成测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 7 个 Studio API 测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 10 个 Studio API 测试
 ```
 
-- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **136 个测试用例**，全部无需 API Key 或外网。
+- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **139 个测试用例**，全部无需 API Key 或外网。
 - Windows 控制台默认 GBK 编码时，测试输出中的 emoji（✅🎉）会触发 `UnicodeEncodeError`——需 `PYTHONIOENCODING=utf-8` 运行。
 - `启动跑团平台.bat` 为 Windows 一键启动脚本（自动构建缺失的 `web/dist` 并拉起 `python -m server`）。
 - `probe_issue.py` 是一次性调试探针脚本（需要 API Key），非测试。
@@ -124,7 +124,7 @@ tests/
 ├── test_basic.py           # 基础测试脚本（82 个测试函数，无 LLM 依赖）
 ├── test_trpg_engine.py     # TRPG 引擎/规则集/流式协议测试（38 个）
 ├── test_server.py          # FastAPI/SSE/并发锁/脱敏集成测试（9 个）
-└── test_studio_api.py      # 写作工坊 Studio API 测试（7 个）
+└── test_studio_api.py      # 写作工坊 Studio API 测试（10 个）
 ```
 
 依赖方向（自下而上）：`models`（零依赖）→ `llm_client` / `knowledge_graph` / `search_tool` / `docx_io` → `world_wiki` / `validators` → `world_wiki_validators` / `world_wiki_agent` / `agents` / `reference_agent` / `style_distiller` / `memory` → `collaborative_agents` / `council_agents` / `cocreation_agent` / `simulation_agent` → `__init__.py` → `app.py`。

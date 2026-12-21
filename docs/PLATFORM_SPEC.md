@@ -202,15 +202,17 @@
 - `POST /api/cards/forge` body `{ text }` → `CharacterCard`（复用 `forge_card`）
 - 静态托管：`python -m server`（`server/__main__.py`）监听 `127.0.0.1:8765`；若 `web/dist` 存在则托管于 `/` 并带 SPA fallback。
 
-### 6.2 写作工坊 Studio（`studio` worker，`server/routers/studio.py`，前缀 `/api/studio`）
-v1 范围（普通 JSON POST/GET/PUT，无需流式）：
-- 作品管理（复用 `WorkStore`）：列表 / 新建 / 激活 / 删除
+### 6.2 写作工坊 Studio（`server/routers/studio.py`，前缀 `/api/studio`）
+完整写作引擎接入（普通 JSON/表单请求）：
+- 作品管理（复用 `WorkStore`）：列表 / 新建 / 激活 / 重命名 / 删除
 - 主文本与设定文本：GET / PUT `document_text` 与 `setting_text`
 - `.docx` 上传 / 下载（复用 `DocxIO`）
 - 快照：列表 / 手动创建 / 恢复 / 删除
-- 世界 wiki：生成 / 按主文本更新 / 按设定文本更新（天意干预）/ 体检 / 批量修复 + 页面 CRUD
+- 世界 wiki：生成 / 按主文本更新 / 按设定文本更新（天意干预）/ 对话维护 / 体检 / 批量修复 / Markdown 可逆编辑 + 页面 CRUD
+- 上下文注入：理解对齐（`UnderstandingAgent`）、同人模式（`ReferenceAgent` / `ReferenceWork`）、二重身风格（`DistillationAgent` / `SkillStore`），自动注入全部创作工具与协作/共创流程
 - 写作工具：`设定评价`（`SettingFeedbackAgent`）、`续写`（`ContinuationAgent`）、`优化`（`WritingOptimizer`）、`文生图提示词`（`ImagePromptAgent`）、`集群审议`（`EditorCouncilAgent`）
-- 暂不纳入 v1（留作未来规划）：三智能体协作流水线、共创续写、世界推演。
+- 三智能体协作流水线（`CollaborativeWritingPipeline`）：调研 → 可选世界推演（`WorldSimulationAgent`）→ 情节编排 → 成文校验 → 红队挑刺（`RedteamAgent`）与修订循环 → 追加定稿
+- 共创续写（`CoCreationSession`）：多轮对话式共创、轮次人工编辑记录、重生成最新轮、一键追加至正文
 
 ---
 

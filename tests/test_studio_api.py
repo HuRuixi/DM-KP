@@ -54,6 +54,8 @@ class MockStudioLLMClient:
     ) -> str:
         joined = "\n".join(m.get("content", "") for m in messages)
         self.calls.append("chat_completion")
+        if "理解概括" in joined:
+            return "核心设定：雾城巡夜人林朔调查蚀雾异变。"
         if "评审" in joined or "世界观" in joined and "市场潜力" in joined:
             return "## 世界观\n- 雾城设定扎实，但需明确蚀雾规则代价。\n## 可改进点\n- 增加主角早期冲突。"
         if "优化" in joined and "润色" in joined:
@@ -161,6 +163,63 @@ class MockStudioLLMClient:
                     RedteamIssue(aspect="节奏", description="中段推进略慢", suggestion="删减重复景物描写")
                 ],
                 revision_guidance="1. 精简开篇景物；2. 在第二段提前抛出赤灯悬念。",
+            )
+        if name == "ReferenceWork":
+            return model_class(
+                title="雾海手记",
+                author="示例作者",
+                genre="蒸汽悬疑",
+                summary="关于高塔守望者与蚀雾契约的原著设定。",
+                tone="冷峻克制",
+            )
+        if name == "WritingStyleSkill":
+            return model_class(
+                author="冷峻样本",
+                style_summary="短句紧凑，意象克制，善用环境反衬心理。",
+                language_traits=["动词精准", "少用叹词"],
+                narrative_prefs=["第三人称有限视角"],
+                sentence_rhythm="长短交替",
+                tone="克制",
+                vocabulary=["蚀雾", "钟楼"],
+                exemplar_snippets=["灯火晃了一下，街角陷入沉寂。"],
+                source_note="测试样本",
+            )
+        if name == "ResearchBrief":
+            return model_class(
+                topic="雾城钟楼",
+                search_queries=["中世纪钟楼结构"],
+                facts=["石砌钟楼常设有狭窄螺旋阶梯。"],
+                real_world_prototypes=["格林威治天文塔"],
+                sources=[],
+            )
+        if name == "PlotOutline":
+            return model_class(
+                plot_direction="林朔循赤灯登上钟楼顶层，发现失踪师父留下的铜牌。",
+                style_notes="冷峻克制，节奏渐紧",
+                scene_beats=["雾中发现赤灯", "攀登钟楼阶梯", "拾获旧铜牌"],
+                characters_involved=["林朔"],
+            )
+        if name == "RedteamReport":
+            return model_class(
+                issues=[RedteamIssue(aspect="细节", description="缺少声音描写", suggestion="加入钟摆与风声")],
+                revision_plan="在攀登段补足环境声响。",
+                user_feedback="希望更有压迫感",
+            )
+        if name == "SceneBeatProposal":
+            return model_class(
+                beats=[
+                    {
+                        "event": {
+                            "description": "林朔推开钟楼铁门，发现暗红提灯",
+                            "location": "东门钟楼",
+                            "participants": ["林朔"],
+                            "effects": ["获得赤灯线索"],
+                        },
+                        "state_changes": [],
+                        "dramatic_score": 8,
+                        "rationale": "推动悬念升级",
+                    }
+                ]
             )
         raise AssertionError(f"未处理的 structured_output 模型：{name}")
 
@@ -475,6 +534,147 @@ def test_errors_when_llm_unconfigured():
             cleanup()
 
 
+def test_understanding_reference_and_styles():
+    """测试理解对齐、同人参考作品与二重身风格 skill 全流程。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c, cleanup = make_test_env(tmp, MockStudioLLMClient())
+        try:
+            wid = c.post("/api/studio/works", json={"title": "注入测试"}).json()["id"]
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={"document_text": "雾气漫过钟楼，林朔缓缓拔出短刀。", "setting_text": "蚀雾世界观。"},
+            )
+
+            # 理解对齐生成与手动保存
+            ru = c.post(f"/api/studio/works/{wid}/understanding", json={"source": "document"})
+            assert ru.status_code == 200 and "雾城" in ru.json()["understanding"]
+            ru2 = c.put(f"/api/studio/works/{wid}/understanding", json={"understanding": "纠偏后的理解"})
+            assert ru2.status_code == 200 and ru2.json()["understanding"] == "纠偏后的理解"
+
+            # 同人模式：从文本提炼、读取、清空
+            re1 = c.post(f"/api/studio/works/{wid}/reference/extract", json={"text": "原著《雾海手记》设定……"})
+            assert re1.status_code == 200 and re1.json()["reference"]["title"] == "雾海手记"
+            rg = c.get(f"/api/studio/works/{wid}/reference")
+            assert rg.status_code == 200 and rg.json()["reference"]["title"] == "雾海手记"
+            assert c.delete(f"/api/studio/works/{wid}/reference").status_code == 200
+            assert c.get(f"/api/studio/works/{wid}/reference").json()["reference"] is None
+
+            # 二重身风格：蒸馏、列出、切换、删除
+            rd = c.post(
+                f"/api/studio/works/{wid}/styles/distill",
+                json={"author": "冷峻样本", "source": "document", "activate": True},
+            )
+            assert rd.status_code == 200 and rd.json()["active_style"] == "冷峻样本"
+            ls = c.get("/api/studio/styles").json()
+            assert "冷峻样本" in ls["authors"]
+            doc = c.get(f"/api/studio/works/{wid}/document").json()
+            assert doc["active_style"] == "冷峻样本" and doc["understanding"] == "纠偏后的理解"
+            assert c.put(f"/api/studio/works/{wid}/style/active", json={"author": ""}).json()["active_style"] == ""
+            assert c.delete("/api/studio/styles/冷峻样本").status_code == 200
+        finally:
+            cleanup()
+
+
+def test_collab_pipeline_and_simulation():
+    """测试世界推演 + 三智能体协作流水线 + 红队挑刺修改 + 采纳追加。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c, cleanup = make_test_env(tmp, MockStudioLLMClient())
+        try:
+            wid = c.post("/api/studio/works", json={"title": "协作测试"}).json()["id"]
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={"document_text": "钟楼下的石阶湿滑，林朔停下脚步。"},
+            )
+
+            # 世界推演
+            r_sim = c.post(f"/api/studio/works/{wid}/collab/simulate", json={"depth": 1, "branching": 2, "beam": 1})
+            assert r_sim.status_code == 200
+            assert len(r_sim.json()["simulation"]["beats"]) == 1
+            sim_ctx = r_sim.json()["context_text"]
+
+            # 阶段 2 情节编排（跳过联网，传入空 brief）
+            brief = {"topic": "雾城", "search_queries": [], "facts": ["石阶湿滑"], "real_world_prototypes": [], "sources": []}
+            r_plot = c.post(
+                f"/api/studio/works/{wid}/collab/plot",
+                json={"research_brief": brief, "simulation": sim_ctx, "mode": "continue"},
+            )
+            assert r_plot.status_code == 200
+            outline = r_plot.json()["plot_outline"]
+            assert outline["scene_beats"]
+
+            # 阶段 3 成文
+            r_lang = c.post(
+                f"/api/studio/works/{wid}/collab/language",
+                json={"research_brief": brief, "plot_outline": outline, "mode": "continue"},
+            )
+            assert r_lang.status_code == 200 and r_lang.json()["draft_text"]
+            draft = r_lang.json()["draft_text"]
+
+            # 阶段 4 红队挑刺 + 修订
+            r_rt = c.post(
+                f"/api/studio/works/{wid}/collab/redteam",
+                json={"draft": draft, "user_feedback": "希望更有压迫感"},
+            )
+            assert r_rt.status_code == 200 and len(r_rt.json()["redteam_report"]["issues"]) == 1
+
+            r_rev = c.post(
+                f"/api/studio/works/{wid}/collab/revise",
+                json={
+                    "draft": draft,
+                    "redteam_report": r_rt.json()["redteam_report"],
+                    "user_feedback": "希望更有压迫感",
+                },
+            )
+            assert r_rev.status_code == 200 and r_rev.json()["draft_text"]
+
+            # 追加定稿至正文
+            r_app = c.post(f"/api/studio/works/{wid}/collab/append", json={"text": r_rev.json()["draft_text"]})
+            assert r_app.status_code == 200 and r_rev.json()["draft_text"] in r_app.json()["document_text"]
+        finally:
+            cleanup()
+
+
+def test_cocreation_workflow():
+    """测试共创续写会话：生成轮次、人工修订、重生成最新轮、同步正文与重置。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c, cleanup = make_test_env(tmp, MockStudioLLMClient())
+        try:
+            wid = c.post("/api/studio/works", json={"title": "共创测试"}).json()["id"]
+            c.put(f"/api/studio/works/{wid}/document", json={"document_text": "开篇：雨夜钟楼。"})
+
+            # 初始会话
+            g0 = c.get(f"/api/studio/works/{wid}/cocreation").json()
+            assert g0["turn_count"] == 0
+
+            # 第 1 轮
+            t1 = c.post(
+                f"/api/studio/works/{wid}/cocreation/turn",
+                json={"user_prompt": "林朔推开铁门", "use_research": False},
+            )
+            assert t1.status_code == 200 and t1.json()["turn"]["turn_index"] == 1
+
+            # 人工修改第 1 轮
+            e1 = c.put(
+                f"/api/studio/works/{wid}/cocreation/turns/1",
+                json={"edited_text": "林朔用力推开沉重的铁门，一股冷风扑面而来。"},
+            )
+            assert e1.status_code == 200 and e1.json()["edited"] is True
+            assert "沉重的铁门" in e1.json()["session"]["story_text"]
+
+            # 重生成最新轮
+            rg = c.post(f"/api/studio/works/{wid}/cocreation/turns/1/regenerate", json={"use_research": False})
+            assert rg.status_code == 200 and rg.json()["turn"]["is_edited"] is False
+
+            # 再次编辑并追加至正文且清空会话
+            c.put(f"/api/studio/works/{wid}/cocreation/turns/1", json={"edited_text": "终版共创段落。"})
+            ap = c.post(f"/api/studio/works/{wid}/cocreation/apply", json={"clear_after": True})
+            assert ap.status_code == 200
+            assert "终版共创段落。" in ap.json()["document"]["document_text"]
+            assert ap.json()["session"]["turn_count"] == 0
+        finally:
+            cleanup()
+
+
 def main():
     tests = [
         test_works_crud,
@@ -484,6 +684,9 @@ def main():
         test_wiki_full_workflow,
         test_writing_tools,
         test_errors_when_llm_unconfigured,
+        test_understanding_reference_and_styles,
+        test_collab_pipeline_and_simulation,
+        test_cocreation_workflow,
     ]
     passed = 0
     for fn in tests:
