@@ -6,6 +6,7 @@
 """
 
 from .models import (
+    CampaignPrep,
     CharacterCard,
     CharacterSheet,
     ChatMessage,
@@ -39,10 +40,20 @@ from .card_smith import forge_card
 from .dm_agent import DMAgent, StreamMarkerFilter, split_dm_output
 from .character_agent import CharacterAgent
 from .modules import ModuleDef, list_modules, load_module, module_summary
+from .preset_wikis import (
+    PresetWikiDef,
+    build_world_wiki_from_preset,
+    default_preset_for_ruleset,
+    list_preset_wikis,
+    load_preset_wiki,
+    merge_preset_into_wiki,
+    preset_wiki_summary,
+)
 from .session import TRPGSession, build_wiki_seed_text
 from .store import TRPGStore
 
 __all__ = [
+    "CampaignPrep",
     "CharacterCard",
     "CharacterSheet",
     "ChatMessage",
@@ -78,6 +89,13 @@ __all__ = [
     "list_modules",
     "load_module",
     "module_summary",
+    "PresetWikiDef",
+    "list_preset_wikis",
+    "load_preset_wiki",
+    "preset_wiki_summary",
+    "default_preset_for_ruleset",
+    "build_world_wiki_from_preset",
+    "merge_preset_into_wiki",
     "TRPGSession",
     "TRPGStore",
     "build_wiki_seed_text",

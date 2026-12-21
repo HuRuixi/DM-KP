@@ -475,6 +475,58 @@ def test_spa_fallback_and_api_404():
         assert "console.log('ok')" in c.get("/assets/app.js").text
 
 
+def test_preset_wikis_and_campaign_prep_api():
+    client = _make_client()
+
+    # 1. 列出与预览预埋基础世界观 Wiki
+    r_list = client.get("/api/preset-wikis")
+    assert r_list.status_code == 200
+    ids = {item["id"] for item in r_list.json()}
+    assert {"coc7_mythos", "dnd5e_fantasy", "cpred_neon"} <= ids
+
+    r_detail = client.get("/api/preset-wikis/cpred_neon")
+    assert r_detail.status_code == 200
+    assert len(r_detail.json()["pages"]) >= 5
+
+    # 2. 开团时显式导入预埋 Wiki
+    r_create = client.post(
+        "/api/sessions",
+        json={
+            "title": "预埋导入测试",
+            "ruleset": "dnd5e",
+            "preset_wiki_id": "dnd5e_fantasy",
+            "scenario": "边境酒馆接到地城委托。",
+            "persona": {"name": "艾文", "description": "游侠"},
+        },
+    )
+    assert r_create.status_code == 200
+    sid = r_create.json()["session_id"]
+    w0 = client.get(f"/api/sessions/{sid}/wiki").json()
+    assert len(w0["pages"]) >= 5
+
+    # 3. 开团 start 触发隐式备团，但 dm_outline 绝不下发给前端
+    r_start = client.post(f"/api/sessions/{sid}/turn", json={"type": "start"})
+    assert r_start.status_code == 200
+    events = _parse_sse(r_start.text)
+    assert any(ev["type"] == "progress" and "备团" in ev["text"] for ev in events)
+    for ev in events:
+        if ev["type"] == "state":
+            assert "dm_outline" not in ev["state"]
+            assert ev["state"]["prep_done"] is True
+
+    saved_pub = client.get(f"/api/sessions/{sid}").json()["state"]
+    assert "dm_outline" not in saved_pub and saved_pub["prep_done"] is True
+
+    # 4. 玩家在会话中追加合并另一份预埋 Wiki
+    r_imp = client.post(
+        f"/api/sessions/{sid}/wiki/import-preset",
+        json={"preset_wiki_id": "coc7_mythos", "mode": "merge"},
+    )
+    assert r_imp.status_code == 200
+    assert r_imp.json()["added"] >= 5
+    assert r_imp.json()["total_pages"] >= 10
+
+
 # -------------------- 入口 --------------------
 
 if __name__ == "__main__":
@@ -488,6 +540,7 @@ if __name__ == "__main__":
         test_wiki_read_edit_maintain_and_export_to_work,
         test_turn_autosaves_and_releases_lock_on_error,
         test_spa_fallback_and_api_404,
+        test_preset_wikis_and_campaign_prep_api,
     ]
     passed = 0
     try:

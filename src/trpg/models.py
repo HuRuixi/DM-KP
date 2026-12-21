@@ -148,6 +148,19 @@ class SessionPatch(BaseModel):
     wiki_notes: str = Field(default="", description="需记入世界wiki的新设定/关键事件（无则留空）")
 
 
+class CampaignPrep(BaseModel):
+    """DM/KP 开团前隐式备团产物：故事大纲 + 重点查阅的基础 Wiki 页。"""
+
+    outline: str = Field(
+        default="",
+        description="隐式故事大纲（核心矛盾、三幕/关键节点、关键NPC动机、线索分支与结局条件，500字以内）",
+    )
+    key_wiki_pages: List[str] = Field(
+        default_factory=list,
+        description="本次战役需要重点查阅的基础 Wiki 页面标题列表（2-5个）",
+    )
+
+
 class SessionState(BaseModel):
     """TRPG 会话状态。
 
@@ -174,9 +187,15 @@ class SessionState(BaseModel):
     # 平台扩展字段
     ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / cpred / freeform")
     module_id: str = Field(default="", description="来源模组 ID（可为空）")
+    preset_wiki_id: str = Field(default="", description="导入的预埋基础世界观 Wiki ID（可为空）")
     summary: str = Field(default="", description="滚动剧情摘要")
     summary_upto: int = Field(default=0, description="已摘要到的消息下标（不含）")
     secrets: str = Field(default="", description="KP/DM 私密信息（严禁下发给玩家前端）")
+    dm_outline: str = Field(default="", description="KP/DM 开团前隐式备团的故事大纲（严禁下发给玩家前端）")
+    prepared_wiki_pages: List[str] = Field(
+        default_factory=list, description="备团阶段选定重点查阅的基础 Wiki 页面标题"
+    )
+    prep_done: bool = Field(default=False, description="是否已完成开团前隐式备团")
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")
     auto_roll: bool = Field(default=False, description="是否自动代掷玩家检定")

@@ -238,11 +238,11 @@ def drop_session_lock(session_id: str) -> None:
 
 # -------------------- 隐私字段剥离 --------------------
 
-_PRIVATE_STATE_FIELDS = ("secrets", "turn_snapshots")
+_PRIVATE_STATE_FIELDS = ("secrets", "dm_outline", "turn_snapshots")
 
 
 def strip_private_state(state: SessionState) -> Dict[str, Any]:
-    """序列化公开会话状态，严格剥离 secrets 与 turn_snapshots。"""
+    """序列化公开会话状态，严格剥离 secrets、dm_outline 与 turn_snapshots。"""
     data = state.model_dump()
     for field in _PRIVATE_STATE_FIELDS:
         data.pop(field, None)

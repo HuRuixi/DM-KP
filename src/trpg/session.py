@@ -9,6 +9,7 @@ from writing_assistant import DeepSeekClient, WorldWikiAgent
 from .character_agent import CharacterAgent
 from .dm_agent import DMAgent
 from .models import (
+    CampaignPrep,
     CharacterCard,
     CharacterSheet,
     ChatMessage,
@@ -19,7 +20,8 @@ from .models import (
     SessionState,
     SheetChange,
 )
-from .prompts import _substitute, build_summary_messages
+from .preset_wikis import build_world_wiki_from_preset, default_preset_for_ruleset
+from .prompts import _substitute, build_prep_messages, build_summary_messages
 from .rules import get_ruleset
 
 
@@ -82,9 +84,10 @@ class TRPGSession:
         return self._append("系统", "system", content, meta=meta)
 
     def _public_state(self) -> Dict[str, Any]:
-        """导出可安全下发给前端的会话状态（剥离 secrets 与 turn_snapshots）。"""
+        """导出可安全下发给前端的会话状态（剥离 secrets、dm_outline 与 turn_snapshots）。"""
         data = self.state.model_dump()
         data.pop("secrets", None)
+        data.pop("dm_outline", None)
         data.pop("turn_snapshots", None)
         return data
 
@@ -293,6 +296,109 @@ class TRPGSession:
             self.state.messages.append(msg)
             yield {"type": "message", "message": msg.model_dump()}
 
+    # -------------------- 隐式备团（开团前大纲与基础 Wiki 查阅） --------------------
+    def _default_key_wiki_pages(self) -> List[str]:
+        """当模型未显式挑出重点页时，按概况/规则优先兜底选出基础查阅页。"""
+        if self.state.wiki is None or not self.state.wiki.pages:
+            return []
+        picked: List[str] = []
+        for cat in ("概况", "规则"):
+            for p in self.state.wiki.pages_by_category(cat):
+                if p.title not in picked:
+                    picked.append(p.title)
+        for p in self.state.wiki.pages:
+            if len(picked) >= 4:
+                break
+            if p.title not in picked:
+                picked.append(p.title)
+        return picked[:4]
+
+    def _prepare_campaign(self, seed_wiki: bool = False) -> Iterator[Dict[str, Any]]:
+        """开团前隐式备团：补全基础世界观 Wiki、融合战役设定、生成幕后故事大纲并选定查阅页。"""
+        ruleset = get_ruleset(self.state.ruleset)
+
+        # 1. 若尚未载入任何 wiki，按显式 preset_wiki_id 或当前规则集自动加载基础预埋世界观
+        if self.state.wiki is None:
+            preset_id = self.state.preset_wiki_id.strip() or default_preset_for_ruleset(self.state.ruleset)
+            if preset_id:
+                try:
+                    yield {"type": "progress", "text": f"正在加载基础世界观 Wiki（{ruleset.name}）……"}
+                    self.state.wiki = build_world_wiki_from_preset(preset_id)
+                    self.state.preset_wiki_id = preset_id
+                    yield {
+                        "type": "wiki_updated",
+                        "changed": len(self.state.wiki.pages),
+                        "deleted": 0,
+                    }
+                except Exception as e:
+                    yield {"type": "progress", "text": f"基础世界观加载跳过：{e}"}
+
+        # 2. 若开启 seed_wiki：已有基础 wiki 时做增量融合，否则从零生成
+        if seed_wiki and self.wiki_agent is not None:
+            seed_text = build_wiki_seed_text(
+                self.state.title,
+                self.state.scenario,
+                self.state.characters,
+                self.state.persona,
+            )
+            try:
+                if self.state.wiki is not None and self.state.wiki.pages:
+                    yield {"type": "progress", "text": "正在将战役背景与角色融入基础世界 Wiki……"}
+                    self.state.wiki, changed, deleted = self.wiki_agent.update_from_text(
+                        self.state.wiki, seed_text
+                    )
+                    yield {
+                        "type": "wiki_updated",
+                        "changed": len(changed),
+                        "deleted": len(deleted),
+                    }
+                else:
+                    yield {"type": "progress", "text": "正在生成初始世界 wiki……"}
+                    self.state.wiki = self.wiki_agent.generate(seed_text)
+                    yield {
+                        "type": "wiki_updated",
+                        "changed": len(self.state.wiki.pages) if self.state.wiki else 0,
+                        "deleted": 0,
+                    }
+            except Exception as e:
+                yield {"type": "progress", "text": f"初始 wiki 生成跳过：{e}"}
+
+        # 3. 隐式生成故事大纲并确定重点查阅的 Wiki 页面（不向玩家泄露大纲内容）
+        if not self.state.prep_done:
+            yield {
+                "type": "progress",
+                "text": f"{ruleset.gm_title} 正在暗中备团（构思故事大纲与查阅世界档案）……",
+            }
+            messages = build_prep_messages(self.state)
+            outline = ""
+            key_pages: List[str] = []
+            try:
+                prep = self.client.structured_output(messages, CampaignPrep, temperature=0.6)
+                outline = (prep.outline or "").strip()
+                key_pages = [p.strip() for p in (prep.key_wiki_pages or []) if str(p).strip()]
+            except Exception:
+                try:
+                    outline = (self.client.chat_completion(messages, temperature=0.6) or "").strip()
+                except Exception:
+                    outline = ""
+
+            if self.state.wiki is not None and self.state.wiki.pages:
+                # 仅保留真实存在的页面标题，缺失时用默认概况/规则页兜底
+                valid_pages: List[str] = []
+                for name in key_pages:
+                    found = self.state.wiki.get_page(name) or self.state.wiki.find_by_title(name)
+                    if found is not None and found.title not in valid_pages:
+                        valid_pages.append(found.title)
+                if not valid_pages:
+                    valid_pages = self._default_key_wiki_pages()
+                self.state.prepared_wiki_pages = valid_pages[:5]
+            else:
+                self.state.prepared_wiki_pages = []
+
+            if outline:
+                self.state.dm_outline = outline
+            self.state.prep_done = True
+
     # -------------------- 统一事件流 play() --------------------
     def play(self, action: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         """统一回合入口，产出 SSE 兼容事件字典流。
@@ -304,23 +410,7 @@ class TRPGSession:
         if act_type == "start":
             self._save_snapshot()
             seed_wiki = bool(action.get("seed_wiki", False))
-            if seed_wiki and self.wiki_agent is not None:
-                yield {"type": "progress", "text": "正在生成初始世界 wiki……"}
-                seed_text = build_wiki_seed_text(
-                    self.state.title,
-                    self.state.scenario,
-                    self.state.characters,
-                    self.state.persona,
-                )
-                try:
-                    self.state.wiki = self.wiki_agent.generate(seed_text)
-                    yield {
-                        "type": "wiki_updated",
-                        "changed": len(self.state.wiki.pages) if self.state.wiki else 0,
-                        "deleted": 0,
-                    }
-                except Exception as e:
-                    yield {"type": "progress", "text": f"初始 wiki 生成跳过：{e}"}
+            yield from self._prepare_campaign(seed_wiki=seed_wiki)
 
             # 同伴开场白
             user_name = self.state.persona.name

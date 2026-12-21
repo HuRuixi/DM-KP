@@ -11,6 +11,7 @@ import type {
   LLMSettingsUpdate,
   ModuleDetail,
   ModuleSummary,
+  PresetWikiSummary,
   RulesetInfo,
   SSEEvent,
   SessionDetailResponse,
@@ -186,6 +187,26 @@ export const forgeCardFromText = (text: string) =>
   request<CharacterCard>('/api/cards/forge', {
     method: 'POST',
     body: JSON.stringify({ text }),
+  })
+
+export const listPresetWikis = (ruleset?: string) =>
+  request<PresetWikiSummary[]>(
+    ruleset ? `/api/preset-wikis?ruleset=${encodeURIComponent(ruleset)}` : '/api/preset-wikis',
+  )
+
+export const importPresetWikiToSession = (
+  sessionId: string,
+  body: { preset_wiki_id: string; mode?: 'merge' | 'replace' },
+) =>
+  request<{
+    preset_wiki_id: string
+    mode: string
+    added: number
+    total_pages: number
+    version: number
+  }>(`/api/sessions/${encodeURIComponent(sessionId)}/wiki/import-preset`, {
+    method: 'POST',
+    body: JSON.stringify(body),
   })
 
 /* ---------- 可选作品列表（开团时导入作品 wiki，来自 Studio API） ---------- */

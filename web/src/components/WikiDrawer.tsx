@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   exportSessionWikiToWork,
   getSessionWiki,
+  importPresetWikiToSession,
+  listPresetWikis,
   maintainSessionWiki,
   updateSessionWikiPage,
 } from '../api/client'
-import type { WikiPage, WikiResponse } from '../api/types'
+import type { PresetWikiSummary, WikiPage, WikiResponse } from '../api/types'
 import { WIKI_CATEGORIES } from '../lib/labels'
 import { Markdown } from './Markdown'
 
@@ -31,6 +33,10 @@ export function WikiDrawer({ sessionId, sessionTitle, open, onClose }: WikiDrawe
   const [draftContent, setDraftContent] = useState('')
   const [exportTitle, setExportTitle] = useState('')
   const [showExport, setShowExport] = useState(false)
+  const [showImportPreset, setShowImportPreset] = useState(false)
+  const [presetWikis, setPresetWikis] = useState<PresetWikiSummary[]>([])
+  const [selectedPresetId, setSelectedPresetId] = useState('')
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
 
   const loadWiki = useCallback(async () => {
     setLoading(true)
@@ -51,8 +57,16 @@ export function WikiDrawer({ sessionId, sessionTitle, open, onClose }: WikiDrawe
   useEffect(() => {
     if (open) {
       loadWiki()
+      listPresetWikis()
+        .then((items) => {
+          setPresetWikis(items)
+          if (!selectedPresetId && items.length > 0) {
+            setSelectedPresetId(items[0].id)
+          }
+        })
+        .catch(() => {})
     }
-  }, [open, loadWiki])
+  }, [open, loadWiki, selectedPresetId])
 
   const pages = useMemo(() => {
     const all = wiki?.pages ?? []
@@ -126,6 +140,28 @@ export function WikiDrawer({ sessionId, sessionTitle, open, onClose }: WikiDrawe
     }
   }
 
+  const handleImportPreset = async () => {
+    if (!selectedPresetId) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await importPresetWikiToSession(sessionId, {
+        preset_wiki_id: selectedPresetId,
+        mode: importMode,
+      })
+      setShowImportPreset(false)
+      setNotice(
+        `已${res.mode === 'replace' ? '替换导入' : '合并导入'}预埋世界观：新增/写入 ${res.added} 页，共 ${res.total_pages} 页（v${res.version}）`,
+      )
+      await loadWiki()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '导入预埋 Wiki 失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (!open) return null
 
   return (
@@ -155,8 +191,20 @@ export function WikiDrawer({ sessionId, sessionTitle, open, onClose }: WikiDrawe
               className="btn btn-sm"
               disabled={busy}
               onClick={() => {
+                setShowImportPreset((v) => !v)
+                setShowExport(false)
+              }}
+            >
+              📥 导入预埋 Wiki
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={() => {
                 setExportTitle(`${sessionTitle}（跑团设定）`)
                 setShowExport((v) => !v)
+                setShowImportPreset(false)
               }}
             >
               📤 导出至作品库
@@ -167,10 +215,46 @@ export function WikiDrawer({ sessionId, sessionTitle, open, onClose }: WikiDrawe
           </div>
         </div>
 
-        {(error || notice || showExport) && (
+        {(error || notice || showExport || showImportPreset) && (
           <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-subtle)' }} className="stack">
             {error && <div className="alert alert-error">{error}</div>}
             {notice && <div className="alert alert-success">{notice}</div>}
+            {showImportPreset && (
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <select
+                  className="select"
+                  style={{ flex: 1, minWidth: 220 }}
+                  value={selectedPresetId}
+                  onChange={(e) => setSelectedPresetId(e.target.value)}
+                >
+                  {presetWikis.map((pw) => (
+                    <option key={pw.id} value={pw.id}>
+                      {pw.title}（{pw.page_count} 页）
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="select"
+                  style={{ width: 150 }}
+                  value={importMode}
+                  onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}
+                >
+                  <option value="merge">合并（保留已有页）</option>
+                  <option value="replace">替换整个 Wiki</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy || !selectedPresetId}
+                  onClick={handleImportPreset}
+                >
+                  确认导入
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowImportPreset(false)}>
+                  取消
+                </button>
+              </div>
+            )}
             {showExport && (
               <div className="row">
                 <input

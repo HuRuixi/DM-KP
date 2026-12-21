@@ -6,6 +6,7 @@ import {
   getModule,
   listCards,
   listModules,
+  listPresetWikis,
   listRulesets,
   listWorksSafe,
   randomSheet,
@@ -15,6 +16,7 @@ import type {
   CharacterSheet,
   ModuleDetail,
   ModuleSummary,
+  PresetWikiSummary,
   RulesetInfo,
   SpeakerStrategy,
 } from '../api/types'
@@ -40,6 +42,7 @@ export default function NewSessionPage() {
   const [modules, setModules] = useState<ModuleSummary[]>([])
   const [cards, setCards] = useState<CharacterCard[]>([])
   const [works, setWorks] = useState<{ id: string; title: string }[]>([])
+  const [presetWikis, setPresetWikis] = useState<PresetWikiSummary[]>([])
 
   // 向导状态
   const [ruleset, setRuleset] = useState('coc7')
@@ -61,6 +64,7 @@ export default function NewSessionPage() {
   const [speakerStrategy, setSpeakerStrategy] = useState<SpeakerStrategy>('natural')
   const [autoRoll, setAutoRoll] = useState(false)
   const [seedWiki, setSeedWiki] = useState(true)
+  const [presetWikiId, setPresetWikiId] = useState('')
   const [importWorkId, setImportWorkId] = useState('')
 
   useEffect(() => {
@@ -70,14 +74,19 @@ export default function NewSessionPage() {
       listModules().catch(() => []),
       listCards().catch(() => []),
       listWorksSafe(),
+      listPresetWikis().catch(() => []),
     ])
-      .then(([rs, mods, cs, ws]) => {
+      .then(([rs, mods, cs, ws, pws]) => {
         if (!active) return
         setRulesets(rs)
-        if (rs.length > 0) setRuleset(rs[0].id)
+        const initialRs = rs.length > 0 ? rs[0].id : 'coc7'
+        if (rs.length > 0) setRuleset(initialRs)
         setModules(mods)
         setCards(cs)
         setWorks(ws)
+        setPresetWikis(pws)
+        const matched = pws.find((p) => p.ruleset === initialRs)
+        if (matched) setPresetWikiId(matched.id)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -86,6 +95,11 @@ export default function NewSessionPage() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    const matched = presetWikis.find((p) => p.ruleset === ruleset)
+    setPresetWikiId(matched ? matched.id : '')
+  }, [ruleset, presetWikis])
 
   const filteredModules = modules.filter((m) => m.ruleset === ruleset)
 
@@ -178,6 +192,7 @@ export default function NewSessionPage() {
         speaker_strategy: speakerStrategy,
         auto_roll: autoRoll,
         seed_wiki: seedWiki,
+        preset_wiki_id: presetWikiId || undefined,
         import_work_id: importWorkId || undefined,
       })
       navigate(`/play/${encodeURIComponent(res.session_id)}?autostart=1`)
@@ -524,6 +539,24 @@ export default function NewSessionPage() {
                   ))}
                 </select>
               </div>
+
+              {presetWikis.length > 0 && (
+                <div className="field">
+                  <label className="field-label">预埋基础世界观 Wiki（开放导入，开团备团时 DM/KP 自动查阅）</label>
+                  <select
+                    className="select"
+                    value={presetWikiId}
+                    onChange={(e) => setPresetWikiId(e.target.value)}
+                  >
+                    <option value="">不显式导入（开团时按规则集自动匹配）</option>
+                    {presetWikis.map((pw) => (
+                      <option key={pw.id} value={pw.id}>
+                        {pw.title}（{pw.page_count} 页）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {works.length > 0 && (
                 <div className="field">

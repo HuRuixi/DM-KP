@@ -13,6 +13,7 @@
 - **单次可流式 DM 协议（`<<<STATE>>>`）**：旁白正文 SSE 实时逐字输出，状态补丁/角色表变更/检定请求/行动建议/场景信息/Wiki 笔记隐藏在标记之后，绝不泄露给前端。
 - **完整回合编排**：支持开团种子 Wiki、待检定挂起与手动 🎲 掷骰续演、`auto_roll` 自动结算、NPC 检定立即结算、最多 1 次 DM 后续演绎、死亡角色自动跳过、撤销上一步（快照上限 10）、滚动剧情摘要（超过 ~6000 字自动折叠）。
 - **AI 同伴与角色卡库**：复用 `CharacterAgent` 与三种发言调度策略（`natural`/`list`/`pooled`）；支持 CRUD、SillyTavern V1/V2/V3 JSON 导入、设定直出锻造角色卡。
+- **预埋基础世界观 Wiki & 隐式备团**：`data/preset_wikis/` 内置 CoC 7e、D&D 5e、Cyberpunk RED 三套基础世界观 Wiki，开放玩家在开团向导或主桌 Wiki 抽屉一键导入/合并；开团前 DM/KP 会自动暗中备团，隐式生成幕后故事大纲（`dm_outline`，严禁下发前端）并挑选重点查阅的基础 Wiki 条目注入每轮叙事。
 - **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）、《余烬地窖》（D&D 5e-lite 地城）与《霓虹旧债》（Cyberpunk RED 街头任务），KP/DM/GM 私密信息 `secrets` 仅注入模型，永不下发前端。
 - **世界 Wiki 抽屉**：跑团过程中自动/手动增量维护，支持浏览、编辑、沉淀导出回作品库（`WorkStore`）。
 
@@ -98,10 +99,10 @@ DM-KP/
 │   └── fake_llm.py           # 离线模拟 LLM（测试与演示）
 ├── src/writing_assistant/    # 原写作助理核心引擎（新增 chat_completion_stream）
 ├── data/modules/             # 原创模组 JSON（纳入 git）
-├── tests/                    # 无 Key / 无外网测试脚本（共 139 个用例）
+├── tests/                    # 无 Key / 无外网测试脚本（共 142 个用例）
 │   ├── test_basic.py         # 82 个基础与旧功能回归测试
-│   ├── test_trpg_engine.py   # 38 个规则集/流式协议/会话引擎测试
-│   ├── test_server.py        # 9 个 FastAPI/SSE/锁/脱敏集成测试
+│   ├── test_trpg_engine.py   # 40 个规则集/流式协议/会话引擎/备团测试
+│   ├── test_server.py        # 10 个 FastAPI/SSE/锁/脱敏/预埋Wiki集成测试
 │   └── test_studio_api.py    # 10 个写作工坊 API 测试
 ├── app.py / trpg_app.py      # 保留的原 Streamlit 入口
 └── 启动跑团平台.bat          # Windows 一键启动脚本

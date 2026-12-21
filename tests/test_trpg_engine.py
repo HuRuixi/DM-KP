@@ -998,6 +998,76 @@ def test_cpred_module_loading_and_no_secrets_leak():
     print("✅ Cyberpunk RED 模组《霓虹旧债》加载与脱敏测试通过")
 
 
+def test_preset_wikis_loading_and_merge():
+    from writing_assistant import WikiPage, WorldWiki
+    from trpg.preset_wikis import (
+        build_world_wiki_from_preset,
+        list_preset_wikis,
+        merge_preset_into_wiki,
+    )
+
+    presets = {p["id"]: p for p in list_preset_wikis()}
+    assert {"coc7_mythos", "dnd5e_fantasy", "cpred_neon"} <= set(presets.keys())
+    for pid in ("coc7_mythos", "dnd5e_fantasy", "cpred_neon"):
+        wiki = build_world_wiki_from_preset(pid)
+        assert len(wiki.pages) >= 5
+        assert wiki.overview_page() is not None
+        assert len(wiki.world_rules()) >= 1
+
+    # merge 保留已有自定义页面，仅补充缺失页
+    custom = WorldWiki(title="自定义战役")
+    custom.upsert_page(WikiPage(title="我的自定义据点", category="地点", content="玩家自建据点。"))
+    merged, added = merge_preset_into_wiki(custom, "dnd5e_fantasy", mode="merge")
+    assert added >= 5
+    assert merged.find_by_title("我的自定义据点") is not None
+    assert merged.find_by_title("剑与魔法边境世界总览") is not None
+
+    # 再次 merge 同预埋不应重复添加
+    merged2, added2 = merge_preset_into_wiki(merged, "dnd5e_fantasy", mode="merge")
+    assert added2 == 0
+
+    # replace 模式彻底替换
+    replaced, count = merge_preset_into_wiki(merged2, "cpred_neon", mode="replace")
+    assert count >= 5 and replaced.find_by_title("我的自定义据点") is None
+    print("✅ 预埋基础世界观 Wiki 加载与合并/替换测试通过")
+
+
+def test_campaign_prep_outline_and_wiki_lookup():
+    from trpg.prompts import build_dm_messages
+
+    state = SessionState(
+        title="备团测试",
+        ruleset="cpred",
+        scenario="霓虹港暴雨夜，佣兵需要取回失窃芯片。",
+        secrets="中间人老铁计划在交货点灭口。",
+        persona=Persona(name="陈烬", description="独行佣兵", sheet=get_ruleset("cpred").default_sheet("陈烬")),
+    )
+    client = FakeLLMClient()
+    sess = TRPGSession(state, client)
+    events = list(sess.play({"type": "start"}))
+
+    # 备团自动加载了 cpred 预埋世界观，并生成隐式大纲与重点查阅页
+    assert state.prep_done is True
+    assert state.preset_wiki_id == "cpred_neon"
+    assert state.wiki is not None and len(state.wiki.pages) >= 5
+    assert "第一幕" in state.dm_outline
+    assert len(state.prepared_wiki_pages) >= 2
+
+    # 公开 state 事件绝不能泄露 dm_outline 或 secrets
+    state_events = [e for e in events if e["type"] == "state"]
+    assert state_events
+    for ev in state_events:
+        assert "dm_outline" not in ev["state"]
+        assert "secrets" not in ev["state"]
+
+    # DM 每轮 prompt 必须同时注入隐式故事大纲与备团查阅档案
+    dm_msgs = build_dm_messages(state)
+    sys_content = dm_msgs[0]["content"]
+    assert "隐式故事大纲" in sys_content and "第一幕" in sys_content
+    assert "备团重点查阅档案" in sys_content
+    print("✅ DM 开团前隐式备团（大纲 + 基础 Wiki 查阅 + 脱敏）测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -1037,4 +1107,6 @@ if __name__ == "__main__":
     test_cpred_sanity_humanity_loss()
     test_cpred_apply_change_thresholds_and_cyberpsychosis()
     test_cpred_module_loading_and_no_secrets_leak()
-    print("\n🎉 TRPG 新引擎测试全部通过（38/38）")
+    test_preset_wikis_loading_and_merge()
+    test_campaign_prep_outline_and_wiki_lookup()
+    print("\n🎉 TRPG 新引擎测试全部通过（40/40）")

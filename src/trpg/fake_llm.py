@@ -272,6 +272,15 @@ class FakeLLMClient:
                 depth_prompt="时刻留意同行者的安全与异常线索。",
             )
 
+        if cls_name == "CampaignPrep":
+            return model_class(
+                outline=(
+                    "【第一幕·引入】主角在异常征兆下切入现场，收集初始线索并确认危险源头。\n"
+                    "【第二幕·升级】线索指向幕后势力与隐藏代价，遭遇阻拦或理智/伤势考验。\n"
+                    "【第三幕·收束】抵达核心地点做出抉择：硬闯、谈判或智取化解危机。"
+                ),
+                key_wiki_pages=[],
+            )
         # DM 补丁（旧接口兜底）
         if cls_name == "SessionPatch":
             return model_class(

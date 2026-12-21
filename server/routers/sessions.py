@@ -47,7 +47,8 @@ class CreateSessionRequest(BaseModel):
     )
     speaker_strategy: str = Field(default="natural", description="发言调度策略")
     auto_roll: bool = Field(default=False, description="是否自动结算玩家检定")
-    seed_wiki: bool = Field(default=False, description="开团时是否生成初始 wiki")
+    seed_wiki: bool = Field(default=False, description="开团时是否生成/融合初始 wiki")
+    preset_wiki_id: str = Field(default="", description="可选：开团时导入的预埋基础世界观 Wiki ID")
     import_work_id: str = Field(default="", description="可选：从写作工坊导入的作品 ID")
 
 
@@ -84,6 +85,13 @@ class ExportWikiToWorkRequest(BaseModel):
 
     work_id: Optional[str] = None
     title: Optional[str] = None
+
+
+class ImportPresetWikiRequest(BaseModel):
+    """将预埋基础世界观 Wiki 导入当前会话请求体。"""
+
+    preset_wiki_id: str = Field(..., min_length=1, description="预埋基础世界观 Wiki ID")
+    mode: str = Field(default="merge", description="导入模式：merge（合并）或 replace（替换）")
 
 
 # -------------------- 内部辅助 --------------------
@@ -170,6 +178,15 @@ def create_session(body: CreateSessionRequest) -> dict:
     companions = _resolve_companions(body.companions)
 
     wiki: Optional[WorldWiki] = None
+    preset_wiki_id = (body.preset_wiki_id or "").strip()
+    if preset_wiki_id:
+        from trpg.preset_wikis import build_world_wiki_from_preset
+
+        try:
+            wiki = build_world_wiki_from_preset(preset_wiki_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     if body.import_work_id.strip():
         work_store = get_work_store()
         if not work_store.work_dir(body.import_work_id.strip()).is_dir():
@@ -177,10 +194,15 @@ def create_session(body: CreateSessionRequest) -> dict:
         _, memory = work_store.load_work(body.import_work_id.strip())
         if memory.world_wiki is not None:
             # 独立拷贝，跑团内演进不影响原作品
-            wiki = WorldWiki.from_dict(memory.world_wiki.to_dict())
+            if wiki is None:
+                wiki = WorldWiki.from_dict(memory.world_wiki.to_dict())
+            else:
+                for p in memory.world_wiki.pages:
+                    wiki.upsert_page(WikiPage(**p.model_dump()), touch=False)
+                wiki.version += 1
 
     variables: Dict[str, Any] = {}
-    if body.seed_wiki and wiki is None:
+    if body.seed_wiki:
         variables["_seed_wiki"] = True
 
     # 若指定模组且未显式传入 secrets，由服务端自动补全 KP/DM 私密信息（不经由前端）
@@ -200,6 +222,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         title=body.title.strip(),
         ruleset=ruleset_id,
         module_id=module_id,
+        preset_wiki_id=preset_wiki_id,
         scenario=body.scenario,
         secrets=secrets,
         persona=body.persona,
@@ -532,3 +555,40 @@ def export_wiki_to_work(session_id: str, body: ExportWikiToWorkRequest) -> dict:
     memory.world_wiki = wiki_copy
     work_store.save_work(new_work_id, memory)
     return {"work_id": new_work_id, "title": target_title}
+
+
+@router.post("/{session_id}/wiki/import-preset")
+def import_preset_wiki_to_session(session_id: str, body: ImportPresetWikiRequest) -> dict:
+    """将预埋基础世界观 Wiki 导入或合并到当前会话（独立副本）。"""
+    from trpg.preset_wikis import merge_preset_into_wiki
+
+    mode = (body.mode or "merge").strip().lower()
+    if mode not in ("merge", "replace"):
+        raise HTTPException(status_code=400, detail=f"不支持的导入模式：{body.mode}")
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，无法导入 Wiki。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        try:
+            wiki, added = merge_preset_into_wiki(
+                state.wiki,
+                body.preset_wiki_id.strip(),
+                mode=mode,  # type: ignore[arg-type]
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        state.wiki = wiki
+        state.preset_wiki_id = body.preset_wiki_id.strip()
+        store.save_session(state)
+        return {
+            "preset_wiki_id": state.preset_wiki_id,
+            "mode": mode,
+            "added": added,
+            "total_pages": len(wiki.pages),
+            "version": wiki.version,
+        }
+    finally:
+        lock.release()

@@ -167,10 +167,20 @@ export interface ModuleDetail {
   // 注意：前端绝不读取或展示 secrets
 }
 
+export interface PresetWikiSummary {
+  id: string
+  title: string
+  ruleset: string
+  description: string
+  page_count: number
+  categories: string[]
+}
+
 export interface CreateSessionRequest {
   title: string
   ruleset: string
   module_id?: string
+  preset_wiki_id?: string
   scenario: string
   secrets?: string
   persona: Persona

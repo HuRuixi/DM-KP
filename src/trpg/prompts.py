@@ -133,6 +133,61 @@ def _recent_messages(state: SessionState) -> List[ChatMessage]:
     return state.messages[upto:]
 
 
+def _prepared_wiki_context(state: SessionState, max_chars: int = 1400) -> str:
+    """提取备团阶段选定的重点 Wiki 页面正文，供 DM/KP 每轮精准参考。"""
+    if state.wiki is None or not state.prepared_wiki_pages:
+        return ""
+    blocks: List[str] = []
+    total = 0
+    seen = set()
+    for name in state.prepared_wiki_pages:
+        page = state.wiki.get_page(name) or state.wiki.find_by_title(name)
+        if page is None:
+            continue
+        pid = page.normalized_id()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        snippet = page.content.strip()
+        if len(snippet) > 360:
+            snippet = snippet[:360] + "……"
+        block = f"### [{page.category}] {page.title}\n{snippet}"
+        if total + len(block) > max_chars and blocks:
+            break
+        blocks.append(block)
+        total += len(block)
+    return "\n\n".join(blocks)
+
+
+def build_prep_messages(state: SessionState) -> List[dict]:
+    """组装开团前隐式备团的 messages：构思私密故事大纲并挑选重点查阅的基础 Wiki 页面。"""
+    ruleset = get_ruleset(state.ruleset)
+    sys_prompt = (
+        f"你是一位资深桌面角色扮演主持人（{ruleset.gm_title}）。"
+        "战役即将开团，请你在幕后完成隐式备团（玩家看不到这些内容）：\n"
+        "1. 结合规则集、战役背景、私密设定、出场角色与已有世界 Wiki，构思一份紧凑实用的「故事大纲」（outline，300–500字），"
+        "包含：核心矛盾、三幕推进节点（开端/升级/高潮与结局条件）、关键线索链、主要 NPC/反派动机及若干自由分支应对。\n"
+        "2. 从下方世界 Wiki 目录中挑选 2–5 个本次战役最需要反复查阅的基础条目（key_wiki_pages，填准确页面标题）。\n"
+        "注意：不要写开场旁白，只输出供你后续主持参考的幕后备团方案。"
+    )
+    parts = [f"【冒险标题】{state.title}", f"【规则集】{ruleset.name}（{ruleset.gm_title}）"]
+    if state.scenario.strip():
+        parts.append(f"【战役背景（玩家可见）】\n{state.scenario.strip()}")
+    if state.secrets.strip():
+        parts.append(f"【模组/主持人私密设定】\n{state.secrets.strip()}")
+    if state.mode == "扮演" and (state.persona.description.strip() or state.persona.name):
+        parts.append(f"【玩家角色 {state.persona.name}】\n{state.persona.description.strip() or '（待展开）'}")
+    brief = _characters_brief(state)
+    if brief:
+        parts.append(f"【AI 同伴】\n{brief}")
+    if state.wiki is not None and state.wiki.pages:
+        parts.append(f"【可用基础世界 Wiki 目录】\n{state.wiki.index_markdown()}")
+    return [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": "\n\n".join(parts) + "\n\n请输出隐式备团结果。"},
+    ]
+
+
 def build_dm_messages(state: SessionState) -> List[dict]:
     """组装 DM/KP 本轮旁白的 messages（遵循 <<<STATE>>> 单次流式协议）。"""
     ruleset = get_ruleset(state.ruleset)
@@ -142,6 +197,9 @@ def build_dm_messages(state: SessionState) -> List[dict]:
     wiki_text = _wiki_digest(state.wiki)
     if wiki_text:
         parts.append(wiki_text)
+    prep_wiki = _prepared_wiki_context(state)
+    if prep_wiki:
+        parts.append(f"【备团重点查阅档案（世界观与法则基准）】\n{prep_wiki}")
     if state.scenario.strip():
         parts.append(f"【战役场景】\n{state.scenario.strip()}")
     scene_str = _scene_text(state)
@@ -149,6 +207,10 @@ def build_dm_messages(state: SessionState) -> List[dict]:
         parts.append(f"【当前场景】\n{scene_str}")
     if state.summary.strip():
         parts.append(f"【剧情摘要（前情提要）】\n{state.summary.strip()}")
+    if state.dm_outline.strip():
+        parts.append(
+            f"【{ruleset.gm_title} 隐式故事大纲（幕后节奏指南，绝不直接向玩家剧透）】\n{state.dm_outline.strip()}"
+        )
     if state.secrets.strip():
         parts.append(
             f"【{ruleset.gm_title} 私密设定（绝不直接向玩家剧透）】\n{state.secrets.strip()}"

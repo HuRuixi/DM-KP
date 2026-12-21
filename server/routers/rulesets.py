@@ -1,10 +1,11 @@
 """规则集与模组路由：内置规则集列表、随机建卡与原创模组读取。"""
 
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from trpg.preset_wikis import list_preset_wikis, load_preset_wiki
 from trpg.rules import RULESETS, get_ruleset, list_rulesets
 
 router = APIRouter(prefix="/api", tags=["rulesets", "modules"])
@@ -68,3 +69,29 @@ def get_module_detail(module_id: str) -> dict:
     data = module.model_dump() if hasattr(module, "model_dump") else dict(module)
     data.pop("secrets", None)
     return data
+
+
+# -------------------- 预埋基础世界观 Wiki --------------------
+
+
+@router.get("/preset-wikis")
+def get_preset_wikis(ruleset: Optional[str] = Query(default=None, description="按规则集筛选")) -> List[dict]:
+    """返回预埋基础世界观 Wiki 摘要列表（开放玩家浏览与导入）。"""
+    return list_preset_wikis(ruleset=ruleset)
+
+
+@router.get("/preset-wikis/{preset_id}")
+def get_preset_wiki_detail(preset_id: str) -> dict:
+    """返回指定预埋基础世界观 Wiki 详情（含页面列表）。"""
+    try:
+        preset = load_preset_wiki(preset_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "id": preset.id,
+        "title": preset.title,
+        "ruleset": preset.ruleset,
+        "description": preset.description,
+        "page_count": len(preset.pages),
+        "pages": [{**p.model_dump(), "page_id": p.normalized_id()} for p in preset.pages],
+    }
