@@ -43,3 +43,7 @@ web/dist/
 .playwright-mcp/
 *.log
 
+# ai files
+.hermes/
+.playwright-mcp/
+.qoder/
