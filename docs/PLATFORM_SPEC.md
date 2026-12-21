@@ -1,0 +1,240 @@
+# DM-KP 单人跑团平台 — 架构与接口契约（PLATFORM_SPEC）
+
+> 所有 Swarm worker 共同遵守的单一事实源。修改契约字段或接口签名前，先在公告板协调。
+
+## 0. 总体目标与环境
+
+- **栈**：FastAPI 后端（复用 `src/trpg` + `src/writing_assistant`）+ Vite + React 18 + TypeScript SPA 前端（SSE 流式叙事）。
+- **规则集**：规则轻量通用核心 + 可插拔规则集，内置 **CoC 7e（KP）**、**D&D 5e-lite（DM）**、**freeform（自由跑团）**。
+- **单人模式**：1 位人类玩家角色（PC）+ LLM DM/KP + 可选 AI 同伴 NPC（复用 `CharacterAgent`）。
+- **写作工坊（Studio）**：原写作助理能力整合至 `/studio/*` 与 `/api/studio/*`。
+- **原 Streamlit 入口**：`app.py`、`trpg_app.py` 保留不动；保持 `trpg_app.py` 与新引擎兼容可导入/运行。
+- **Python 环境**：仓库根目录 `.venv/Scripts/python.exe`（由 coordinator 在 Phase 0 创建）；运行测试统一加 `PYTHONIOENCODING=utf-8`。
+- **代码约定**：注释 / docstring / GUI 文案一律中文；标识符用英文；分节注释用 `# -------------------- 标题 --------------------`；所有测试不依赖 API Key 或外网。
+- **安全红线**：绝不读取或提交 `.env`；API Key 仅内存中临时覆盖，绝不落盘；`secrets`（KP 私密信息）与 `turn_snapshots` 绝不返回给玩家 UI。
+
+---
+
+## 1. 引擎数据模型（`src/trpg/models.py`）
+
+所有新增字段均须提供默认值，保证旧版 `session.json` 向后兼容加载。
+
+- `Resource`: `{ current: int, max: int }`
+- `CharacterSheet`:
+  - `name: str`
+  - `ruleset: str = "freeform"`
+  - `attributes: Dict[str, int] = {}`
+  - `skills: Dict[str, int] = {}`
+  - `resources: Dict[str, Resource] = {}`
+  - `derived: Dict[str, int] = {}`（如 AC / 先攻 / 熟练加值 / MOV / DB 等）
+  - `inventory: List[str] = []`
+  - `conditions: List[str] = []`
+  - `notes: str = ""`
+- `Persona` 新增：`sheet: Optional[CharacterSheet] = None`
+- `CharacterCard` 新增：`sheet: Optional[CharacterSheet] = None`（AI 同伴角色卡可选带表）
+- `CheckRequest`:
+  - `id: str`（短 uuid 默认工厂）
+  - `actor: str`
+  - `kind: Literal["skill", "attribute", "save", "attack", "sanity", "luck", "damage", "custom"]`
+  - `target: str = ""`（技能/属性/武器/目标名）
+  - `difficulty: Literal["regular", "hard", "extreme"] = "regular"`
+  - `dc: Optional[int] = None`
+  - `modifier: int = 0`
+  - `advantage: Literal["none", "advantage", "disadvantage", "bonus", "penalty"] = "none"`
+  - `dice: Optional[str] = None`（伤害/自定义骰/SAN 损失如 `"1/1d6"`）
+  - `reason: str = ""`
+- `CheckResult`:
+  - `request: CheckRequest`
+  - `rolls: List[int]`
+  - `total: int`
+  - `target_value: Optional[int] = None`
+  - `outcome: Literal["critical", "extreme", "hard", "success", "failure", "fumble"]`
+  - `success: bool`
+  - `detail: str`
+  - `applied: List[str] = []`
+- `SheetChange`: `{ actor: str, stat: str, op: Literal["add", "set"] = "add", value: str }`（`value` 可为整数字符串或骰子表达式如 `"-1d6"`）
+- `SceneInfo`: `{ location: str = "", time: str = "", mood: str = "" }`
+- `SessionPatch` 保留 `narration / state_changes / wiki_notes`，新增：
+  - `sheet_changes: List[SheetChange] = []`
+  - `check_requests: List[CheckRequest] = []`
+  - `suggested_actions: List[str] = []`（2–4 条行动建议）
+  - `scene: Optional[SceneInfo] = None`
+- `ChatMessage` 保留 `name / kind / content / timestamp`，新增：
+  - `id: str`（短 uuid 默认工厂）
+  - `meta: Dict[str, Any] = {}`（如 `{"check": CheckResult.model_dump()}` 供前端渲染骰子卡片）
+- `SessionState` 保留原有字段，新增：
+  - `ruleset: str = "freeform"`
+  - `module_id: str = ""`
+  - `summary: str = ""`（滚动剧情摘要）
+  - `summary_upto: int = 0`（已摘要到的消息下标）
+  - `secrets: str = ""`（KP 私密信息，**严禁下发给前端**）
+  - `scene: SceneInfo = Field(default_factory=SceneInfo)`
+  - `pending_checks: List[CheckRequest] = []`
+  - `auto_roll: bool = False`
+  - `suggested_actions: List[str] = []`
+  - `turn_snapshots: List[Dict[str, Any]] = []`（最近 ≤10 条 `{ "message_count": int, "state_json": str }`，供撤销，**严禁下发给前端**）
+
+---
+
+## 2. 可插拔规则集（`src/trpg/rules/`）
+
+目录：`base.py`、`coc7.py`、`dnd5e.py`、`freeform.py`、`__init__.py`（注册表：`get_ruleset(ruleset_id: str) -> Ruleset`、`list_rulesets() -> List[Dict[str, str]]`）。
+
+`Ruleset` 抽象基类：
+- 属性：`id`, `name`, `gm_title`（`"KP"` / `"DM"` / `"主持人"`）
+- `default_sheet(name: str) -> CharacterSheet`
+- `random_sheet(name: str, rng: random.Random = ...) -> CharacterSheet`
+- `resolve(req: CheckRequest, sheet: Optional[CharacterSheet], rng: random.Random = ...) -> CheckResult`
+- `apply_change(sheet: CharacterSheet, change: SheetChange, rng: random.Random = ...) -> str`
+  - 数值 clamp 在合理范围（资源 `[0, max]`）
+  - HP 归 0 自动追加状态（如 `濒死`/`昏迷`）
+  - CoC SAN 归 0 自动追加 `永久疯狂`；单次 SAN 损失 ≥5 在返回说明中附带 `临时疯狂` 提示
+- `prompt_rules() -> str`（简洁中文规则要点与何时发起检定，注入 DM prompt）
+- `sheet_summary(sheet: CharacterSheet) -> str`（简洁中文人物卡摘要，注入 DM prompt）
+
+各规则集要点（原创表述，不照搬版权书原文）：
+- **CoC 7e (`coc7`)**：`gm_title="KP"`。`d100 ≤ 目标值`；困难 = `目标//2`，极难 = `目标//5`；`1` = 大成功；大失败 = `100`（目标 `<50` 时 `96–100`）；支持 `bonus`/`penalty` 奖惩骰（多掷十位骰取优/劣）；理智检定 `dice` 格式 `"成功损失/失败损失"`（如 `"1/1d6"` 或 `"0/1d3"`）；幸运检定；随机建卡：`STR/CON/DEX/APP/POW` 为 `3d6×5`，`SIZ/INT/EDU` 为 `(2d6+6)×5`，`HP=(CON+SIZ)//10`，`MP=POW//5`，`SAN=POW`，`LUCK=3d6×5`；中文常用技能（侦查、聆听、图书馆使用、心理学、闪避、斗殴、潜行、说服、话术、急救、锁匠、医学、神秘学、克苏鲁神话、射击、驾驶、信用评级、历史等）。
+- **D&D 5e-lite (`dnd5e`)**：`gm_title="DM"`。`d20 + 属性调整值 (+ 熟练加值若熟练)` vs `dc`；支持 `advantage`/`disadvantage`；自然 20 大成功 / 自然 1 大失败；攻击检定 vs 目标 AC（`dc`）；豁免检定；伤害骰（`damage` + `dice`）；随机建卡：六维 `4d6` 去最低；资源 `HP`，衍生 `AC`、`先攻`、`熟练加值` 等。
+- **Freeform (`freeform`)**：`gm_title="主持人"`。`d20 + modifier` vs `dc`（默认 12），无角色表依赖。
+
+骰子工具（`src/trpg/dice.py`）：保留原有 `roll(notation, rng=None) -> Tuple[int, str]` 签名，新增辅助函数（如 `roll_keep_highest`、`roll_d100_bonus_penalty`、`eval_value_expr`）。
+
+---
+
+## 3. DM 输出协议与流式客户端
+
+### 3.1 `DeepSeekClient.chat_completion_stream`（`src/writing_assistant/llm_client.py`）
+- 新增方法：`chat_completion_stream(self, messages, temperature=0.7, max_tokens=None) -> Iterator[str]`
+- 不改动现有方法；流式出错抛 `LLMError`。
+
+### 3.2 单次调用可流式协议（`src/trpg/prompts.py` + `src/trpg/dm_agent.py`）
+- `build_dm_messages(state)` 保留 SillyTavern 分段骨架，并追加：规则集 `prompt_rules()`、角色表摘要 `sheet_summary`、当前场景 `scene`、滚动剧情摘要 `summary`、KP 私密信息 `secrets`（明确要求“绝不直接向玩家剧透”）、以及最近待演绎的检定结果。
+- 要求 DM 先输出旁白正文（≤400 字），然后单独一行输出标记：
+  ```
+  <<<STATE>>>
+  ```
+  随后输出**唯一一个** JSON 对象，包含键：`state_changes`, `sheet_changes`, `check_requests`, `suggested_actions`, `scene`, `wiki_notes`。
+- 解析函数：`split_dm_output(text: str) -> Tuple[str, dict]`
+  - 无标记或 JSON 无法解析时：整段作为旁白，补丁为空字典（静默容错，不向用户报错）。
+- 流式发射器须扣留尾部可能是 `<<<STATE>>>` 前缀的字符，确保标记及 JSON 绝不泄露到 UI `token` 事件。
+- 保留 `DMAgent.narrate(state) -> SessionPatch`（非流式，复用同一协议），并新增 `narrate_stream(...)` 供 `TRPGSession.play` 使用。
+
+### 3.3 `FakeLLMClient`（`src/trpg/fake_llm.py`）
+- 鸭子类型兼容 `DeepSeekClient`：`chat_completion`、`chat_completion_json`、`structured_output`、`chat_completion_stream`。
+- 返回中文预设内容；DM 文本使用 `<<<STATE>>>` 协议并周期性发出 `check_requests`（涵盖玩家检定），用于无 Key 测试与 `DMKP_FAKE_LLM=1` 模式。
+
+---
+
+## 4. 会话引擎（`src/trpg/session.py`）与模组（`src/trpg/modules.py`）
+
+### 4.1 `TRPGSession.play(action: dict) -> Iterator[dict]`
+`action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak", "text"?: str, "character"?: str, "check_ids"?: List[str] }`
+
+- 现有方法 `user_say` / `dm_continue` / `character_speak` / `regenerate_last` 保留为消费 `play()` 并返回新增 `ChatMessage` 列表的薄封装（确保旧测试全部通过）。
+- `say` 流程：保存撤销快照 → 记录玩家消息 → 流式 DM → 应用补丁（`state_changes`、经规则集应用的 `sheet_changes`、`scene`、`suggested_actions`、`wiki_notes`）→ 若有 `check_requests`：
+  - NPC/同伴检定，或 `auto_roll=True` 时：立即结算，发射 `check_result`，追加 `kind="system"` 且 `meta={"check": result}` 的消息，然后触发**最多 1 次** DM 后续演绎 pass；
+  - 玩家检定且 `auto_roll=False` 时：写入 `state.pending_checks`，发射 `check_required`，**暂停本回合**（不触发同伴发言、不递增回合数）。
+- `roll` 流程：按 `check_ids`（缺省全部 `pending_checks`）结算检定 → 从 `pending_checks` 移除 → 发射 `check_result` 与系统消息 → 若全部待检定已清空，触发 1 次 DM 后续演绎 → 同伴发言 → `_end_round`。
+- 同伴发言：按既有调度策略（`natural`/`list`/`pooled`）流式输出并防串戏截断；`status` 或 `conditions` 含 `死亡` 的角色自动跳过。
+- `_end_round`：回合数 +1；每 `wiki_maintain_interval` 回合执行 wiki 增量维护；未摘要历史超过约 6000 字时调用一次 LLM 将旧消息折叠进 `state.summary` 并前移 `summary_upto`（`_history_text` 仅渲染 `summary_upto` 之后的消息）。
+- `start` 流程：若启用 `seed_wiki` 且 `wiki_agent` 可用则生成初始 wiki（发射 `progress`）→ 输出同伴 `first_mes` → 流式生成 DM 开场。
+- `undo_last_turn()`：恢复 `turn_snapshots` 末尾快照并弹出。
+
+### 4.2 原创模组（`src/trpg/modules.py` + `data/modules/*.json`）
+- 存放在 `data/modules/`（**纳入 git**，不在被忽略的 `data/trpg/` 下）。
+- 至少 2 个原创短篇模组：
+  1. 1 个 CoC 1920s 调查模组
+  2. 1 个 D&D 低等级地城模组
+- 字段：`id`, `title`, `ruleset`, `tagline`, `scenario`（玩家可见）, `secrets`（KP/DM 私密）, `opening_hook`, `persona`（预生成 PC 含 `sheet`）, `companions`（同伴 `CharacterCard` 列表，可选带 `sheet`）。
+
+---
+
+## 5. SSE 事件协议（`POST /api/sessions/{id}/turn`）
+
+每条事件格式：`data: <json>\n\n`，JSON 均含 `type` 字段：
+
+| type | payload |
+|---|---|
+| `message_start` | `{ "type": "message_start", "id": str, "name": str, "kind": "dm"\|"character"\|"user"\|"system" }` |
+| `token` | `{ "type": "token", "id": str, "text": str }` |
+| `message` | `{ "type": "message", "message": ChatMessage }` |
+| `check_result` | `{ "type": "check_result", "result": CheckResult }` |
+| `check_required` | `{ "type": "check_required", "checks": [CheckRequest, ...] }` |
+| `progress` | `{ "type": "progress", "text": str }` |
+| `state` | `{ "type": "state", "state": PublicSessionState }`（**剥离 `secrets` 与 `turn_snapshots`**） |
+| `wiki_updated` | `{ "type": "wiki_updated", "changed": int, "deleted": int }` |
+| `error` | `{ "type": "error", "message": str }` |
+| `done` | `{ "type": "done" }` |
+
+---
+
+## 6. REST API 契约（`/api`，FastAPI，`server/`）
+
+环境变量：
+- `DMKP_FAKE_LLM=1`：强制使用 `FakeLLMClient`（测试与离线演示用）。
+- `DMKP_DATA_DIR`：覆盖数据根目录（默认 `data/`；其下 `trpg/`、`works/`、`styles/`）。
+
+### 6.1 平台基础（`api` worker）
+- `GET /api/health` → `{ ok, llm_configured, model, fake }`
+- `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
+- `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
+- `GET /api/rulesets` → `[{ id, name, gm_title, description }]`
+- `POST /api/rulesets/{id}/sheet/random` body `{ name }` → `CharacterSheet`
+- `GET /api/modules` → 模组摘要列表
+- `GET /api/modules/{id}` → 模组详情（注意：前端展示时不要剧透 `secrets`）
+- `GET /api/sessions` → 会话列表
+- `POST /api/sessions` body `{ title, ruleset, module_id?, scenario, secrets?, persona, companions?, speaker_strategy?, auto_roll?, seed_wiki?, import_work_id? }` → `{ state, session_id }`（快速返回；重活在 `turn` action `start` 内流式执行）
+  - `companions` 支持角色卡名称字符串列表或内联 `CharacterCard` 对象列表。
+- `GET /api/sessions/{id}` → `{ state, messages }`（`state` 已剥离 `secrets` 和 `turn_snapshots`）
+- `PATCH /api/sessions/{id}` body 可更新 `title / speaker_strategy / auto_roll / muted / wiki_maintain_interval / persona / scene`
+- `DELETE /api/sessions/{id}` → `{ ok: true }`
+- `POST /api/sessions/{id}/turn` body = action → `text/event-stream`；同会话并发锁，冲突返回 **409**；流结束（含异常）时自动保存会话。
+- `POST /api/sessions/{id}/undo` → `{ ok, state, messages }`
+- `POST /api/sessions/{id}/dice` body `{ notation }` → `{ total, detail }`（同时记入系统消息）
+- `GET /api/sessions/{id}/wiki` → `{ title, pages, index_markdown, version }`
+- `PUT /api/sessions/{id}/wiki/pages/{page_id}` body = WikiPage 更新字段
+- `POST /api/sessions/{id}/wiki/maintain` → `{ changed, deleted, version }`
+- `POST /api/sessions/{id}/wiki/export-to-work` body `{ work_id?, title? }` → `{ work_id, title }`
+- `GET /api/cards` → 角色卡列表（摘要或全量）
+- `GET /api/cards/{name}` / `PUT /api/cards/{name}` / `DELETE /api/cards/{name}`
+- `POST /api/cards/import` body `{ text }` → `CharacterCard`（复用 `import_card`）
+- `POST /api/cards/forge` body `{ text }` → `CharacterCard`（复用 `forge_card`）
+- 静态托管：`python -m server`（`server/__main__.py`）监听 `127.0.0.1:8765`；若 `web/dist` 存在则托管于 `/` 并带 SPA fallback。
+
+### 6.2 写作工坊 Studio（`studio` worker，`server/routers/studio.py`，前缀 `/api/studio`）
+v1 范围（普通 JSON POST/GET/PUT，无需流式）：
+- 作品管理（复用 `WorkStore`）：列表 / 新建 / 激活 / 删除
+- 主文本与设定文本：GET / PUT `document_text` 与 `setting_text`
+- `.docx` 上传 / 下载（复用 `DocxIO`）
+- 快照：列表 / 手动创建 / 恢复 / 删除
+- 世界 wiki：生成 / 按主文本更新 / 按设定文本更新（天意干预）/ 体检 / 批量修复 + 页面 CRUD
+- 写作工具：`设定评价`（`SettingFeedbackAgent`）、`续写`（`ContinuationAgent`）、`优化`（`WritingOptimizer`）、`文生图提示词`（`ImagePromptAgent`）、`集群审议`（`EditorCouncilAgent`）
+- 暂不纳入 v1（留作未来规划）：三智能体协作流水线、共创续写、世界推演。
+
+---
+
+## 7. 前端路由与主题（`web/`）
+
+- 技术栈：Vite + React 18 + TypeScript + `react-router-dom` + `zustand` + `marked`（不引入重型 UI 框架）。
+- 视觉：深色桌面跑团风格，复用强调色 `#FC3D21`，骰子与系统信息使用等宽字体；全中文界面。
+- Vite dev 代理：`/api` → `http://127.0.0.1:8765`。
+- 路由：
+  - `/`：大厅（会话列表、继续/删除、新建入口、角色卡库、设置、工坊）
+  - `/new`：开团向导（选规则集 → 选原创模组或自定义背景 → PC 建卡：随机/编辑/设定直出 → 选 AI 同伴 → 选项）
+  - `/play/:id`：跑团主桌（书籍式流式日志与分角色样式、输入框+行动建议快捷按钮、待检定横幅与🎲掷骰按钮及动效结果、自由掷骰盘、PC 角色表与资源条、队伍面板、场景顶栏、Wiki 抽屉、撤销/重说/继续、剧情摘要）
+  - `/cards`：角色卡库（CRUD、ST JSON 导入、设定直出锻造）
+  - `/settings`：LLM 配置与健康状态
+  - `/studio/*`：写作工坊（`studio` worker 实现；`web` worker 先建占位页 `web/src/pages/studio/index.tsx` 与路由）
+- SSE 客户端：使用 `fetch` + `ReadableStream` POST 解析（不使用 `EventSource`）。
+
+---
+
+## 8. 文件归属矩阵（严格遵守；跨界修改前先在公告板沟通）
+
+| worker | 归属文件 |
+|---|---|
+| `engine` | `src/trpg/**`（含 `rules/`、`fake_llm.py`、`modules.py`）、`src/writing_assistant/llm_client.py`（仅新增流式方法）、`data/modules/**`、`tests/test_trpg_engine.py`、`tests/test_basic.py`（仅当 TRPG 签名合法变化时更新断言）、保持 `trpg_app.py` 兼容 |
+| `api` | `server/**`（除 `server/routers/studio.py`）、`tests/test_server.py` |
+| `web` | `web/**`（除 `web/src/pages/studio/**`、`web/src/api/studio.ts`） |
+| `studio` | `server/routers/studio.py`、`tests/test_studio_api.py`、`web/src/pages/studio/**`、`web/src/api/studio.ts` |
+| `coordinator` | `requirements.txt`、`.gitignore`、`docs/**`、`AGENTS.md`、`README.md`、`CLAUDE.md`、`启动跑团平台.bat`、git 提交 |

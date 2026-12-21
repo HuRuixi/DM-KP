@@ -4,3 +4,7 @@ pydantic
 streamlit>=1.30
 python-docx
 ddgs
+fastapi>=0.110
+uvicorn>=0.29
+httpx
+
