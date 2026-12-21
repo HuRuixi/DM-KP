@@ -1,10 +1,12 @@
 # AGENTS.md — 写作助理 Agent
 
-> 供 AI 编码代理阅读的项目说明。基于对仓库的实际探查与逐项核实编写（2026-07-23 复核，全部内容与当前代码一致）。
+> 供 AI 编码代理阅读的项目说明。已更新至 DM-KP Web 单人跑团平台（2026-12-21）。平台契约见 `docs/PLATFORM_SPEC.md`。
 
 ---
 
 ## 项目概览
+
+已由原 Streamlit 写作助理转型为 **FastAPI + React/TypeScript Web 单人跑团平台**（DM/KP + 可选 AI 同伴 + 可插拔规则集 CoC 7e / D&D 5e-lite / Freeform），并将写作助理整合为 **写作工坊 Studio**（`/studio/*` 与 `/api/studio/*`）。原有 Streamlit 入口 `app.py` / `trpg_app.py` 保留可用。
 
 基于 DeepSeek API（OpenAI 兼容接口）的中文写作辅助工具，Streamlit Web GUI 单体应用，非打包项目（无 pyproject.toml / setup.py）。核心能力：
 
@@ -32,23 +34,31 @@
 ## 环境与配置
 
 - 依赖清单：`requirements.txt`（6 项：`openai>=1.0`、`python-dotenv`、`pydantic`、`streamlit>=1.30`、`python-docx`、`duckduckgo-search`）。
-- 仓库根目录有 `.venv/`（Windows 虚拟环境，解释器为 `.venv/Scripts/python.exe`）。**系统 Python 未安装依赖**——运行测试或脚本必须用该 venv 的解释器，否则报 `ModuleNotFoundError: No module named 'dotenv'`（已实测）。
-- API 配置：复制 `.env.example` 为 `.env`，支持变量 `LLM_MODEL_ID` / `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_TIMEOUT`。
-- `.env` 含真实密钥，**绝不提交、不读取外泄**；GUI 侧边栏也可覆盖输入 API Key。
+- 仓库根目录有 `.venv/`（Python 3.15.2，由 `python -m venv .venv` 创建，已安装 `requirements.txt` 全部依赖含 `fastapi`、`uvicorn`、`httpx`、`python-multipart`、`streamlit`）。系统 Python 未安装完整依赖——运行测试或服务必须使用 `.venv/Scripts/python.exe`。
+- Node.js / npm 在沙箱中可能报 Access denied，构建前端需在必要时使用非沙箱模式执行。
+- API 配置：复制 `.env.example` 为 `.env`，支持变量 `LLM_MODEL_ID` / `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_TIMEOUT`。离线演示与测试支持 `DMKP_FAKE_LLM=1` 与 `DMKP_DATA_DIR`。
+- `.env` 含真实密钥，**绝不提交、不读取外泄**；Web 设置页仅做内存级临时覆盖，永不写盘或回显明文。
 - Streamlit 主题基底：`.streamlit/config.toml`（dark 基底 + 红色 `#FC3D21` primaryColor + 等宽字体，NASA 朋克风）。
 - 运行时会写 `outputs/`（生成结果、记忆 JSON）与 `data/styles/`（风格 skill JSON，已有 `刘慈欣.json`、`我自己.json`、`苍蓝星.json` 三份示例产物）。
 
 ## 构建与运行命令
 
 ```bash
-pip install -r requirements.txt          # 安装依赖（或直接使用仓库内 .venv）
-streamlit run app.py                     # 启动写作助理 Web GUI
-streamlit run trpg_app.py                # 启动 TRPG 多智能体跑团 GUI（并行系统）
-.venv/Scripts/python.exe tests/test_basic.py   # 基础测试（无需 API Key）
+.venv/Scripts/python.exe -m pip install -r requirements.txt   # 安装 Python 依赖
+.venv/Scripts/python.exe -m server                            # 启动 FastAPI 后端（127.0.0.1:8765，托管 web/dist）
+cd web && npm install && npm run build                        # 构建 React/TS 前端 SPA（产出 web/dist）
+cd web && npm run dev                                         # 前端热更新开发（代理 /api -> 127.0.0.1:8765）
+streamlit run app.py                                          # 保留的原写作助理 Streamlit GUI
+streamlit run trpg_app.py                                     # 保留的原 TRPG Streamlit GUI
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_basic.py        # 82 个基础回归测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 28 个 TRPG 引擎/规则/流式测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 9 个 FastAPI/SSE 集成测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 7 个 Studio API 测试
 ```
 
-- 测试文件虽有 `test_` 前缀函数，但**通过 `__main__` 直接运行**，不是 pytest 收集方式；共 81 个测试函数，全部通过即通过。
-- Windows 控制台默认 GBK 编码时，测试输出中的 emoji（✅🎉）会触发 `UnicodeEncodeError`——需 `PYTHONIOENCODING=utf-8` 运行（已实测：`.venv` + UTF-8 下 81 个测试全部通过）。
+- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **126 个测试用例**，全部无需 API Key 或外网。
+- Windows 控制台默认 GBK 编码时，测试输出中的 emoji（✅🎉）会触发 `UnicodeEncodeError`——需 `PYTHONIOENCODING=utf-8` 运行。
+- `启动跑团平台.bat` 为 Windows 一键启动脚本（自动构建缺失的 `web/dist` 并拉起 `python -m server`）。
 - `probe_issue.py` 是一次性调试探针脚本（需要 API Key），非测试。
 - `main.ipynb` 是 Jupyter 演示，非生产路径。
 - 没有 linter / formatter / CI 配置——不要臆造。
@@ -84,19 +94,37 @@ src/writing_assistant/      # 核心包（__init__.py 汇总导出全部公开�
 ├── docx_io.py              # DocxIO：.docx 读写静态方法
 ├── search_tool.py          # WebSearchTool：DuckDuckGo 搜索，search_multiple 线程池并发（max_workers 上限 8）
 src/trpg/                   # TRPG 并行系统包（__init__.py 汇总导出）
-├── models.py               # CharacterCard(ST v2 精简)/Persona/ChatMessage/SessionPatch/SessionState
-├── dice.py                 # 骰子引擎（1d4~1d100 标准记法）
+├── models.py               # CharacterCard/Persona/CharacterSheet/CheckRequest/CheckResult/SessionPatch/SessionState
+├── dice.py                 # 骰子引擎（1d4~1d100 + 奖惩骰/留高低/表达式求值）
+├── rules/                  # 可插拔规则集（base.py / coc7.py / dnd5e.py / freeform.py / __init__.py）
 ├── cards.py                # CardStore：角色卡库（data/trpg/cards/<名>.json）
-├── prompts.py              # ST 式 prompt 骨架组装（DM/角色两套，防串戏 group nudge）
-├── dm_agent.py             # DMAgent：旁白 + SessionPatch 状态补丁
-├── character_agent.py      # CharacterAgent：单角色扮演（含防串戏截断）
-├── session.py              # TRPGSession：回合编排 + 发言调度(natural/list/pooled) + wiki 维护节拍
-├── store.py                # TRPGStore：会话持久化（session.json + messages.jsonl + wiki/ 目录）
-trpg_app.py                 # TRPG Streamlit 入口（与 app.py 并行，streamlit run trpg_app.py）
+├── card_smith.py           # 设定直出角色卡
+├── prompts.py              # ST 式 prompt 骨架 + <<<STATE>>> 协议 + 摘要提示
+├── dm_agent.py             # DMAgent：narrate / narrate_stream + split_dm_output + StreamMarkerFilter
+├── character_agent.py      # CharacterAgent：单角色扮演 act / act_stream（含防串戏截断）
+├── session.py              # TRPGSession：play() 事件流、检定挂起/自动结算、undo、滚动摘要、死亡跳过
+├── modules.py              # 原创模组加载器（读取 data/modules/*.json）
+├── fake_llm.py             # FakeLLMClient：离线模拟引擎（测试与 DMKP_FAKE_LLM=1）
+└── store.py                # TRPGStore：会话持久化（session.json + messages.jsonl + wiki/ 目录）
+server/                     # FastAPI 后端（python -m server，127.0.0.1:8765）
+├── __main__.py             # uvicorn 启动入口
+├── app.py                  # 应用装配、CORS、web/dist 静态托管与 SPA fallback
+├── deps.py                 # DMKP_DATA_DIR/DMKP_FAKE_LLM/内存 LLM 配置/并发锁/状态脱敏
+└── routers/                # system.py / rulesets.py / cards.py / sessions.py / studio.py
+web/                        # Vite + React 18 + TS SPA 前端（#FC3D21 深色跑团风）
+└── src/                    # api/ components/ pages/ (含 studio/) store/ styles/
+data/modules/               # 原创开团模组 JSON（纳入 git：coc7_fog_lighthouse / dnd5e_ember_crypt）
+docs/PLATFORM_SPEC.md       # Web 平台架构与 API 契约
+启动跑团平台.bat            # Windows 一键启动脚本
+trpg_app.py                 # TRPG Streamlit 入口（保留，与新引擎兼容）
 data/examples/              # 示例文档（sample_setting.txt/.docx）
 data/styles/                # 已蒸馏的写作风格 skill JSON（运行时产物）
 outputs/                    # 生成结果与记忆文件输出目录（运行时产物）
-tests/test_basic.py         # 基础测试脚本（81 个测试函数，无 LLM 依赖）
+tests/
+├── test_basic.py           # 基础测试脚本（82 个测试函数，无 LLM 依赖）
+├── test_trpg_engine.py     # TRPG 引擎/规则集/流式协议测试（28 个）
+├── test_server.py          # FastAPI/SSE/并发锁/脱敏集成测试（9 个）
+└── test_studio_api.py      # 写作工坊 Studio API 测试（7 个）
 ```
 
 依赖方向（自下而上）：`models`（零依赖）→ `llm_client` / `knowledge_graph` / `search_tool` / `docx_io` → `world_wiki` / `validators` → `world_wiki_validators` / `world_wiki_agent` / `agents` / `reference_agent` / `style_distiller` / `memory` → `collaborative_agents` / `council_agents` / `cocreation_agent` / `simulation_agent` → `__init__.py` → `app.py`。

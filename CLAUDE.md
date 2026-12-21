@@ -1,6 +1,16 @@
-# CLAUDE.md — 写作助理 Agent 项目速查
+# CLAUDE.md — 写作助理 Agent & DM-KP 跑团平台速查
 
 > 供 Claude 代码审阅、重构精简时快速定位。每个模块列出职责、公开 API、依赖关系与可精简点。
+
+---
+
+## Web 单人跑团平台转型（2026-12-21 新增）
+
+- 完整契约见 `docs/PLATFORM_SPEC.md`。
+- `src/writing_assistant/llm_client.py` 仅新增 `chat_completion_stream()`；其余写作助理核心保持向后兼容。
+- `src/trpg/` 升级为支持可插拔规则集（`rules/{coc7,dnd5e,freeform}`）、`<<<STATE>>>` 单次可流式 DM 协议（`StreamMarkerFilter` 防泄露）、`TRPGSession.play()` 事件流、检定挂起/续演、撤销快照、滚动摘要、原创模组（`data/modules/`）及离线 `FakeLLMClient`。
+- 新增 FastAPI 后端 `server/`（SSE `/api/sessions/{id}/turn` + 并发锁 + 私密字段剥离 + `/api/studio/*` 工坊路由）与 React/TS SPA 前端 `web/`（深色桌面风 `#FC3D21`）。
+- 全部测试（126 个）均无需 API Key 或外网。三智能体协作流水线、共创续写、世界推演暂未合入 Studio v1。
 
 ---
 

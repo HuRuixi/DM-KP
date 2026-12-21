@@ -1,198 +1,125 @@
-# 写作助理 Agent
+# DM-KP 单人跑团平台 & 写作助理
 
-> 基于 DeepSeek API 的写作辅助工具，集成 **.docx 文档编辑器**、**世界wiki 知识库**、**上下文记忆**与**符号逻辑校验**，支持设定评价、文生图提示词、段落优化、自动续写与多智能体协作写作。
+> 复用原写作助理的叙事与世界 Wiki 引擎，转型为 **FastAPI + React/TypeScript** 的单人跑团平台（LLM DM/KP + 可选 AI 同伴），并将原写作助理整合为 **写作工坊（Studio）** 模块。
 
-## ✨ 核心功能
+## ✨ 核心能力
 
-- [x] **.docx 文档编辑**：上传、编辑、下载 Word 文档。
-- [x] **上下文记忆**：维护当前文档、选中段落、世界wiki 与操作历史，支持导出/导入 JSON 记忆文件。
-- [x] **设定评价**：直接对编辑器中的整篇文档进行坦率、专业的设定评审。
-- [x] **生图 / 优化写作**：对复制到「选中段落」框内的文段生成图片提示词或优化文字；优化结果可一键替换原文。
-- [x] **自动续写**：读取文档末尾上下文续写，带 Reflection 循环 + 符号逻辑校验。
-- [x] **三智能体协作写作**：ResearchAgent 联网调研 → PlotAgent 情节编排 → LanguageAgent 语言润色；成文可打回，RedteamAgent 挑刺后由 LanguageAgent 修改再审。
-- [x] **世界wiki（WorldWiki）**：维基百科式设定知识库——每个条目一页（信息框 + Markdown 正文 + 交叉链接），多智能体摄入生成、对话维护、增量更新、体检与统一修复、整本 Markdown 人工编辑。
-- [x] **世界推演（WorldSimulation）**：以 wiki 规则为公理、知识图谱为初始状态，LLM 逐拍提议候选节拍，符号校验 + 戏剧性评分束搜索推演，轨迹注入 PlotAgent 增强情节编排（侧边栏开关，默认关闭）。
-- [x] **集群审议（EditorCouncil）**：多位编辑 Agent 从不同角度并行审阅整篇文档，主编聚合输出综合评价报告；改写指导可缓存并自动注入协作改写。
-- [x] **共创续写（CoCreation）**：chatbot 对话式共创——每轮「用户走向提示 → 三智能体成文 → 用户可编辑文段」，编辑记录纳入后续上下文。
-- [x] **同人模式（Reference）**：检索或提炼参考作品（原著）设定，作为上下文注入各创作 Agent。
-- [x] **二重身（StyleSkill）**：把写作风格蒸馏为可复用 skill，按作者持久化到 `data/styles/`，全局激活后注入各创作 Agent。
-- [x] **作品repo（WorkStore）**：多作品持续化维护——每作品独立目录（文档 + 记忆 + wiki/ + 快照），启动自动加载、切换自动保存、节流自动快照 + 手动快照恢复。
-- [x] **符号逻辑校验**：通过轻量级知识图谱检查角色一致性、能力边界、世界规则冲突、时间线矛盾；世界wiki 信息框编译进 KG 增强校验。
+### 🎲 单人跑团平台（Web UI）
+- **可插拔规则集**：通用规则轻量核心 + 三套内置规则集：
+  - **CoC 7e（KP）**：d100 技能/属性检定（困难/极难/大成功/大失败）、奖惩骰、理智检定（`成功损失/失败损失` + 疯狂提示）、幸运检定、3d6×5 / (2d6+6)×5 随机建卡。
+  - **D&D 5e-lite（DM）**：d20 + 属性调整值 + 熟练加值 vs DC、优劣势、自然 20/1、攻击/豁免/伤害骰、4d6 去最低建卡。
+  - **Freeform（自由跑团）**：d20 vs 默认 DC 12，无数值表依赖。
+- **单次可流式 DM 协议（`<<<STATE>>>`）**：旁白正文 SSE 实时逐字输出，状态补丁/角色表变更/检定请求/行动建议/场景信息/Wiki 笔记隐藏在标记之后，绝不泄露给前端。
+- **完整回合编排**：支持开团种子 Wiki、待检定挂起与手动 🎲 掷骰续演、`auto_roll` 自动结算、NPC 检定立即结算、最多 1 次 DM 后续演绎、死亡角色自动跳过、撤销上一步（快照上限 10）、滚动剧情摘要（超过 ~6000 字自动折叠）。
+- **AI 同伴与角色卡库**：复用 `CharacterAgent` 与三种发言调度策略（`natural`/`list`/`pooled`）；支持 CRUD、SillyTavern V1/V2/V3 JSON 导入、设定直出锻造角色卡。
+- **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）与《余烬地窖》（D&D 5e-lite 地城），KP/DM 私密信息 `secrets` 仅注入模型，永不下发前端。
+- **世界 Wiki 抽屉**：跑团过程中自动/手动增量维护，支持浏览、编辑、沉淀导出回作品库（`WorkStore`）。
 
-## 🛠️ 技术栈
+### 🛠️ 写作工坊 Studio（`/studio/*`）
+原写作助理核心工具已合并进 Web 平台：
+- 作品库管理（新建/切换/重命名/删除）
+- 主文本 / 设定文本双通道编辑与 `.docx` 上传下载
+- 手动快照（创建/恢复/删除）
+- 世界 Wiki 全流程（生成、主文本增量更新、天意干预、对话维护、体检与批量修复、整本 Markdown 可逆编辑、单页 CRUD）
+- 写作工具：设定评价、续写、优化、文生图提示词、集群审议
 
-- Python 3.10+
-- DeepSeek API（OpenAI 兼容接口）
-- `openai` SDK
-- `pydantic`（结构化输出校验）
-- `streamlit`（Web GUI）
-- `python-docx`（.docx 读写）
-- `ddgs`（DuckDuckGo 系联网搜索；无 ddgs 包时代码自动回退 `duckduckgo_search`）
-- `python-dotenv`（环境变量管理）
+> 暂未合入 Studio v1 的能力（留作未来规划）：三智能体协作流水线、共创续写、世界推演。原有 Streamlit 入口 `app.py` / `trpg_app.py` 仍保留可用。
+
+---
 
 ## 🚀 快速开始
 
-> 💡 **Windows 小白用户**：建议先看 `使用说明.txt`——双击 `一键安装.bat` 完成安装，之后每次双击 `启动写作助理.bat` 即可使用，无需手动执行下面的命令。
+### 1. 环境准备
+- Python 3.10+（已在 Python 3.15 实测通过 `.venv` 全量安装）
+- Node.js 18+ & npm（构建前端 SPA）
+- OpenAI 兼容 API Key（如 DeepSeek；离线体验可设置 `DMKP_FAKE_LLM=1`）
 
-### 环境要求
+```powershell
+# 创建虚拟环境并安装 Python 依赖
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-- Python 3.10+
-- DeepSeek API Key
-
-### 安装依赖
-
-```bash
-pip install -r requirements.txt
+# 构建前端静态产物（产出 web/dist）
+cd web
+npm install
+npm run build
+cd ..
 ```
 
-### 配置 API 密钥
+### 2. 配置密钥（可选）
+复制 `.env.example` 为 `.env`，填入 `LLM_API_KEY` / `LLM_MODEL_ID` / `LLM_BASE_URL`。也可在启动后于浏览器「设置」页进行内存级临时覆盖（不落盘）。
 
-```bash
-# 创建 .env 文件
-cp .env.example .env
+### 3. 启动平台
+- **Windows 一键启动**：双击 `启动跑团平台.bat`（自动检测并构建 `web/dist`，随后启动服务并打开 `http://127.0.0.1:8765`）。
+- **命令行启动（生产/预览模式）**：
+  ```powershell
+  $env:PYTHONIOENCODING='utf-8'
+  .venv\Scripts\python.exe -m server
+  ```
+- **离线模拟模式（无需 API Key）**：
+  ```powershell
+  $env:PYTHONIOENCODING='utf-8'
+  $env:DMKP_FAKE_LLM='1'
+  .venv\Scripts\python.exe -m server
+  ```
+- **前后端热更新开发**：
+  终端 1 运行 `.venv\Scripts\python.exe -m server`；终端 2 运行 `cd web; npm run dev`（Vite 代理 `/api` → `http://127.0.0.1:8765`）。
 
-# 编辑 .env，填入你的 DeepSeek API Key
+---
+
+## 📁 目录结构
+
+```text
+DM-KP/
+├── docs/PLATFORM_SPEC.md     # 平台架构、数据模型、SSE 与 REST API 契约
+├── server/                   # FastAPI 后端（__main__.py 启动，托管 web/dist）
+│   ├── app.py                # 应用装配、CORS、SPA fallback
+│   ├── deps.py               # 数据目录、Fake/真实 LLM 客户端、内存覆盖、并发锁
+│   └── routers/              # system / rulesets / cards / sessions / studio
+├── web/                      # Vite + React 18 + TS SPA 前端（#FC3D21 深色桌面风）
+│   └── src/
+│       ├── api/              # types.ts / client.ts (fetch+ReadableStream SSE) / studio.ts
+│       ├── components/       # Layout / Markdown / CheckCard / SheetEditor / WikiDrawer
+│       ├── pages/            # Lobby / NewSession / Tabletop / Cards / Settings / studio/
+│       └── store/tabletop.ts # Zustand 流式主桌状态
+├── src/trpg/                 # TRPG 引擎核心
+│   ├── rules/                # 可插拔规则集（base / coc7 / dnd5e / freeform）
+│   ├── models.py             # 角色表、检定、补丁、会话模型（向后兼容旧存档）
+│   ├── dice.py               # 骰子引擎与辅助函数
+│   ├── prompts.py            # SillyTavern 骨架 + <<<STATE>>> 协议 + 摘要提示
+│   ├── dm_agent.py           # 流式标记过滤与 DM Agent
+│   ├── character_agent.py    # AI 同伴流式扮演与防串戏截断
+│   ├── session.py            # TRPGSession.play() 统一事件流 / undo / 摘要折叠
+│   ├── modules.py            # 原创模组加载器
+│   └── fake_llm.py           # 离线模拟 LLM（测试与演示）
+├── src/writing_assistant/    # 原写作助理核心引擎（新增 chat_completion_stream）
+├── data/modules/             # 原创模组 JSON（纳入 git）
+├── tests/                    # 无 Key / 无外网测试脚本（共 126 个用例）
+│   ├── test_basic.py         # 82 个基础与旧功能回归测试
+│   ├── test_trpg_engine.py   # 28 个规则集/流式协议/会话引擎测试
+│   ├── test_server.py        # 9 个 FastAPI/SSE/锁/脱敏集成测试
+│   └── test_studio_api.py    # 7 个写作工坊 API 测试
+├── app.py / trpg_app.py      # 保留的原 Streamlit 入口
+└── 启动跑团平台.bat          # Windows 一键启动脚本
 ```
 
-`.env` 示例：
+---
 
-```bash
-LLM_MODEL_ID=deepseek-v4-flash
-LLM_BASE_URL=https://api.deepseek.com/v1
-LLM_API_KEY=«redacted:sk-…»
-LLM_TIMEOUT=60
+## 🧪 运行测试
+
+全部测试均不依赖 API Key 或外网（Windows 需设置 `PYTHONIOENCODING=utf-8`）：
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'
+.venv\Scripts\python.exe tests\test_basic.py
+.venv\Scripts\python.exe tests\test_trpg_engine.py
+.venv\Scripts\python.exe tests\test_server.py
+.venv\Scripts\python.exe tests\test_studio_api.py
+
+cd web; npm run build
 ```
 
-### 启动 Web GUI
-
-```bash
-streamlit run app.py
-```
-
-然后在浏览器中打开显示的地址。
-
-## 📖 使用流程
-
-### 1. 打开或创建文档
-
-- **上传 .docx**：从侧边栏上传现有 Word 文档。
-- **加载示例**：点击「加载示例文档」查看演示内容。
-- **直接编辑**：在主编辑区输入或修改文本。
-- **下载 .docx**：编辑完成后点击「下载为 .docx」。
-- **作品repo**：侧边栏「作品库」可新建/切换作品，切换自动保存；支持手动快照与恢复。
-
-### 2. 设定评价
-
-文档准备就绪后，点击侧边栏「📝 设定评价」，系统会对整篇文档进行专业评审。
-
-### 3. 生图 / 优化选中段落
-
-1. 在主编辑区中选中需要处理的文段。
-2. 将选中的文段复制到侧边栏「✂️ 选中段落」输入框。
-3. 选择图片类型与目标模型，点击「🎨 生成图片提示词」。
-4. 或点击「✨ 优化写作」，优化后可选择「替换原文」。
-
-> 注：Streamlit 原生组件无法直接捕获文本框中的鼠标选区，因此采用手动复制到「选中段落」框的交互方式。
-
-### 4. 续写
-
-点击侧边栏「📖 续写」，系统会从文档末尾自动续写，并提供「追加到文档」按钮。
-
-### 5. 三智能体协作写作
-
-点击侧边栏「🤝 三智能体协作续写」或「🤝 三智能体协作改写」：
-
-1. **ResearchAgent**：基于 DuckDuckGo 联网搜索，自动提炼与故事相关的硬核知识与现实原型。
-2. **PlotAgent**：结合调研结果与原文，生成情节走向与风格编排纲要。
-3. **LanguageAgent**：基于纲要与知识，撰写润色后的成文段落。
-
-系统会展示三个 Agent 的中间产物，以及最终成文。成文可「追加到文档」或「下载成文」；若打回，RedteamAgent 结合你的意见挑刺，LanguageAgent 按审稿报告修改后再次送审。
-
-### 6. 世界wiki
-
-侧边栏「世界wiki」区：
-
-- **生成/摄入**：从当前文档自动建一套 wiki（长文档走「规划 → 并行撰写 → 主编聚合」多智能体管线）。
-- **维护**：对话式维护（只送目录+相关页，省 token）；「🔄更新」按文档新增文本增量维护；「⚡天意干预」以长篇设定文件为 canon 增量重构。
-- **浏览与编辑**：整本 Markdown 浏览、单页编辑、人工 Markdown 编辑（可逆序列化）。
-- **体检**：默认快速模式（确定性结构检查 + 摘要初筛 + 疑似页深查，省 token）；可勾选「深度体检」整本逐字检查。问题可排入修复队列，「🛠️统一修复」单次 LLM 调用批量完成。
-
-### 7. 集群审议 / 共创续写 / 世界推演
-
-- **集群审议**：多位编辑并行审稿 + 主编聚合；「改写指导」可缓存并自动注入协作改写。
-- **共创续写**：对话式逐轮共创，每轮走向由你把控，成文可编辑后再入文档。
-- **世界推演**：侧边栏开关启用后，协作写作前先做束搜索世界推演，轨迹作为情节骨架参考。
-
-### 8. 同人模式与二重身
-
-- **同人模式**：指定参考作品，智能检索/手动编辑/从文本提炼其设定，注入各创作功能。
-- **二重身**：从文档蒸馏某位作者的写作风格为 skill，激活后各创作功能自动模仿该风格。
-
-### 9. 上下文记忆
-
-- **保存记忆**：将当前文档、世界wiki 与操作历史导出为 JSON。
-- **加载记忆**：上传之前保存的 JSON 文件，恢复完整工作状态。
-
-## 🔍 符号逻辑校验规则
-
-- **角色生死一致性**：死亡角色不应在后续事件中出场。
-- **能力边界检查**：角色使用的能力必须在其设定范围内。
-- **世界规则冲突**：事件不能违背明确的世界规则（含世界wiki「规则」类页面编译出的规则）。
-- **时间线矛盾**：同一角色在同一时间不应出现在多个地点。
-- **设定一致性**：事件涉及的角色/地点应在世界wiki 中有定义。
-
-## 📁 项目结构
-
-```
-写作助理Agent/
-├── app.py                      # Streamlit Web GUI（任务控制台布局）
-├── main.ipynb                  # Jupyter 演示
-├── scripts/probe_issue.py      # 临时调试探针（需 API Key，非测试）
-├── README.md                   # 项目说明
-├── AGENTS.md                   # 供 AI 编码代理阅读的项目说明
-├── CLAUDE.md                   # 模块速查与重构记录
-├── requirements.txt            # 依赖
-├── .env.example                # API 配置模板
-├── 使用说明.txt                 # Windows 小白使用说明
-├── 一键安装.bat / 启动写作助理.bat
-├── .streamlit/config.toml      # Streamlit 暗色主题基底
-├── .gitignore
-├── src/ui/                     # 表现层（NASA 朋克主题，无交互状态）
-│   └── nasa_punk.py            # 全局 CSS + 区段头/模块标签/遥测条组件
-├── src/writing_assistant/      # 核心包
-│   ├── llm_client.py           # DeepSeek 客户端
-│   ├── models.py               # Pydantic 模型
-│   ├── knowledge_graph.py      # 轻量级知识图谱
-│   ├── validators.py           # 符号逻辑校验器
-│   ├── world_wiki.py           # 世界wiki 知识库（CRUD/KG 编译/Markdown 可逆编辑）
-│   ├── world_wiki_validators.py# wiki 规则校验器 + 设定一致性校验器
-│   ├── world_wiki_agent.py     # wiki 维护 Agent（摄入/对话维护/增量更新/体检/天意干预）
-│   ├── agents.py               # 写作 Agent（评价/生图/续写/优化/理解对齐）
-│   ├── collaborative_agents.py # 三智能体协作流水线（含 Redteam 打回循环）
-│   ├── council_agents.py       # 集群审议（多编辑并行审阅 + 主编聚合）
-│   ├── cocreation_agent.py     # 共创续写会话
-│   ├── simulation_agent.py     # 世界推演（束搜索 + 确定性状态应用）
-│   ├── reference_agent.py      # 同人模式参考作品检索/提炼
-│   ├── style_distiller.py      # 二重身风格蒸馏与持久化
-│   ├── memory.py               # 上下文记忆
-│   ├── work_store.py           # 作品repo 持久层（注册表/快照）
-│   ├── docx_io.py              # .docx 读写
-│   └── search_tool.py          # ddgs 搜索工具（后端降级链 + 线程池并发）
-├── data/examples/              # 示例数据
-├── data/styles/                # 已蒸馏的写作风格 skill（运行时产物）
-├── data/works/                 # 作品repo 数据（运行时产物）
-├── outputs/                    # 生成结果与记忆文件
-└── tests/                      # 测试脚本
-```
-
-## 🧪 测试
-
-```bash
-# 基础测试（无需 API Key，62 个测试函数）
-python tests/test_basic.py
-```
-
-> Windows 控制台为 GBK 编码时，需先设置 `PYTHONIOENCODING=utf-8` 再运行，否则测试输出中的 emoji 会报 `UnicodeEncodeError`。
+---
 
 ## 🙏 致谢
 
