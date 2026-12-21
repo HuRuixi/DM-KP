@@ -5,12 +5,14 @@ import type { CheckRequest, CheckResult, SpeakerStrategy } from '../api/types'
 export const RULESET_LABELS: Record<string, string> = {
   coc7: 'CoC 7e',
   dnd5e: 'D&D 5e-lite',
+  cpred: 'Cyberpunk RED',
   freeform: '自由跑团',
 }
 
 export const GM_TITLES: Record<string, string> = {
   coc7: 'KP',
   dnd5e: 'DM',
+  cpred: 'GM',
   freeform: '主持人',
 }
 

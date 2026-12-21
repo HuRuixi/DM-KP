@@ -172,7 +172,7 @@ class SessionState(BaseModel):
     pending_wiki_notes: List[str] = Field(default_factory=list, description="暂存待维护进 wiki 的 DM 笔记")
 
     # 平台扩展字段
-    ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / freeform")
+    ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / cpred / freeform")
     module_id: str = Field(default="", description="来源模组 ID（可为空）")
     summary: str = Field(default="", description="滚动剧情摘要")
     summary_upto: int = Field(default=0, description="已摘要到的消息下标（不含）")

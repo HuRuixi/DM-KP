@@ -5,14 +5,15 @@
 ## ✨ 核心能力
 
 ### 🎲 单人跑团平台（Web UI）
-- **可插拔规则集**：通用规则轻量核心 + 三套内置规则集：
+- **可插拔规则集**：通用规则轻量核心 + 四套内置规则集：
   - **CoC 7e（KP）**：d100 技能/属性检定（困难/极难/大成功/大失败）、奖惩骰、理智检定（`成功损失/失败损失` + 疯狂提示）、幸运检定、3d6×5 / (2d6+6)×5 随机建卡。
   - **D&D 5e-lite（DM）**：d20 + 属性调整值 + 熟练加值 vs DC、优劣势、自然 20/1、攻击/豁免/伤害骰、4d6 去最低建卡。
+  - **赛博朋克 RED（精简，GM）**：1d10 + 属性 + 技能等级 vs DV（严格大于成功）、爆骰/坏骰、重伤（-2）/致命伤（-4）与死亡豁免、重创伤害（≥2 个 6 点 +5）、人性流失与 `EMP`/赛博精神病联动。
   - **Freeform（自由跑团）**：d20 vs 默认 DC 12，无数值表依赖。
 - **单次可流式 DM 协议（`<<<STATE>>>`）**：旁白正文 SSE 实时逐字输出，状态补丁/角色表变更/检定请求/行动建议/场景信息/Wiki 笔记隐藏在标记之后，绝不泄露给前端。
 - **完整回合编排**：支持开团种子 Wiki、待检定挂起与手动 🎲 掷骰续演、`auto_roll` 自动结算、NPC 检定立即结算、最多 1 次 DM 后续演绎、死亡角色自动跳过、撤销上一步（快照上限 10）、滚动剧情摘要（超过 ~6000 字自动折叠）。
 - **AI 同伴与角色卡库**：复用 `CharacterAgent` 与三种发言调度策略（`natural`/`list`/`pooled`）；支持 CRUD、SillyTavern V1/V2/V3 JSON 导入、设定直出锻造角色卡。
-- **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）与《余烬地窖》（D&D 5e-lite 地城），KP/DM 私密信息 `secrets` 仅注入模型，永不下发前端。
+- **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）、《余烬地窖》（D&D 5e-lite 地城）与《霓虹旧债》（Cyberpunk RED 街头任务），KP/DM/GM 私密信息 `secrets` 仅注入模型，永不下发前端。
 - **世界 Wiki 抽屉**：跑团过程中自动/手动增量维护，支持浏览、编辑、沉淀导出回作品库（`WorkStore`）。
 
 ### 🛠️ 写作工坊 Studio（`/studio/*`）
@@ -83,7 +84,7 @@ DM-KP/
 │       ├── pages/            # Lobby / NewSession / Tabletop / Cards / Settings / studio/
 │       └── store/tabletop.ts # Zustand 流式主桌状态
 ├── src/trpg/                 # TRPG 引擎核心
-│   ├── rules/                # 可插拔规则集（base / coc7 / dnd5e / freeform）
+│   ├── rules/                # 可插拔规则集（base / coc7 / dnd5e / cpred / freeform）
 │   ├── models.py             # 角色表、检定、补丁、会话模型（向后兼容旧存档）
 │   ├── dice.py               # 骰子引擎与辅助函数
 │   ├── prompts.py            # SillyTavern 骨架 + <<<STATE>>> 协议 + 摘要提示
@@ -94,9 +95,9 @@ DM-KP/
 │   └── fake_llm.py           # 离线模拟 LLM（测试与演示）
 ├── src/writing_assistant/    # 原写作助理核心引擎（新增 chat_completion_stream）
 ├── data/modules/             # 原创模组 JSON（纳入 git）
-├── tests/                    # 无 Key / 无外网测试脚本（共 126 个用例）
+├── tests/                    # 无 Key / 无外网测试脚本（共 136 个用例）
 │   ├── test_basic.py         # 82 个基础与旧功能回归测试
-│   ├── test_trpg_engine.py   # 28 个规则集/流式协议/会话引擎测试
+│   ├── test_trpg_engine.py   # 38 个规则集/流式协议/会话引擎测试
 │   ├── test_server.py        # 9 个 FastAPI/SSE/锁/脱敏集成测试
 │   └── test_studio_api.py    # 7 个写作工坊 API 测试
 ├── app.py / trpg_app.py      # 保留的原 Streamlit 入口

@@ -4,12 +4,14 @@ from typing import Dict, List
 
 from .base import Ruleset
 from .coc7 import CoC7Ruleset
+from .cpred import CyberpunkRedRuleset
 from .dnd5e import DnD5eRuleset
 from .freeform import FreeformRuleset
 
 RULESETS: Dict[str, Ruleset] = {
     "coc7": CoC7Ruleset(),
     "dnd5e": DnD5eRuleset(),
+    "cpred": CyberpunkRedRuleset(),
     "freeform": FreeformRuleset(),
 }
 
@@ -33,4 +35,13 @@ def list_rulesets() -> List[Dict[str, str]]:
     ]
 
 
-__all__ = ["Ruleset", "CoC7Ruleset", "DnD5eRuleset", "FreeformRuleset", "RULESETS", "get_ruleset", "list_rulesets"]
+__all__ = [
+    "Ruleset",
+    "CoC7Ruleset",
+    "DnD5eRuleset",
+    "CyberpunkRedRuleset",
+    "FreeformRuleset",
+    "RULESETS",
+    "get_ruleset",
+    "list_rulesets",
+]

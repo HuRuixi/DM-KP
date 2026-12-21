@@ -36,7 +36,7 @@ class CreateSessionRequest(BaseModel):
     """创建会话请求体（快速落盘；重活在 start turn 中流式执行）。"""
 
     title: str = Field(..., min_length=1, description="冒险标题")
-    ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / freeform")
+    ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / cpred / freeform")
     module_id: str = Field(default="", description="可选模组 ID")
     scenario: str = Field(default="", description="战役背景（玩家可见）")
     secrets: str = Field(default="", description="KP/DM 私密信息（永不下发前端）")

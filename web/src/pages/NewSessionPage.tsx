@@ -235,6 +235,7 @@ export default function NewSessionPage() {
                   : [
                       { id: 'coc7', name: 'CoC 7e', gm_title: 'KP', description: '克苏鲁的呼唤第七版，d100 调查与理智检定。' },
                       { id: 'dnd5e', name: 'D&D 5e-lite', gm_title: 'DM', description: '轻量奇幻地下城冒险，d20 检定与战斗。' },
+                      { id: 'cpred', name: '赛博朋克 RED（精简）', gm_title: 'GM', description: '1d10+属性+技能 vs DV、爆骰/坏骰、重伤与人性流失。' },
                       { id: 'freeform', name: '自由跑团', gm_title: '主持人', description: '轻规则叙事优先，d20 自由检定。' },
                     ]
                 ).map((rs) => (

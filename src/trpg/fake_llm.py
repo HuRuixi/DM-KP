@@ -85,6 +85,7 @@ class FakeLLMClient:
         pc_name = _extract_pc_name(system_text)
         is_coc = "克苏鲁" in system_text or "coc7" in system_text.lower()
         is_dnd = "龙与地下城" in system_text or "dnd5e" in system_text.lower()
+        is_cpred = "赛博朋克" in system_text or "cpred" in system_text.lower()
 
         # 判断是否刚收到检定结果（后续演绎）
         recent_tail = user_text[-350:]
@@ -144,6 +145,18 @@ class FakeLLMClient:
                     narration = (
                         "火把的光芒跳动着照亮了潮湿的石墙。空气里飘来一股微弱的焦味，"
                         "前方通道的砖缝似乎比别处更宽，像是有什么东西刚被触发或潜伏在暗处。"
+                    )
+                elif is_cpred:
+                    check = {
+                        "actor": pc_name,
+                        "kind": "skill",
+                        "target": "感知",
+                        "dc": 13,
+                        "reason": "在霓虹雨幕与全息广告间辨认异常信号",
+                    }
+                    narration = (
+                        "酸雨顺着生锈的消防梯砸在柏油路上，全息灯牌把积水映成刺眼的品红。"
+                        "耳边的交通噪声里夹杂着一丝极轻的无人机旋翼声，你下意识握紧腰间的配枪。"
                     )
                 else:
                     check = {

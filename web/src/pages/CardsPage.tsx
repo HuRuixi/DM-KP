@@ -505,6 +505,7 @@ export default function CardsPage() {
                         : [
                             { id: 'coc7', name: 'CoC 7e', gm_title: 'KP' },
                             { id: 'dnd5e', name: 'D&D 5e-lite', gm_title: 'DM' },
+                            { id: 'cpred', name: '赛博朋克 RED（精简）', gm_title: 'GM' },
                             { id: 'freeform', name: '自由跑团', gm_title: '主持人' },
                           ]
                       ).map((r) => (

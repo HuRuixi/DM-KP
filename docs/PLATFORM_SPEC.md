@@ -95,6 +95,7 @@
 各规则集要点（原创表述，不照搬版权书原文）：
 - **CoC 7e (`coc7`)**：`gm_title="KP"`。`d100 ≤ 目标值`；困难 = `目标//2`，极难 = `目标//5`；`1` = 大成功；大失败 = `100`（目标 `<50` 时 `96–100`）；支持 `bonus`/`penalty` 奖惩骰（多掷十位骰取优/劣）；理智检定 `dice` 格式 `"成功损失/失败损失"`（如 `"1/1d6"` 或 `"0/1d3"`）；幸运检定；随机建卡：`STR/CON/DEX/APP/POW` 为 `3d6×5`，`SIZ/INT/EDU` 为 `(2d6+6)×5`，`HP=(CON+SIZ)//10`，`MP=POW//5`，`SAN=POW`，`LUCK=3d6×5`；中文常用技能（侦查、聆听、图书馆使用、心理学、闪避、斗殴、潜行、说服、话术、急救、锁匠、医学、神秘学、克苏鲁神话、射击、驾驶、信用评级、历史等）。
 - **D&D 5e-lite (`dnd5e`)**：`gm_title="DM"`。`d20 + 属性调整值 (+ 熟练加值若熟练)` vs `dc`；支持 `advantage`/`disadvantage`；自然 20 大成功 / 自然 1 大失败；攻击检定 vs 目标 AC（`dc`）；豁免检定；伤害骰（`damage` + `dice`）；随机建卡：六维 `4d6` 去最低；资源 `HP`，衍生 `AC`、`先攻`、`熟练加值` 等。
+- **赛博朋克 RED（精简）(`cpred`)**：`gm_title="GM"`。`1d10 + 属性 + 技能等级 + 修正 + 伤势惩罚` vs **DV**（严格大于成功，平手失败）；自然 10 爆骰（+1d10，成功则大成功），自然 1 坏骰（-1d10，失败则大失败）；`difficulty` 映射 regular=13 / hard=17 / extreme=21；优劣势分别 ±2；伤势惩罚（重伤 -2 / 致命伤 -4，死亡豁免不受影响）；死亡豁免（`kind='save'`、`target='死亡豁免'`：`d10 + 死亡豁免惩罚 < BODY`，自然 10 必败）；伤害掷骰 ≥2 个 6 点触发重创 +5；`kind='sanity'` 用于人性流失并同步降低 `EMP`，HUM 归零附加「赛博精神病」。
 - **Freeform (`freeform`)**：`gm_title="主持人"`。`d20 + modifier` vs `dc`（默认 12），无角色表依赖。
 
 骰子工具（`src/trpg/dice.py`）：保留原有 `roll(notation, rng=None) -> Tuple[int, str]` 签名，新增辅助函数（如 `roll_keep_highest`、`roll_d100_bonus_penalty`、`eval_value_expr`）。

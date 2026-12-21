@@ -761,6 +761,243 @@ def test_trpg_app_compiles():
     print("✅ trpg_app.py 编译兼容性检查通过")
 
 
+# -------------------- Cyberpunk RED (lite) 测试 --------------------
+
+
+class _ScriptedRng:
+    """按脚本顺序吐出 randint 结果的桩 RNG。"""
+
+    def __init__(self, values):
+        self._values = list(values)
+
+    def randint(self, a, b):
+        assert self._values, f"ScriptedRng 耗尽，请求范围 ({a}, {b})"
+        val = self._values.pop(0)
+        assert a <= val <= b, f"脚本值 {val} 超出范围 ({a}, {b})"
+        return val
+
+
+def test_cpred_registry_and_prompt():
+    ids = {r["id"] for r in list_rulesets()}
+    assert "cpred" in ids
+    rs = get_ruleset("cpred")
+    assert rs.gm_title == "GM"
+    rules = rs.prompt_rules()
+    assert "DV" in rules and "爆骰" in rules and "死亡豁免" in rules
+    print("✅ Cyberpunk RED 注册表与 prompt 规则测试通过")
+
+
+def test_cpred_random_sheet_formulas():
+    import math
+
+    rs = get_ruleset("cpred")
+    sheet = rs.random_sheet("测试佣兵", rng=random.Random(42))
+    assert sheet.ruleset == "cpred"
+    assert len(sheet.attributes) == 10
+    assert all(2 <= v <= 8 for v in sheet.attributes.values())
+    assert sum(sheet.attributes.values()) == 62
+    expected_hp = 10 + 5 * math.ceil((sheet.attributes["BODY"] + sheet.attributes["WILL"]) / 2)
+    assert sheet.resources["HP"].max == expected_hp
+    assert sheet.resources["HP"].current == expected_hp
+    assert sheet.resources["HUM"].max == sheet.attributes["EMP"] * 10
+    assert sheet.derived["重伤阈值"] == math.ceil(expected_hp / 2)
+    assert sheet.derived["死亡豁免"] == sheet.attributes["BODY"]
+    assert sheet.derived["死亡豁免惩罚"] == 0
+    print("✅ Cyberpunk RED 随机建卡公式测试通过")
+
+
+def test_cpred_skill_check_math_and_tie_fails():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")
+    # REF=7, 手枪=4 -> base=11；掷 d10=5 -> total=16
+    res_ok = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="手枪", dc=15),
+        sheet,
+        rng=_ScriptedRng([5]),
+    )
+    assert res_ok.total == 16 and res_ok.success is True and res_ok.outcome == "success"
+
+    # 平手（total == DV）算失败：d10=4 -> 15 == 15 -> failure
+    res_tie = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="手枪", dc=15),
+        sheet,
+        rng=_ScriptedRng([4]),
+    )
+    assert res_tie.total == 15 and res_tie.success is False and res_tie.outcome == "failure"
+    print("✅ Cyberpunk RED 检定计算与平手判负测试通过")
+
+
+def test_cpred_crit_fumble_and_difficulty_dv():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")
+    # 自然 10 爆骰：INT=6, 感知=4 -> 10 + 6 + 6 + 4 = 26 > 21 (extreme)
+    crit = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="感知", difficulty="extreme"),
+        sheet,
+        rng=_ScriptedRng([10, 6]),
+    )
+    assert crit.target_value == 21
+    assert crit.total == 26 and crit.outcome == "critical" and crit.success is True
+    assert crit.rolls == [10, 6]
+
+    # 自然 1 坏骰：1 - 8 + 6 + 4 = 3 <= 13 (regular)
+    fumble = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="感知", difficulty="regular"),
+        sheet,
+        rng=_ScriptedRng([1, 8]),
+    )
+    assert fumble.target_value == 13
+    assert fumble.total == 3 and fumble.outcome == "fumble" and fumble.success is False
+    assert fumble.rolls == [1, 8]
+
+    # hard -> DV 17
+    hard = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="感知", difficulty="hard"),
+        sheet,
+        rng=_ScriptedRng([7]),
+    )
+    assert hard.target_value == 17 and hard.success is False
+    print("✅ Cyberpunk RED 爆骰/坏骰/难度 DV 映射测试通过")
+
+
+def test_cpred_wound_penalty():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")
+    # INT=6, 感知=4 -> base=10；先测重伤 -2
+    sheet.resources["HP"].current = sheet.derived["重伤阈值"]
+    res_heavy = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="感知", dc=13),
+        sheet,
+        rng=_ScriptedRng([5]),
+    )
+    assert res_heavy.total == 13  # 5 + 10 - 2
+    assert res_heavy.success is False  # 平手失败
+    assert "重伤-2" in res_heavy.detail
+
+    # 再测致命伤 HP=0 -> -4
+    sheet.resources["HP"].current = 0
+    res_mortal = rs.resolve(
+        CheckRequest(actor="陈烬", kind="skill", target="感知", dc=13),
+        sheet,
+        rng=_ScriptedRng([5]),
+    )
+    assert res_mortal.total == 11  # 5 + 10 - 4
+    assert "致命伤-4" in res_mortal.detail
+    print("✅ Cyberpunk RED 伤势惩罚测试通过")
+
+
+def test_cpred_death_save():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")  # BODY=7
+    sheet.resources["HP"].current = 0  # 不应受伤势惩罚影响
+    sheet.derived["死亡豁免惩罚"] = 2
+
+    # d10=4 + 2 = 6 < 7 -> 存活，且 resolve 不修改惩罚值
+    ok = rs.resolve(
+        CheckRequest(actor="陈烬", kind="save", target="死亡豁免"),
+        sheet,
+        rng=_ScriptedRng([4]),
+    )
+    assert ok.success is True and ok.total == 6 and sheet.derived["死亡豁免惩罚"] == 2
+
+    # d10=5 + 2 = 7 == BODY -> 失败
+    eq = rs.resolve(
+        CheckRequest(actor="陈烬", kind="save", target="死亡豁免"),
+        sheet,
+        rng=_ScriptedRng([5]),
+    )
+    assert eq.success is False and eq.total == 7
+
+    # 自然 10 必败（即使 BODY 很高）
+    sheet.attributes["BODY"] = 12
+    sheet.derived["死亡豁免惩罚"] = 0
+    nat10 = rs.resolve(
+        CheckRequest(actor="陈烬", kind="save", target="死亡豁免"),
+        sheet,
+        rng=_ScriptedRng([10]),
+    )
+    assert nat10.success is False and nat10.outcome == "fumble"
+    print("✅ Cyberpunk RED 死亡豁免测试通过")
+
+
+def test_cpred_damage_critical_injury():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")
+    # 两个 6 点触发重创 +5：6+6+3 = 15 + 5 = 20
+    dmg = rs.resolve(
+        CheckRequest(actor="陈烬", kind="damage", dice="3d6"),
+        sheet,
+        rng=_ScriptedRng([6, 6, 3]),
+    )
+    assert dmg.total == 20 and dmg.outcome == "critical"
+    assert "重创" in dmg.detail
+
+    # 只有一个 6 点不触发重创
+    normal = rs.resolve(
+        CheckRequest(actor="陈烬", kind="damage", dice="3d6"),
+        sheet,
+        rng=_ScriptedRng([6, 4, 2]),
+    )
+    assert normal.total == 12 and normal.outcome == "success"
+    assert "重创" not in normal.detail
+    print("✅ Cyberpunk RED 伤害重创测试通过")
+
+
+def test_cpred_sanity_humanity_loss():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")  # HUM=70, EMP=7
+    res = rs.resolve(
+        CheckRequest(actor="陈烬", kind="sanity", dice="2d6"),
+        sheet,
+        rng=_ScriptedRng([6, 5]),
+    )
+    assert res.total == 11
+    assert sheet.resources["HUM"].current == 59
+    assert sheet.attributes["EMP"] == 5
+    assert res.applied
+    print("✅ Cyberpunk RED 人性流失测试通过")
+
+
+def test_cpred_apply_change_thresholds_and_cyberpsychosis():
+    rs = get_ruleset("cpred")
+    sheet = rs.default_sheet("陈烬")  # HP=45, 重伤阈值=23, HUM=70, EMP=7
+
+    # 降至重伤
+    rs.apply_change(sheet, SheetChange(actor="陈烬", stat="HP", op="set", value="20"))
+    assert "重伤" in sheet.conditions and "致命伤" not in sheet.conditions
+    assert all("死亡" not in c for c in sheet.conditions)
+
+    # 降至 0 -> 致命伤（且不含“死亡”字样）
+    rs.apply_change(sheet, SheetChange(actor="陈烬", stat="HP", op="set", value="0"))
+    assert "致命伤" in sheet.conditions and "重伤" not in sheet.conditions
+    assert all("死亡" not in c for c in sheet.conditions)
+
+    # 治疗到高于阈值 -> 移除两个状态
+    rs.apply_change(sheet, SheetChange(actor="陈烬", stat="HP", op="set", value="30"))
+    assert "重伤" not in sheet.conditions and "致命伤" not in sheet.conditions
+
+    # HUM 下降 -> EMP 同步下降；归零 -> 赛博精神病
+    msg1 = rs.apply_change(sheet, SheetChange(actor="陈烬", stat="HUM", op="add", value="-15"))
+    assert sheet.resources["HUM"].current == 55 and sheet.attributes["EMP"] == 5
+    assert "EMP" in msg1
+
+    rs.apply_change(sheet, SheetChange(actor="陈烬", stat="HUM", op="set", value="0"))
+    assert sheet.attributes["EMP"] == 0 and "赛博精神病" in sheet.conditions
+    print("✅ Cyberpunk RED HP 阈值与人性/赛博精神病变更测试通过")
+
+
+def test_cpred_module_loading_and_no_secrets_leak():
+    mods = {m["id"]: m for m in list_modules()}
+    assert "cpred_neon_debt" in mods
+    assert "secrets" not in mods["cpred_neon_debt"]
+    mod = load_module("cpred_neon_debt")
+    assert mod.ruleset == "cpred"
+    assert mod.secrets.strip() != ""
+    assert mod.persona.sheet is not None and mod.persona.sheet.ruleset == "cpred"
+    assert len(mod.companions) >= 1 and mod.companions[0].sheet is not None
+    print("✅ Cyberpunk RED 模组《霓虹旧债》加载与脱敏测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -790,4 +1027,14 @@ if __name__ == "__main__":
     test_old_session_json_backward_compat()
     test_deepseek_stream_and_error()
     test_trpg_app_compiles()
-    print("\n🎉 TRPG 新引擎测试全部通过（28/28）")
+    test_cpred_registry_and_prompt()
+    test_cpred_random_sheet_formulas()
+    test_cpred_skill_check_math_and_tie_fails()
+    test_cpred_crit_fumble_and_difficulty_dv()
+    test_cpred_wound_penalty()
+    test_cpred_death_save()
+    test_cpred_damage_critical_injury()
+    test_cpred_sanity_humanity_loss()
+    test_cpred_apply_change_thresholds_and_cyberpsychosis()
+    test_cpred_module_loading_and_no_secrets_leak()
+    print("\n🎉 TRPG 新引擎测试全部通过（38/38）")
