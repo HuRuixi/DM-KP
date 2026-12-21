@@ -7,4 +7,6 @@ ddgs
 fastapi>=0.110
 uvicorn>=0.29
 httpx
+python-multipart
+
 

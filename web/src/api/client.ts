@@ -1,0 +1,288 @@
+/* ==================== REST 与 POST SSE 客户端 ==================== */
+
+import type {
+  CharacterCard,
+  CharacterSheet,
+  CreateSessionRequest,
+  CreateSessionResponse,
+  DiceRollResponse,
+  HealthResponse,
+  LLMSettings,
+  LLMSettingsUpdate,
+  ModuleDetail,
+  ModuleSummary,
+  RulesetInfo,
+  SSEEvent,
+  SessionDetailResponse,
+  SessionPatchRequest,
+  SessionSummary,
+  TurnAction,
+  UndoResponse,
+  WikiExportResponse,
+  WikiMaintainResponse,
+  WikiPage,
+  WikiResponse,
+} from './types'
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (init?.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const resp = await fetch(path, { ...init, headers })
+  if (!resp.ok) {
+    let message = `请求失败 (${resp.status})`
+    try {
+      const data = await resp.json()
+      if (typeof data?.detail === 'string') message = data.detail
+      else if (typeof data?.message === 'string') message = data.message
+      else if (typeof data?.error === 'string') message = data.error
+    } catch {
+      const text = await resp.text().catch(() => '')
+      if (text) message = text.slice(0, 240)
+    }
+    throw new ApiError(resp.status, message)
+  }
+  if (resp.status === 204) return undefined as T
+  return (await resp.json()) as T
+}
+
+/* ---------- 平台健康与 LLM 设置 ---------- */
+
+export const getHealth = () => request<HealthResponse>('/api/health')
+
+export const getLLMSettings = () => request<LLMSettings>('/api/settings/llm')
+
+export const updateLLMSettings = (body: LLMSettingsUpdate) =>
+  request<LLMSettings>('/api/settings/llm', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
+/* ---------- 规则集与建卡 ---------- */
+
+export const listRulesets = () => request<RulesetInfo[]>('/api/rulesets')
+
+export const randomSheet = (rulesetId: string, name: string) =>
+  request<CharacterSheet>(`/api/rulesets/${encodeURIComponent(rulesetId)}/sheet/random`, {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  })
+
+/* ---------- 原创模组 ---------- */
+
+export const listModules = () => request<ModuleSummary[]>('/api/modules')
+
+export const getModule = (moduleId: string) =>
+  request<ModuleDetail>(`/api/modules/${encodeURIComponent(moduleId)}`)
+
+/* ---------- 会话管理 ---------- */
+
+export const listSessions = () => request<SessionSummary[]>('/api/sessions')
+
+export const createSession = (body: CreateSessionRequest) =>
+  request<CreateSessionResponse>('/api/sessions', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const getSession = (sessionId: string) =>
+  request<SessionDetailResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`)
+
+export const patchSession = (sessionId: string, body: SessionPatchRequest) =>
+  request<{ state: SessionDetailResponse['state'] } | SessionDetailResponse['state']>(
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  )
+
+export const deleteSession = (sessionId: string) =>
+  request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  })
+
+export const undoSession = (sessionId: string) =>
+  request<UndoResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/undo`, {
+    method: 'POST',
+  })
+
+export const rollDice = (sessionId: string, notation: string) =>
+  request<DiceRollResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/dice`, {
+    method: 'POST',
+    body: JSON.stringify({ notation }),
+  })
+
+/* ---------- 会话 Wiki ---------- */
+
+export const getSessionWiki = (sessionId: string) =>
+  request<WikiResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/wiki`)
+
+export const updateSessionWikiPage = (
+  sessionId: string,
+  pageId: string,
+  body: Partial<WikiPage>,
+) =>
+  request<WikiPage>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/wiki/pages/${encodeURIComponent(pageId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    },
+  )
+
+export const maintainSessionWiki = (sessionId: string) =>
+  request<WikiMaintainResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/wiki/maintain`, {
+    method: 'POST',
+  })
+
+export const exportSessionWikiToWork = (
+  sessionId: string,
+  body: { work_id?: string; title?: string },
+) =>
+  request<WikiExportResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/wiki/export-to-work`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  )
+
+/* ---------- 角色卡库 ---------- */
+
+export const listCards = () => request<CharacterCard[]>('/api/cards')
+
+export const getCard = (name: string) =>
+  request<CharacterCard>(`/api/cards/${encodeURIComponent(name)}`)
+
+export const saveCard = (name: string, card: CharacterCard) =>
+  request<CharacterCard>(`/api/cards/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: JSON.stringify(card),
+  })
+
+export const deleteCard = (name: string) =>
+  request<{ ok: boolean }>(`/api/cards/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  })
+
+export const importCardFromText = (text: string) =>
+  request<CharacterCard>('/api/cards/import', {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+
+export const forgeCardFromText = (text: string) =>
+  request<CharacterCard>('/api/cards/forge', {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+
+/* ---------- 可选作品列表（开团时导入作品 wiki，来自 Studio API） ---------- */
+
+export async function listWorksSafe(): Promise<{ id: string; title: string }[]> {
+  try {
+    const resp = await fetch('/api/studio/works')
+    if (!resp.ok) return []
+    const data = await resp.json()
+    const items = Array.isArray(data) ? data : data?.works ?? []
+    return items
+      .map((w: Record<string, unknown>) => ({
+        id: String(w.work_id ?? w.id ?? ''),
+        title: String(w.title ?? w.name ?? w.work_id ?? w.id ?? '未命名作品'),
+      }))
+      .filter((w: { id: string }) => Boolean(w.id))
+  } catch {
+    return []
+  }
+}
+
+/* ---------- fetch + ReadableStream POST SSE 流式客户端 ---------- */
+
+export async function streamTurn(
+  sessionId: string,
+  action: TurnAction,
+  onEvent: (event: SSEEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/turn`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(action),
+    signal,
+  })
+
+  if (!resp.ok) {
+    let message = `回合请求失败 (${resp.status})`
+    try {
+      const data = await resp.json()
+      if (typeof data?.detail === 'string') message = data.detail
+      else if (typeof data?.message === 'string') message = data.message
+    } catch {
+      const text = await resp.text().catch(() => '')
+      if (text) message = text.slice(0, 200)
+    }
+    throw new ApiError(resp.status, message)
+  }
+
+  if (!resp.body) {
+    throw new ApiError(500, '响应不包含流式内容')
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  const flushBlock = (block: string) => {
+    const lines = block.split('\n')
+    const dataLines: string[] = []
+    for (const raw of lines) {
+      const line = raw.trimEnd()
+      if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart())
+      }
+    }
+    if (dataLines.length === 0) return
+    const payload = dataLines.join('\n')
+    try {
+      const parsed = JSON.parse(payload) as SSEEvent
+      if (parsed && typeof parsed.type === 'string') {
+        onEvent(parsed)
+      }
+    } catch {
+      // 忽略损坏的非 JSON 数据行
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    // 兼容 \r\n\r\n 与 \n\n 事件分隔
+    buffer = buffer.replace(/\r\n/g, '\n')
+    let sepIndex = buffer.indexOf('\n\n')
+    while (sepIndex !== -1) {
+      const block = buffer.slice(0, sepIndex)
+      buffer = buffer.slice(sepIndex + 2)
+      if (block.trim()) flushBlock(block)
+      sepIndex = buffer.indexOf('\n\n')
+    }
+  }
+
+  if (buffer.trim()) {
+    flushBlock(buffer)
+  }
+}

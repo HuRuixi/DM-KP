@@ -1,0 +1,633 @@
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  createSession,
+  forgeCardFromText,
+  getModule,
+  listCards,
+  listModules,
+  listRulesets,
+  listWorksSafe,
+  randomSheet,
+} from '../api/client'
+import type {
+  CharacterCard,
+  CharacterSheet,
+  ModuleDetail,
+  ModuleSummary,
+  RulesetInfo,
+  SpeakerStrategy,
+} from '../api/types'
+import { SheetEditor } from '../components/SheetEditor'
+import { STRATEGY_LABELS, formatRuleset } from '../lib/labels'
+
+const STEPS = [
+  '规则集',
+  '剧本 / 背景',
+  '主角建卡',
+  'AI 同伴',
+  '选项与开团',
+]
+
+export default function NewSessionPage() {
+  const navigate = useNavigate()
+  const [step, setStep] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const [rulesets, setRulesets] = useState<RulesetInfo[]>([])
+  const [modules, setModules] = useState<ModuleSummary[]>([])
+  const [cards, setCards] = useState<CharacterCard[]>([])
+  const [works, setWorks] = useState<{ id: string; title: string }[]>([])
+
+  // 向导状态
+  const [ruleset, setRuleset] = useState('coc7')
+  const [scenarioMode, setScenarioMode] = useState<'module' | 'custom'>('module')
+  const [selectedModuleId, setSelectedModuleId] = useState<string>('')
+  const [moduleDetail, setModuleDetail] = useState<ModuleDetail | null>(null)
+
+  const [title, setTitle] = useState('')
+  const [scenario, setScenario] = useState('')
+  const [pcName, setPcName] = useState('林墨')
+  const [pcDesc, setPcDesc] = useState('')
+  const [pcSheet, setPcSheet] = useState<CharacterSheet | null>(null)
+  const [forgeText, setForgeText] = useState('')
+  const [showForge, setShowForge] = useState(false)
+
+  const [selectedCardNames, setSelectedCardNames] = useState<string[]>([])
+  const [includeModuleCompanions, setIncludeModuleCompanions] = useState(true)
+
+  const [speakerStrategy, setSpeakerStrategy] = useState<SpeakerStrategy>('natural')
+  const [autoRoll, setAutoRoll] = useState(false)
+  const [seedWiki, setSeedWiki] = useState(true)
+  const [importWorkId, setImportWorkId] = useState('')
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      listRulesets().catch(() => []),
+      listModules().catch(() => []),
+      listCards().catch(() => []),
+      listWorksSafe(),
+    ])
+      .then(([rs, mods, cs, ws]) => {
+        if (!active) return
+        setRulesets(rs)
+        if (rs.length > 0) setRuleset(rs[0].id)
+        setModules(mods)
+        setCards(cs)
+        setWorks(ws)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const filteredModules = modules.filter((m) => m.ruleset === ruleset)
+
+  const selectModule = async (modId: string) => {
+    setSelectedModuleId(modId)
+    setError(null)
+    try {
+      const detail = await getModule(modId)
+      // 严禁读取或保存 secrets，后端创建会话时根据 module_id 自动加载
+      setModuleDetail(detail)
+      setTitle(detail.title)
+      setScenario(detail.scenario)
+      if (detail.persona) {
+        setPcName(detail.persona.name || '调查员')
+        setPcDesc(detail.persona.description || '')
+        if (detail.persona.sheet) {
+          setPcSheet(detail.persona.sheet)
+        }
+      }
+      setIncludeModuleCompanions(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载模组详情失败')
+    }
+  }
+
+  const handleRandomSheet = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const sheet = await randomSheet(ruleset, pcName.trim() || '主角')
+      setPcSheet(sheet)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '随机建卡失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleForgePc = async () => {
+    if (!forgeText.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      const forged = await forgeCardFromText(forgeText.trim())
+      setPcName(forged.name || pcName)
+      setPcDesc([forged.personality, forged.description].filter(Boolean).join('\n'))
+      if (forged.sheet) setPcSheet(forged.sheet)
+      setShowForge(false)
+      setForgeText('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '设定直出失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleCard = (name: string) => {
+    setSelectedCardNames((prev) =>
+      prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name],
+    )
+  }
+
+  const handleCreate = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const companions: (string | CharacterCard)[] = []
+      if (scenarioMode === 'module' && includeModuleCompanions && moduleDetail?.companions?.length) {
+        companions.push(...moduleDetail.companions)
+      }
+      for (const n of selectedCardNames) {
+        companions.push(n)
+      }
+
+      const finalTitle =
+        title.trim() ||
+        (scenarioMode === 'module' && moduleDetail ? moduleDetail.title : `${pcName}的冒险`)
+
+      const res = await createSession({
+        title: finalTitle,
+        ruleset,
+        module_id: scenarioMode === 'module' ? selectedModuleId || undefined : undefined,
+        scenario: scenario.trim(),
+        persona: {
+          name: pcName.trim() || '主角',
+          description: pcDesc.trim(),
+          sheet: pcSheet ? { ...pcSheet, name: pcName.trim() || pcSheet.name } : null,
+        },
+        companions,
+        speaker_strategy: speakerStrategy,
+        auto_roll: autoRoll,
+        seed_wiki: seedWiki,
+        import_work_id: importWorkId || undefined,
+      })
+      navigate(`/play/${encodeURIComponent(res.session_id)}?autostart=1`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建会话失败')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="page-container page-container--narrow">
+      <div className="page-header">
+        <div>
+          <div className="page-eyebrow">NEW CAMPAIGN // WIZARD</div>
+          <h1 className="page-title">开启新冒险</h1>
+          <p className="page-desc">五步配置你的单人跑团战役，开团后立即进入流式叙事主桌。</p>
+        </div>
+      </div>
+
+      {/* 步骤指示器 */}
+      <div className="stepper">
+        {STEPS.map((label, idx) => (
+          <button
+            key={label}
+            type="button"
+            className={`step-pill${step === idx ? ' active' : idx < step ? ' done' : ''}`}
+            onClick={() => setStep(idx)}
+          >
+            <span className="step-num">{idx < step ? '✓' : idx + 1}</span>
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div className="alert alert-error" style={{ marginBottom: 16 }}>
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="empty-state">
+          <span className="spinner" style={{ width: 22, height: 22 }} />
+          <div style={{ marginTop: 8 }}>加载规则集与模组中...</div>
+        </div>
+      ) : (
+        <div className="card stack" style={{ gap: 18 }}>
+          {/* Step 0: 规则集 */}
+          {step === 0 && (
+            <div className="stack">
+              <div className="panel-title">选择跑团规则集</div>
+              <div className="grid-3">
+                {(rulesets.length > 0
+                  ? rulesets
+                  : [
+                      { id: 'coc7', name: 'CoC 7e', gm_title: 'KP', description: '克苏鲁的呼唤第七版，d100 调查与理智检定。' },
+                      { id: 'dnd5e', name: 'D&D 5e-lite', gm_title: 'DM', description: '轻量奇幻地下城冒险，d20 检定与战斗。' },
+                      { id: 'freeform', name: '自由跑团', gm_title: '主持人', description: '轻规则叙事优先，d20 自由检定。' },
+                    ]
+                ).map((rs) => (
+                  <div
+                    key={rs.id}
+                    className={`card card-interactive${ruleset === rs.id ? ' card-selected' : ''}`}
+                    onClick={() => {
+                      setRuleset(rs.id)
+                      setSelectedModuleId('')
+                      setModuleDetail(null)
+                      setPcSheet(null)
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                      <strong style={{ fontSize: 16 }}>{rs.name}</strong>
+                      <span className="badge badge-accent">{rs.gm_title}</span>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                      {rs.description || '可插拔跑团规则引擎'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Step 1: 模组或自定义剧本 */}
+          {step === 1 && (
+            <div className="stack">
+              <div className="row">
+                <button
+                  type="button"
+                  className={`btn btn-sm${scenarioMode === 'module' ? ' btn-primary' : ''}`}
+                  onClick={() => setScenarioMode('module')}
+                >
+                  精选原创模组（{filteredModules.length}）
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${scenarioMode === 'custom' ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    setScenarioMode('custom')
+                    setSelectedModuleId('')
+                    setModuleDetail(null)
+                  }}
+                >
+                  自定义战役背景
+                </button>
+              </div>
+
+              {scenarioMode === 'module' && (
+                <div className="stack">
+                  {filteredModules.length === 0 ? (
+                    <div className="empty-state" style={{ padding: 28 }}>
+                      该规则集下暂无预置模组，可切换至「自定义战役背景」。
+                    </div>
+                  ) : (
+                    <div className="grid-2">
+                      {filteredModules.map((mod) => (
+                        <div
+                          key={mod.id}
+                          className={`card card-interactive${
+                            selectedModuleId === mod.id ? ' card-selected' : ''
+                          }`}
+                          onClick={() => selectModule(mod.id)}
+                        >
+                          <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>
+                            {mod.title}
+                          </div>
+                          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                            {mod.tagline}
+                          </div>
+                          <div className="row-wrap" style={{ gap: 6 }}>
+                            <span className="badge">{formatRuleset(mod.ruleset)}</span>
+                            {mod.persona_name && <span className="badge">预置：{mod.persona_name}</span>}
+                            {mod.companion_count != null && mod.companion_count > 0 && (
+                              <span className="badge badge-info">
+                                {mod.companion_count} 位同伴
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {moduleDetail && (
+                    <div
+                      style={{
+                        padding: 14,
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <div className="panel-title">玩家可见背景（已隐藏守秘人私密信息）</div>
+                      <div style={{ fontSize: 13.5, whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>
+                        {moduleDetail.scenario}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {scenarioMode === 'custom' && (
+                <div className="stack">
+                  <div className="field">
+                    <label className="field-label">战役标题</label>
+                    <input
+                      className="input"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="例如：雾港钟楼谜案"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label">场景与世界设定</label>
+                    <textarea
+                      className="textarea"
+                      style={{ minHeight: 160 }}
+                      value={scenario}
+                      onChange={(e) => setScenario(e.target.value)}
+                      placeholder="描述时代背景、开场地点、氛围基调与冒险契机..."
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step 2: PC 建卡 */}
+          {step === 2 && (
+            <div className="stack">
+              <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
+                <div className="panel-title" style={{ margin: 0 }}>
+                  玩家角色（PC）· {formatRuleset(ruleset)}
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setShowForge((v) => !v)}
+                  >
+                    ⚡ 设定直出填表
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy}
+                    onClick={handleRandomSheet}
+                  >
+                    {busy ? <span className="spinner" /> : '🎲'} 随机生成角色表
+                  </button>
+                </div>
+              </div>
+
+              {showForge && (
+                <div className="card stack" style={{ background: 'var(--bg-elevated)' }}>
+                  <textarea
+                    className="textarea"
+                    style={{ minHeight: 80 }}
+                    value={forgeText}
+                    onChange={(e) => setForgeText(e.target.value)}
+                    placeholder="用几句话描述你的主角背景与性格，LLM 将提取人设..."
+                  />
+                  <div className="row" style={{ justifyContent: 'flex-end' }}>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowForge(false)}>
+                      取消
+                    </button>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleForgePc}>
+                      {busy ? <span className="spinner" /> : null} 生成人设
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="field">
+                <label className="field-label">角色名 *</label>
+                <input
+                  className="input"
+                  value={pcName}
+                  onChange={(e) => setPcName(e.target.value)}
+                  placeholder="输入主角名字"
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label">角色简介 / 背景</label>
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 90 }}
+                  value={pcDesc}
+                  onChange={(e) => setPcDesc(e.target.value)}
+                  placeholder="职业、外貌、性格、为何卷入本次事件..."
+                />
+              </div>
+
+              {pcSheet ? (
+                <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
+                  <SheetEditor sheet={pcSheet} onChange={setPcSheet} />
+                </div>
+              ) : (
+                <div className="alert alert-info">
+                  <span>
+                    尚未生成数值表。点击右上角「🎲 随机生成角色表」即可按 {formatRuleset(ruleset)} 规则自动掷点建卡。
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step 3: AI 同伴 */}
+          {step === 3 && (
+            <div className="stack">
+              <div className="panel-title">选择 AI 同伴（可多选，也可纯单人无同伴）</div>
+
+              {scenarioMode === 'module' && moduleDetail?.companions?.length ? (
+                <label className="checkbox-row card" style={{ padding: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={includeModuleCompanions}
+                    onChange={(e) => setIncludeModuleCompanions(e.target.checked)}
+                  />
+                  <span>
+                    带入模组预置同伴（
+                    {moduleDetail.companions.map((c) => c.name).join('、')}）
+                  </span>
+                </label>
+              ) : null}
+
+              {cards.length === 0 ? (
+                <div className="empty-state" style={{ padding: 28 }}>
+                  角色卡库暂无额外同伴卡。你可直接跳过，或前往「角色卡」页面创建/导入。
+                </div>
+              ) : (
+                <div className="grid-2">
+                  {cards.map((card) => {
+                    const selected = selectedCardNames.includes(card.name)
+                    return (
+                      <div
+                        key={card.name}
+                        className={`card card-interactive${selected ? ' card-selected' : ''}`}
+                        onClick={() => toggleCard(card.name)}
+                      >
+                        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                          <strong>{card.name}</strong>
+                          <span className={`badge${selected ? ' badge-accent' : ''}`}>
+                            {selected ? '已选' : '选择'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          {card.personality || card.description.slice(0, 60) || '无简介'}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step 4: 选项与确认 */}
+          {step === 4 && (
+            <div className="stack">
+              <div className="field">
+                <label className="field-label">存档标题</label>
+                <input
+                  className="input"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={moduleDetail?.title || `${pcName}的冒险`}
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label">同伴发言调度策略</label>
+                <select
+                  className="select"
+                  value={speakerStrategy}
+                  onChange={(e) => setSpeakerStrategy(e.target.value as SpeakerStrategy)}
+                >
+                  {(Object.keys(STRATEGY_LABELS) as SpeakerStrategy[]).map((key) => (
+                    <option key={key} value={key}>
+                      {STRATEGY_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {works.length > 0 && (
+                <div className="field">
+                  <label className="field-label">从写作工坊导入初始世界 Wiki（可选）</label>
+                  <select
+                    className="select"
+                    value={importWorkId}
+                    onChange={(e) => setImportWorkId(e.target.value)}
+                  >
+                    <option value="">不导入作品 Wiki</option>
+                    {works.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="stack" style={{ gap: 10 }}>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={autoRoll}
+                    onChange={(e) => setAutoRoll(e.target.checked)}
+                  />
+                  <span>自动替玩家掷骰（关闭时会在检定处暂停，由你亲手点击 🎲 掷骰）</span>
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={seedWiki}
+                    onChange={(e) => setSeedWiki(e.target.checked)}
+                  />
+                  <span>开团时自动生成初始世界 Wiki 设定集</span>
+                </label>
+              </div>
+
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: 13,
+                }}
+                className="stack"
+              >
+                <div className="panel-title" style={{ margin: 0 }}>开团摘要</div>
+                <div>规则集：{formatRuleset(ruleset)}</div>
+                <div>主角：{pcName || '主角'}{pcSheet ? '（含数值表）' : '（无数值表）'}</div>
+                <div>
+                  同伴：
+                  {(() => {
+                    const names: string[] = []
+                    if (scenarioMode === 'module' && includeModuleCompanions && moduleDetail?.companions) {
+                      names.push(...moduleDetail.companions.map((c) => c.name))
+                    }
+                    names.push(...selectedCardNames)
+                    return names.length > 0 ? names.join('、') : '纯单人模式'
+                  })()}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 底部翻页栏 */}
+          <div
+            className="row"
+            style={{
+              justifyContent: 'space-between',
+              paddingTop: 14,
+              borderTop: '1px solid var(--border-subtle)',
+            }}
+          >
+            <button
+              type="button"
+              className="btn"
+              disabled={step === 0 || busy}
+              onClick={() => setStep((s) => Math.max(0, s - 1))}
+            >
+              ← 上一步
+            </button>
+
+            {step < STEPS.length - 1 ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
+              >
+                下一步 →
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                disabled={busy}
+                onClick={handleCreate}
+              >
+                {busy ? <span className="spinner" /> : '🎲'} 创建并开始跑团
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </main>
+  )
+}

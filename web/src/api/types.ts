@@ -1,0 +1,262 @@
+/* ==================== DM-KP 平台 API 类型定义（镜像 docs/PLATFORM_SPEC.md） ==================== */
+
+export interface HealthResponse {
+  ok: boolean
+  llm_configured: boolean
+  model: string
+  fake: boolean
+}
+
+export interface LLMSettings {
+  model_id: string
+  base_url: string
+  has_key: boolean
+  key_masked: string
+  fake: boolean
+}
+
+export interface LLMSettingsUpdate {
+  model_id?: string
+  base_url?: string
+  api_key?: string
+}
+
+export interface RulesetInfo {
+  id: string
+  name: string
+  gm_title: string
+  description?: string
+}
+
+export interface Resource {
+  current: number
+  max: number
+}
+
+export interface CharacterSheet {
+  name: string
+  ruleset: string
+  attributes: Record<string, number>
+  skills: Record<string, number>
+  resources: Record<string, Resource>
+  derived: Record<string, number>
+  inventory: string[]
+  conditions: string[]
+  notes: string
+}
+
+export interface Persona {
+  name: string
+  description: string
+  sheet?: CharacterSheet | null
+}
+
+export interface CharacterCard {
+  name: string
+  description: string
+  personality: string
+  first_mes: string
+  mes_example: string
+  system_prompt: string
+  post_history_instructions: string
+  talkativeness: number
+  depth_prompt: string
+  tags: string[]
+  sheet?: CharacterSheet | null
+}
+
+export interface CheckRequest {
+  id: string
+  actor: string
+  kind: 'skill' | 'attribute' | 'save' | 'attack' | 'sanity' | 'luck' | 'damage' | 'custom'
+  target: string
+  difficulty: 'regular' | 'hard' | 'extreme'
+  dc?: number | null
+  modifier: number
+  advantage: 'none' | 'advantage' | 'disadvantage' | 'bonus' | 'penalty'
+  dice?: string | null
+  reason: string
+}
+
+export interface CheckResult {
+  request: CheckRequest
+  rolls: number[]
+  total: number
+  target_value?: number | null
+  outcome: 'critical' | 'extreme' | 'hard' | 'success' | 'failure' | 'fumble'
+  success: boolean
+  detail: string
+  applied: string[]
+}
+
+export interface SceneInfo {
+  location: string
+  time: string
+  mood: string
+}
+
+export type MessageKind = 'dm' | 'user' | 'character' | 'system'
+
+export interface ChatMessage {
+  id?: string
+  name: string
+  kind: MessageKind
+  content: string
+  timestamp: string
+  meta?: Record<string, unknown>
+}
+
+export type SpeakerStrategy = 'natural' | 'list' | 'pooled'
+
+/** 剥离 secrets 与 turn_snapshots 后的公开会话状态 */
+export interface PublicSessionState {
+  session_id: string
+  title: string
+  ruleset: string
+  module_id: string
+  scenario: string
+  mode: '扮演' | '导演'
+  persona: Persona
+  characters: CharacterCard[]
+  muted: string[]
+  speaker_strategy: SpeakerStrategy
+  variables: Record<string, unknown>
+  round: number
+  wiki_maintain_interval: number
+  pending_wiki_notes: string[]
+  summary: string
+  summary_upto: number
+  scene: SceneInfo
+  pending_checks: CheckRequest[]
+  auto_roll: boolean
+  suggested_actions: string[]
+}
+
+export interface SessionSummary {
+  id?: string
+  session_id?: string
+  title: string
+  ruleset?: string
+  module_id?: string
+  round?: number
+  character_count?: number
+  message_count?: number
+  updated_at?: string
+  scene?: SceneInfo
+  persona_name?: string
+}
+
+export interface ModuleSummary {
+  id: string
+  title: string
+  ruleset: string
+  tagline: string
+  persona_name?: string
+  companion_count?: number
+}
+
+export interface ModuleDetail {
+  id: string
+  title: string
+  ruleset: string
+  tagline: string
+  scenario: string
+  opening_hook?: string
+  persona: Persona
+  companions: CharacterCard[]
+  // 注意：前端绝不读取或展示 secrets
+}
+
+export interface CreateSessionRequest {
+  title: string
+  ruleset: string
+  module_id?: string
+  scenario: string
+  secrets?: string
+  persona: Persona
+  companions?: (string | CharacterCard)[]
+  speaker_strategy?: SpeakerStrategy
+  auto_roll?: boolean
+  seed_wiki?: boolean
+  import_work_id?: string
+}
+
+export interface CreateSessionResponse {
+  state: PublicSessionState
+  session_id: string
+}
+
+export interface SessionDetailResponse {
+  state: PublicSessionState
+  messages: ChatMessage[]
+}
+
+export interface SessionPatchRequest {
+  title?: string
+  speaker_strategy?: SpeakerStrategy
+  auto_roll?: boolean
+  muted?: string[]
+  wiki_maintain_interval?: number
+  persona?: Persona
+  scene?: SceneInfo
+}
+
+export type TurnAction =
+  | { type: 'start' }
+  | { type: 'say'; text: string }
+  | { type: 'continue' }
+  | { type: 'roll'; check_ids?: string[] }
+  | { type: 'regenerate' }
+  | { type: 'speak'; character: string }
+
+export type SSEEvent =
+  | { type: 'message_start'; id: string; name: string; kind: MessageKind }
+  | { type: 'token'; id: string; text: string }
+  | { type: 'message'; message: ChatMessage }
+  | { type: 'check_result'; result: CheckResult }
+  | { type: 'check_required'; checks: CheckRequest[] }
+  | { type: 'progress'; text: string }
+  | { type: 'state'; state: PublicSessionState }
+  | { type: 'wiki_updated'; changed: number; deleted: number }
+  | { type: 'error'; message: string }
+  | { type: 'done' }
+
+export interface UndoResponse {
+  ok: boolean
+  state: PublicSessionState
+  messages: ChatMessage[]
+}
+
+export interface DiceRollResponse {
+  total: number
+  detail: string
+  message?: ChatMessage
+}
+
+export interface WikiPage {
+  page_id: string
+  title: string
+  category: string
+  infobox: Record<string, unknown>
+  content: string
+  links: string[]
+  updated_at: string
+}
+
+export interface WikiResponse {
+  title: string
+  pages: WikiPage[]
+  index_markdown?: string
+  version: number
+}
+
+export interface WikiMaintainResponse {
+  changed: number
+  deleted: number
+  version: number
+}
+
+export interface WikiExportResponse {
+  work_id: string
+  title: string
+}
