@@ -1,11 +1,10 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
-title DM-KP å•äººè·‘å›¢å¹³å° Â· è¿è¡Œä¸­ï¼ˆå…³é—­æœ¬çª—å£å³é€€å‡ºï¼‰
+title DM-KP µ¥ÈËÅÜÍÅÆ½Ì¨ ¡¤ ÔËĞĞÖĞ£¨¹Ø±Õ±¾´°¿Ú¼´ÍË³ö£©
 set PYTHONIOENCODING=utf-8
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [é”™è¯¯] æœªæ‰¾åˆ° .venv\Scripts\python.exeï¼Œè¯·å…ˆåˆ›å»ºè™šæ‹Ÿç¯å¢ƒå¹¶å®‰è£…ä¾èµ–ï¼š
+    echo [´íÎó] Î´ÕÒµ½ .venv\Scripts\python.exe£¬ÇëÏÈ´´½¨ĞéÄâ»·¾³²¢°²×°ÒÀÀµ£º
     echo   python -m venv .venv
     echo   .venv\Scripts\python.exe -m pip install -r requirements.txt
     pause
@@ -14,13 +13,13 @@ if not exist ".venv\Scripts\python.exe" (
 
 if exist "web\dist\index.html" goto start_server
 
-echo æœªæ£€æµ‹åˆ°å‰ç«¯æ„å»ºäº§ç‰© web\distï¼Œæ­£åœ¨æ„å»ºå‰ç«¯...
+echo Î´¼ì²âµ½Ç°¶Ë¹¹½¨²úÎï web\dist£¬ÕıÔÚ¹¹½¨Ç°¶Ë...
 pushd web
 if not exist "node_modules" call npm install
 call npm run build
 if errorlevel 1 (
     popd
-    echo [é”™è¯¯] å‰ç«¯æ„å»ºå¤±è´¥ï¼Œè¯·æ£€æŸ¥ Node.js ç¯å¢ƒåé‡è¯•ã€‚
+    echo [´íÎó] Ç°¶Ë¹¹½¨Ê§°Ü£¬Çë¼ì²é Node.js »·¾³ºóÖØÊÔ¡£
     pause
     exit /b 1
 )
@@ -28,17 +27,17 @@ popd
 
 :start_server
 echo ============================================================
-echo   DM-KP å•äººè·‘å›¢å¹³å°æ­£åœ¨å¯åŠ¨ï¼šhttp://127.0.0.1:8765
+echo   DM-KP µ¥ÈËÅÜÍÅÆ½Ì¨ÕıÔÚÆô¶¯£ºhttp://127.0.0.1:8765
 echo.
-echo   Â· å¦‚æœªé…ç½® .envï¼Œå¯åœ¨æµè§ˆå™¨ã€Œè®¾ç½®ã€é¡µä¸´æ—¶å¡«å†™ API Keyï¼Œ
-echo     æˆ–è®¾ç½®ç¯å¢ƒå˜é‡ DMKP_FAKE_LLM=1 ä»¥ç¦»çº¿æ¨¡æ‹Ÿå¼•æ“ä½“éªŒã€‚
-echo   Â· ä½¿ç”¨è¿‡ç¨‹ä¸­ã€ä¸è¦å…³é—­æœ¬çª—å£ã€‘ï¼Œå…³é—­æˆ–æŒ‰ Ctrl+C å³é€€å‡ºã€‚
+echo   ¡¤ ÈçÎ´ÅäÖÃ .env£¬¿ÉÔÚä¯ÀÀÆ÷¡¸ÉèÖÃ¡¹Ò³ÁÙÊ±ÌîĞ´ API Key£¬
+echo     »òÉèÖÃ»·¾³±äÁ¿ DMKP_FAKE_LLM=1 ÒÔÀëÏßÄ£ÄâÒıÇæÌåÑé¡£
+echo   ¡¤ Ê¹ÓÃ¹ı³ÌÖĞ¡¾²»Òª¹Ø±Õ±¾´°¿Ú¡¿£¬¹Ø±Õ»ò°´ Ctrl+C ¼´ÍË³ö¡£
 echo ============================================================
 echo.
 
-start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8765"
+if not "%DMKP_NO_BROWSER%"=="1" start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8765"
 ".venv\Scripts\python.exe" -m server
 
 echo.
-echo è·‘å›¢å¹³å°å·²é€€å‡ºã€‚
+echo ÅÜÍÅÆ½Ì¨ÒÑÍË³ö¡£
 pause
