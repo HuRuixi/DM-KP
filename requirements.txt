@@ -1,0 +1,6 @@
+openai>=1.0
+python-dotenv
+pydantic
+streamlit>=1.30
+python-docx
+ddgs

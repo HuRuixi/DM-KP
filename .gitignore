@@ -1,0 +1,45 @@
+# 环境变量与密钥
+.env
+
+# Python 虚拟环境
+.venv/
+venv/
+ENV/
+env/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Jupyter Notebook 检查点
+.ipynb_checkpoints/
+
+# 输出目录内容（保留目录本身）
+outputs/*
+!outputs/.gitkeep
+
+# 二重身风格 skill（用户生成数据，运行时自动创建目录）
+data/styles/*
+
+# 作品repo（用户作品数据，运行时自动创建目录）
+data/works/
+
+# IDE
+.vscode/
+.idea/
+
+# 操作系统文件
+.DS_Store
+Thumbs.db
+
+# TRPG 会话与角色卡（运行时产物）
+data/trpg/
+
+# Web platform
+node_modules/
+web/dist/
+.playwright-mcp/
+*.log
+

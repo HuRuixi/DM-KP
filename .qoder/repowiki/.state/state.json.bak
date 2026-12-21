@@ -1,0 +1,705 @@
+{
+  "version": 1,
+  "head": "74cc5ee8d2061b4c51c710ce0efa69e17163629b",
+  "updated_at": "2026-08-04T06:27:31+00:00",
+  "files": {
+    ".env.example": "c8dfe22c5040fa621f5d2e6949152fe240741122b1aaf13108722dc4494e4390",
+    ".gitignore": "2325688ff0e65dbfaa30a1bc3705492c6b4cc652414d8d522eb87ad57d448eae",
+    ".playwright-mcp/console-2026-07-21T10-20-25-191Z.log": "f5607ba12d261d226c941fe692c7e75faab945a630b7b8f616a45be3cfc95107",
+    ".playwright-mcp/page-2026-07-21T10-20-25-740Z.yml": "47881e4197ed3c28d34fcc518b3470c94157644b2f4c74848dfe2c66bb4cfc44",
+    ".playwright-mcp/page-2026-07-21T10-20-48-787Z.yml": "94dc913164c4bc9949f81c02695a3a6b48c849c2d98ce4ace54826e91917a498",
+    ".playwright-mcp/page-2026-07-21T10-21-18-402Z.yml": "5c000d0b4369f65f32a469175c2a68b7da5f70ea271b39e0a24a3bcb5fb6d0fe",
+    ".playwright-mcp/page-2026-07-21T10-21-41-975Z.yml": "3171c2b4b6cecdf65baa929973135cf32aeea994a79839ecb8a0ffdca5ed16bf",
+    ".playwright-mcp/page-2026-07-21T10-21-58-030Z.yml": "2e216742414eee3c142b1cb413cf47c3aeb8b935b0b9f3d882431f7ccf6fc024",
+    ".playwright-mcp/page-2026-07-21T10-22-23-425Z.yml": "235c3b22169cf6b66de3ed9ee71fa73d2bda829e263938f692047ff902a425bb",
+    ".playwright-mcp/page-2026-07-21T10-22-35-252Z.yml": "bf08d41b571957029f2aa3b7c4e7e82ea9019c84e7d2e89d058d33a38e48aa72",
+    ".playwright-mcp/page-2026-07-21T10-22-52-230Z.yml": "1b7e4e7e88b811620cd6b0f055b09584a1fb4ea85592af736b87c4524c4d47b7",
+    ".playwright-mcp/page-2026-07-21T10-23-03-081Z.yml": "b94e8f6fe019c21f17d162c9b493dcdc5d8c77e146b8437c5f15495af6607004",
+    ".playwright-mcp/page-2026-07-21T10-23-14-104Z.yml": "6acdff3eed5ff0cf6873a7ab1e8d4e81d36152f768818e2a3f44961f7c70e0fc",
+    ".playwright-mcp/page-2026-07-21T10-24-12-441Z.yml": "4633c2b7451e270dec7fa248848944dd85bfd0bb9c0003c1b194dfeae3c0ac05",
+    ".playwright-mcp/page-2026-07-21T10-25-48-501Z.yml": "4c292b434f340e872ae2e6af64e56ce394d9882308576ebd483601b413140e1b",
+    ".streamlit/config.toml": "6e80110eb3c5ca72c6abfab437e7f3869cd01fc75e65d9d2a65c8b4e29c7f3b4",
+    "AGENTS.md": "3977a89b5add2f83404f07fa0d198f3a28e1f9c049523808d1d78680e77c3972",
+    "CLAUDE.md": "b2da1941a403a190e50ba2370cb8634a423a1ccb5de4570d9b39d699af8d7cec",
+    "README.md": "41831bc01948586f93f16d3a08e8ec77da2f0f937bb2dff3dcf55ac6341b797d",
+    "app.py": "01aa49e4c9b0ae68c7befba24b86e4b5ee9e88e72e8eb3fc7be5582965beb6de",
+    "data/examples/sample_setting.txt": "e29347e06eff1870763cc4a1f159610022c3010bee0a41451d512ded952e173d",
+    "main.ipynb": "9a0f8dd4f114c388eeef60f4b5e65fa13b0768acaaf917f368c3cb05bded2be5",
+    "outputs/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "requirements.txt": "f71c12d4fb888e1694d88f681becd277057a526ee824879608c58bb296730b24",
+    "src/ui/__init__.py": "fd0ab09f24cd4e6f50617fdac586804163b3103ae169deee13f5f1c5550a7538",
+    "src/ui/nasa_punk.py": "d04e0c7f0c3e810cb36adc4fec2e874fdb43dd8b5adf7f7214fc696585f4316d",
+    "src/writing_assistant/__init__.py": "b4fd8f5022545bb3de1bcf591c070e9e8ad21e9fef15dca233e852f46254ac5a",
+    "src/writing_assistant/agents.py": "efcf9051192eae7e7c608a343ff780e520f67040b723269ee92d0da26ac25e15",
+    "src/writing_assistant/cocreation_agent.py": "93e9d5f86d8c8f703b5e9738fd585c002aeed78bbf19d0cda2e804433266fbb1",
+    "src/writing_assistant/collaborative_agents.py": "5ad3d72761b0c0a8d2b2c0c43f44d140c284dfbc5f26e9ba3ced13d57e6fbe92",
+    "src/writing_assistant/council_agents.py": "6d5103bba605cb2319092f13e0bac812b2133a163b06ea806a546eb60992f7cb",
+    "src/writing_assistant/docx_io.py": "87b0035b92cb0f56c26eed0bfda447880cc0a38d4e9b11e4d762435c16180afc",
+    "src/writing_assistant/knowledge_graph.py": "4fe7d95a908b3999166d81ad3028dceace9aaa47eb843963a15fe5f03caa07b9",
+    "src/writing_assistant/llm_client.py": "709941364fea2ed6450e50351decb8a6a118264abcdfa97404bf76e5feda359c",
+    "src/writing_assistant/memory.py": "babcd79d09445091dbace6ae29676f1198532c960971318d58f007f9249f7e56",
+    "src/writing_assistant/models.py": "28218e5a33deb7e71401fbd45879616fc3954897299d72e03899b7bba4bed396",
+    "src/writing_assistant/reference_agent.py": "181f853bd44d3ac8a1c46835738ef73ca404f6d8a7d14159d29a64e0f6afc729",
+    "src/writing_assistant/search_tool.py": "3acb8fa6d385ca1172406a0df35d99dacfc4923672b16e8be441202d9a8dab58",
+    "src/writing_assistant/style_distiller.py": "3c5dc1076813570dc4e1c8cb02ce997474df83b40a6326244425e03201f0e384",
+    "src/writing_assistant/validators.py": "b4def5f2616aa570b28b8019054e391ad18cb009b07f12dbba1522bf1347b4a5",
+    "src/writing_assistant/world_book.py": "1069a20553f58e0f007a808ba0576151ee531f5b4353825162a42bcd02abe033",
+    "src/writing_assistant/world_book_agent.py": "7bce9f89a025ca5fe5822db166b4cdf2a55c105fa528860ec96d960145dba2cc",
+    "src/writing_assistant/world_book_validators.py": "45f34f46062eac2412c688a5a418c1179fac7ff94c3a1a0ff4be6a0d15bc8c7e",
+    "tests/test_basic.py": "2dbb22792ab24fd5d9f5a5f34388b40188d4b2b8c94bb9f0b95d59cdf092c0cd"
+  },
+  "summaries": {
+    "c8dfe22c5040fa621f5d2e6949152fe240741122b1aaf13108722dc4494e4390": {
+      "path": ".env.example",
+      "summary": ".env.example：共 9 行；起始内容：# DeepSeek API 配置"
+    },
+    "2325688ff0e65dbfaa30a1bc3705492c6b4cc652414d8d522eb87ad57d448eae": {
+      "path": ".gitignore",
+      "summary": ".gitignore：共 33 行；起始内容：# 环境变量与密钥"
+    },
+    "f5607ba12d261d226c941fe692c7e75faab945a630b7b8f616a45be3cfc95107": {
+      "path": ".playwright-mcp/console-2026-07-21T10-20-25-191Z.log",
+      "summary": ".playwright-mcp/console-2026-07-21T10-20-25-191Z.log：共 470 行；起始内容：[ 2443ms] [VERBOSE] [DOM] Password field is not contained in a form: (More in"
+    },
+    "47881e4197ed3c28d34fcc518b3470c94157644b2f4c74848dfe2c66bb4cfc44": {
+      "path": ".playwright-mcp/page-2026-07-21T10-20-25-740Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-20-25-740Z.yml：共 2 行；起始内容：- generic [ref=e3]:"
+    },
+    "94dc913164c4bc9949f81c02695a3a6b48c849c2d98ce4ace54826e91917a498": {
+      "path": ".playwright-mcp/page-2026-07-21T10-20-48-787Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-20-48-787Z.yml：共 208 行；起始内容：- generic [ref=e2]:"
+    },
+    "5c000d0b4369f65f32a469175c2a68b7da5f70ea271b39e0a24a3bcb5fb6d0fe": {
+      "path": ".playwright-mcp/page-2026-07-21T10-21-18-402Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-21-18-402Z.yml：共 211 行；起始内容：- generic [ref=e2]:"
+    },
+    "3171c2b4b6cecdf65baa929973135cf32aeea994a79839ecb8a0ffdca5ed16bf": {
+      "path": ".playwright-mcp/page-2026-07-21T10-21-41-975Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-21-41-975Z.yml：共 226 行；起始内容：- generic:"
+    },
+    "2e216742414eee3c142b1cb413cf47c3aeb8b935b0b9f3d882431f7ccf6fc024": {
+      "path": ".playwright-mcp/page-2026-07-21T10-21-58-030Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-21-58-030Z.yml：共 288 行；起始内容：- generic:"
+    },
+    "235c3b22169cf6b66de3ed9ee71fa73d2bda829e263938f692047ff902a425bb": {
+      "path": ".playwright-mcp/page-2026-07-21T10-22-23-425Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-22-23-425Z.yml：共 286 行；起始内容：- generic [ref=e2]:"
+    },
+    "bf08d41b571957029f2aa3b7c4e7e82ea9019c84e7d2e89d058d33a38e48aa72": {
+      "path": ".playwright-mcp/page-2026-07-21T10-22-35-252Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-22-35-252Z.yml：共 257 行；起始内容：- generic [ref=e2]:"
+    },
+    "1b7e4e7e88b811620cd6b0f055b09584a1fb4ea85592af736b87c4524c4d47b7": {
+      "path": ".playwright-mcp/page-2026-07-21T10-22-52-230Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-22-52-230Z.yml：共 262 行；起始内容：- generic [ref=e2]:"
+    },
+    "b94e8f6fe019c21f17d162c9b493dcdc5d8c77e146b8437c5f15495af6607004": {
+      "path": ".playwright-mcp/page-2026-07-21T10-23-03-081Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-23-03-081Z.yml：共 254 行；起始内容：- generic [ref=e2]:"
+    },
+    "6acdff3eed5ff0cf6873a7ab1e8d4e81d36152f768818e2a3f44961f7c70e0fc": {
+      "path": ".playwright-mcp/page-2026-07-21T10-23-14-104Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-23-14-104Z.yml：共 261 行；起始内容：- generic [ref=e2]:"
+    },
+    "4633c2b7451e270dec7fa248848944dd85bfd0bb9c0003c1b194dfeae3c0ac05": {
+      "path": ".playwright-mcp/page-2026-07-21T10-24-12-441Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-24-12-441Z.yml：共 279 行；起始内容：- generic [ref=e2]:"
+    },
+    "4c292b434f340e872ae2e6af64e56ce394d9882308576ebd483601b413140e1b": {
+      "path": ".playwright-mcp/page-2026-07-21T10-25-48-501Z.yml",
+      "summary": ".playwright-mcp/page-2026-07-21T10-25-48-501Z.yml：共 287 行；起始内容：- generic:"
+    },
+    "6e80110eb3c5ca72c6abfab437e7f3869cd01fc75e65d9d2a65c8b4e29c7f3b4": {
+      "path": ".streamlit/config.toml",
+      "summary": ".streamlit/config.toml：共 8 行；起始内容：[theme]"
+    },
+    "b2da1941a403a190e50ba2370cb8634a423a1ccb5de4570d9b39d699af8d7cec": {
+      "path": "CLAUDE.md",
+      "summary": "CLAUDE.md：共 566 行；起始内容：# CLAUDE.md — 写作助理 Agent 项目速查"
+    },
+    "41831bc01948586f93f16d3a08e8ec77da2f0f937bb2dff3dcf55ac6341b797d": {
+      "path": "README.md",
+      "summary": "README.md：共 151 行；起始内容：# 写作助理 Agent"
+    },
+    "e29347e06eff1870763cc4a1f159610022c3010bee0a41451d512ded952e173d": {
+      "path": "data/examples/sample_setting.txt",
+      "summary": "data/examples/sample_setting.txt：共 26 行；起始内容：# 示例设定：雾隐城"
+    },
+    "9a0f8dd4f114c388eeef60f4b5e65fa13b0768acaaf917f368c3cb05bded2be5": {
+      "path": "main.ipynb",
+      "summary": "main.ipynb：共 292 行；起始内容：{"
+    },
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": {
+      "path": "outputs/.gitkeep",
+      "summary": "outputs/.gitkeep：共 1 行；起始内容："
+    },
+    "f71c12d4fb888e1694d88f681becd277057a526ee824879608c58bb296730b24": {
+      "path": "requirements.txt",
+      "summary": "requirements.txt：共 7 行；起始内容：openai>=1.0"
+    },
+    "fd0ab09f24cd4e6f50617fdac586804163b3103ae169deee13f5f1c5550a7538": {
+      "path": "src/ui/__init__.py",
+      "summary": "src/ui/__init__.py：共 22 行；起始内容：\"\"\"UI 主题与展示组件包（仅表现层，无交互状态）。\"\"\""
+    },
+    "d04e0c7f0c3e810cb36adc4fec2e874fdb43dd8b5adf7f7214fc696585f4316d": {
+      "path": "src/ui/nasa_punk.py",
+      "summary": "src/ui/nasa_punk.py：共 468 行；起始内容：\"\"\"NASA 朋克（任务控制台）Streamlit 主题。"
+    },
+    "93e9d5f86d8c8f703b5e9738fd585c002aeed78bbf19d0cda2e804433266fbb1": {
+      "path": "src/writing_assistant/cocreation_agent.py",
+      "summary": "src/writing_assistant/cocreation_agent.py：共 124 行；起始内容：\"\"\"共创续写模块。"
+    },
+    "6d5103bba605cb2319092f13e0bac812b2133a163b06ea806a546eb60992f7cb": {
+      "path": "src/writing_assistant/council_agents.py",
+      "summary": "src/writing_assistant/council_agents.py：共 151 行；起始内容：\"\"\"集群审议模块。"
+    },
+    "87b0035b92cb0f56c26eed0bfda447880cc0a38d4e9b11e4d762435c16180afc": {
+      "path": "src/writing_assistant/docx_io.py",
+      "summary": "src/writing_assistant/docx_io.py：共 70 行；起始内容：\"\"\".docx 文件读写工具。\"\"\""
+    },
+    "709941364fea2ed6450e50351decb8a6a118264abcdfa97404bf76e5feda359c": {
+      "path": "src/writing_assistant/llm_client.py",
+      "summary": "src/writing_assistant/llm_client.py：共 218 行；起始内容：\"\"\"DeepSeek / OpenAI 兼容 LLM 客户端封装。\"\"\""
+    },
+    "babcd79d09445091dbace6ae29676f1198532c960971318d58f007f9249f7e56": {
+      "path": "src/writing_assistant/memory.py",
+      "summary": "src/writing_assistant/memory.py：共 209 行；起始内容：\"\"\"上下文记忆模块。"
+    },
+    "181f853bd44d3ac8a1c46835738ef73ca404f6d8a7d14159d29a64e0f6afc729": {
+      "path": "src/writing_assistant/reference_agent.py",
+      "summary": "src/writing_assistant/reference_agent.py：共 138 行；起始内容：\"\"\"同人模式：参考作品（原著）的检索与提炼。"
+    },
+    "3acb8fa6d385ca1172406a0df35d99dacfc4923672b16e8be441202d9a8dab58": {
+      "path": "src/writing_assistant/search_tool.py",
+      "summary": "src/writing_assistant/search_tool.py：共 54 行；起始内容：\"\"\"联网搜索工具，基于 DuckDuckGo 为写作提供现实原型与硬核知识。\"\"\""
+    },
+    "3c5dc1076813570dc4e1c8cb02ce997474df83b40a6326244425e03201f0e384": {
+      "path": "src/writing_assistant/style_distiller.py",
+      "summary": "src/writing_assistant/style_distiller.py：共 141 行；起始内容：\"\"\"二重身：将写作风格蒸馏为可复用的 skill。"
+    },
+    "b4def5f2616aa570b28b8019054e391ad18cb009b07f12dbba1522bf1347b4a5": {
+      "path": "src/writing_assistant/validators.py",
+      "summary": "src/writing_assistant/validators.py：共 268 行；起始内容：\"\"\"符号逻辑校验器集合。"
+    },
+    "1069a20553f58e0f007a808ba0576151ee531f5b4353825162a42bcd02abe033": {
+      "path": "src/writing_assistant/world_book.py",
+      "summary": "src/writing_assistant/world_book.py：共 202 行；起始内容：\"\"\"世界书：用户可编辑的结构化知识基础，作为符号校验的权威来源。"
+    },
+    "7bce9f89a025ca5fe5822db166b4cdf2a55c105fa528860ec96d960145dba2cc": {
+      "path": "src/writing_assistant/world_book_agent.py",
+      "summary": "src/writing_assistant/world_book_agent.py：共 241 行；起始内容：\"\"\"世界书 Agent：自动总结、多轮对话完善世界书。"
+    },
+    "45f34f46062eac2412c688a5a418c1179fac7ff94c3a1a0ff4be6a0d15bc8c7e": {
+      "path": "src/writing_assistant/world_book_validators.py",
+      "summary": "src/writing_assistant/world_book_validators.py：共 215 行；起始内容：\"\"\"基于世界书的符号逻辑校验器。"
+    },
+    "3977a89b5add2f83404f07fa0d198f3a28e1f9c049523808d1d78680e77c3972": {
+      "path": "AGENTS.md",
+      "summary": "面向AI编码代理的项目说明文档：定义基于DeepSeek API+Streamlit的中文写作助手单体应用（.docx编辑、设定评价、文生图提示词、写作优化、自动续写、三智能体协作、世界推演、集群审议、共创续写、世界书、同人模式、二重身风格蒸馏、符号逻辑校验、记忆导入导出）；给出环境配置（.venv解释器、.env API变量、requirements依赖）、运行/测试命令（streamlit run app.py、.venv/Scripts/python.exe tests/test_basic.py）、完整目录结构与自下而上依赖方向（models零依赖→llm_client/knowledge_graph/search_tool/docx_io→world_book/validators→world_book_validators/world_book_agent/agents/reference_agent/style_distiller/memory→collaborative_agents/council_agents/cocreation_agent/simulation_agent→__init__.py→app.py）、关键架构与数据流（结构化输出、理解对齐、Reflection循环、世界书增强校验、上下文注入顺序、束搜索世界推演、GUI状态机）、代码风格约定（中文注释、Agent统一run()注入参数、__init__.py汇总导出、共享提取函数、信号词常量）及安全/技术债注意事项；是仓库模块间关系与开发约束的总纲，并指向更详细的CLAUDE.md。"
+    },
+    "01aa49e4c9b0ae68c7befba24b86e4b5ee9e88e72e8eb3fc7be5582965beb6de": {
+      "path": "app.py",
+      "summary": "写作助理Agent的Streamlit GUI主入口，集成.docx文档编辑、上下文记忆（DocumentMemory）与多智能体辅助创作：通过DeepSeekClient连接LLM，调用writing_assistant包中SettingFeedbackAgent/EditorCouncilAgent/ImagePromptAgent/WritingOptimizer/ContinuationAgent/CollaborativeWritingPipeline/CoCreationSession/WorldBookAgent/WorldSimulationAgent/ReferenceAgent/DistillationAgent等实现设定评价、集群审议、图片提示词、优化、续写、三智能体协作（调研→编排→润色+Redteam循环）、共创续写、世界书管理、同人参考注入、风格蒸馏；提供理解对齐、结果展示/替换/追加、任务日志等交互；依赖ui.nasa_punk主题组件。"
+    },
+    "b4fd8f5022545bb3de1bcf591c070e9e8ad21e9fef15dca233e852f46254ac5a": {
+      "path": "src/writing_assistant/__init__.py",
+      "summary": "写作助理 Agent 包的公共 API 聚合入口，从各子模块导入并重新导出所有核心组件（DeepSeekClient、数据模型、知识图谱、校验管道、各写作 Agent、记忆/IO/搜索、协作/议会/共同创作/模拟代理、世界书、风格蒸馏等），定义 __all__ 供外部统一引入。"
+    },
+    "efcf9051192eae7e7c608a343ff780e520f67040b723269ee92d0da26ac25e15": {
+      "path": "src/writing_assistant/agents.py",
+      "summary": "核心写作代理实现：提供 UnderstandingAgent（结构化文本理解）、SettingFeedbackAgent（设定评审）、ImagePromptTool/ImagePromptAgent（文生图提示词生成）、ContinuationAgent（带知识图谱校验与 Reflection 迭代修正的自动续写/优化）、WritingOptimizer（基于全文上下文的段落优化）；并暴露 extract_setting/extract_events/build_knowledge_graph 工具函数，依赖 DeepSeekClient、StoryKnowledgeGraph、ValidatorPipeline 及 models 数据类，支持世界书增强校验。"
+    },
+    "5ad3d72761b0c0a8d2b2c0c43f44d140c284dfbc5f26e9ba3ced13d57e6fbe92": {
+      "path": "src/writing_assistant/collaborative_agents.py",
+      "summary": "实现三智能体协作写作流水线：ResearchAgent（联网调研生成知识简报）、PlotAgent（续写/改写模式生成情节与风格纲要）、LanguageAgent（生成成文并按红队意见修订）、RedteamAgent（结合用户打回意见审稿挑刺），以及编排这些步骤并集成世界书与符号逻辑校验修正的CollaborativeWritingPipeline（run/research/plot/language/redteam/revise/run_from_plot等接口）；依赖agents（build_knowledge_graph）、llm_client（DeepSeekClient）、models（ResearchBrief/PlotOutline/RedteamReport/CollaborativeWritingResult等）、search_tool（WebSearchTool）和validators（ValidatorPipeline）。"
+    },
+    "4fe7d95a908b3999166d81ad3028dceace9aaa47eb843963a15fe5f03caa07b9": {
+      "path": "src/writing_assistant/knowledge_graph.py",
+      "summary": "轻量级故事知识图谱StoryKnowledgeGraph，管理人物/地点/事件/世界规则并提供增查、合并、序列化/克隆接口（add_character/get_character/find_events_for/merge/from_setting/to_dict/clone等）；依赖models中的实体模型，为符号逻辑校验与世界线分支推演提供结构化基础。"
+    },
+    "28218e5a33deb7e71401fbd45879616fc3954897299d72e03899b7bba4bed396": {
+      "path": "src/writing_assistant/models.py",
+      "summary": "Pydantic结构化模型集合，定义Character/WorldRule/Event/Setting/Violation/ImagePrompt/ContinuationResult/ResearchBrief/PlotOutline/RedteamReport/CouncilReport/CollaborativeWritingResult/StateChange/SceneBeat/SimulationResult/CoCreationTurn/ReferenceWork/WritingStyleSkill等数据契约；作为LLM结构化输出及知识图谱、各类Agent流水线和共创续写等功能模块间的统一数据schema。"
+    },
+    "2dbb22792ab24fd5d9f5a5f34388b40188d4b2b8c94bb9f0b95d59cdf092c0cd": {
+      "path": "tests/test_basic.py",
+      "summary": "基础冒烟/契约测试脚本（无需API Key），导入并验证 writing_assistant 核心组件与接口：测试模块导入、Setting/StoryKnowledgeGraph/ValidatorPipeline 一致性校验、DocxIO 读写、DocumentMemory 上下文与序列化、各 Agent（SettingFeedback/ImagePrompt/Continuation/Plot/Language/Understanding/Redteam/Reference/Distillation/WorldBook/EditorCouncil/WorldSimulation等）run() 方法参数签名（understanding/reference/style/user_background/simulation等）及结构化输出容错、JSON 控制字符修复、WorldBook/ReferenceWork/WritingStyleSkill/SkillStore/CouncilReport/CoCreationSession/StateChange 等模型行为、KG 序列化与状态补丁应用、世界推演剪枝回退等，保障包内模块对外契约稳定。"
+    }
+  },
+  "langs": {
+    "zh": {
+      "pages/项目概览.md": {
+        "title": "项目概览",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          "CLAUDE.md",
+          "app.py",
+          "src/writing_assistant/__init__.py",
+          "src/writing_assistant/agents.py"
+        ],
+        "goal": "描述系统定位、整体技术架构（Streamlit + DeepSeek API 单体应用）、核心模块地图及其交互关系，帮助新工程师快速建立全局认知并导航至各专题页面。",
+        "parent": "",
+        "hints": "从 README.md / AGENTS.md / CLAUDE.md 提炼；说明这是一款面向中文写作场景的多智能体辅助创作工具；以表格列出主要模块（GUI、LLM客户端、各写作Agent、记忆/知识图谱、校验器、世界书、同人/二重身等）及其职责；强调单体应用、无独立后端；给出典型使用链路（上传/编辑docx → 选择创作模式 → 生成内容 → 校验 → 下载）。",
+        "module": "",
+        "generated_sha256": "3900487370e036d977de8bde57d311801c8a1e808c0a2ba360a0452b58c94751",
+        "protected": false
+      },
+      "pages/系统架构与运行时数据流.md": {
+        "title": "系统架构与运行时数据流",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          "src/writing_assistant/collaborative_agents.py",
+          "app.py",
+          "src/writing_assistant/llm_client.py",
+          "src/writing_assistant/agents.py"
+        ],
+        "goal": "详解端到端运行链路：Streamlit 前端事件如何触发后端 Agent 链，LLM 客户端如何统一调用 DeepSeek，记忆与知识图谱如何维系上下文，最终结果如何写回 docx 并展示。",
+        "parent": "项目概览",
+        "hints": "以 app.py 和 src/writing_assistant/llm_client.py 为主线；画出架构图或 Mermaid 时序图；解释 DocumentMemory 的会话记忆作用、StoryKnowledgeGraph 在故事推进中的状态管理；描述多智能体协作（Research→Plot→Language→Redteam）和单 Agent 等不同模式的选择逻辑；说明所有 LLM 调用均走 DeepSeekClient 封装的热插拔方式。",
+        "module": "",
+        "generated_sha256": "6436dda0b9b85a038b10ba320dd1b0df42b10b5bda5f336bd1ef6ce1136890f2",
+        "protected": false
+      },
+      "pages/智能体与写作流程.md": {
+        "title": "智能体与写作流程",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          "app.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "src/writing_assistant/agents.py",
+          "src/writing_assistant/council_agents.py"
+        ],
+        "goal": "系统介绍项目中所有写作智能体（理解、设定评审、文生图提示词、续写、三智能体协作、集群审议、共创续写、世界书Agent、同人参考、风格蒸馏）的职责、输入输出与协作关系。",
+        "parent": "项目概览",
+        "hints": "覆盖 agents.py、collaborative_agents.py、cocreation_agent.py、council_agents.py、world_book_agent.py、reference_agent.py、style_distiller.py；用表格列出每个 Agent：名称、触发场景、核心输入（设定/正文/上下文）、输出（结构化结果或文本）；重点讲解三智能体流水线（ResearchAgent → PlotAgent → LanguageAgent → RedteamAgent）以及集群审议的多数表决机制；说明同人模式如何基于 ReferenceAgent 检索原著风格，二重身如何导出可复用 skill。",
+        "module": "",
+        "generated_sha256": "b25d286aec0de95973526c100852609dd4227349bf6ee130fbfc082c1dd531e0",
+        "protected": false
+      },
+      "pages/知识表示-记忆与世界书.md": {
+        "title": "知识表示、记忆与世界书",
+        "kind": "page",
+        "sources": [
+          "src/writing_assistant/models.py",
+          "src/writing_assistant/memory.py",
+          "src/writing_assistant/knowledge_graph.py",
+          "src/writing_assistant/world_book.py",
+          "src/writing_assistant/world_book_agent.py",
+          "src/writing_assistant/world_book_validators.py",
+          "src/writing_assistant/style_distiller.py",
+          "src/writing_assistant/validators.py",
+          "src/writing_assistant/agents.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "app.py",
+          "tests/test_basic.py",
+          "AGENTS.md"
+        ],
+        "goal": "说明领域数据模型（Pydantic）、会话级上下文记忆、故事知识图谱、世界书等结构化知识存储机制，以及它们如何支撑长文本一致性与跨章节创作。",
+        "parent": "项目概览",
+        "hints": "基于 models.py、memory.py、knowledge_graph.py、world_book.py；列出核心模型（Character/WorldRule/Event/Setting/Violation/PlotOutline 等）及其字段意图；解释 StoryKnowledgeGraph 提供的增查/合并/序列化能力；说明 DocumentMemory 的多轮记忆裁剪策略；世界书是用户可编辑的权威知识库，它如何被 Agent 与校验器共同消费；风格蒸馏产物（skill）也作为可复用知识，可纳入此页说明。",
+        "module": "",
+        "generated_sha256": "4f139a06337f9172e918ae5f3f4ca1f3320df02bddaa2a93593aa139ac873221",
+        "protected": false
+      },
+      "pages/校验器与规则引擎.md": {
+        "title": "校验器与规则引擎",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          "app.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "src/writing_assistant/agents.py",
+          "src/writing_assistant/world_book_validators.py"
+        ],
+        "goal": "介绍符号逻辑校验管道（ValidatorPipeline/Validator/ValidationResult），说明各类一致性校验器如何基于设定与世界书检测逻辑冲突，并在生成流程中形成反馈闭环。",
+        "parent": "项目概览",
+        "hints": "深入 validators.py 与 world_book_validators.py；举例说明校验器类型（如人物性格一致性、时间线矛盾、世界规则冲突）；解释校验结果（Violation）如何被上层 Agent 或 UI 使用；说明世界书校验器与普通规则校验器的差异——前者从 WorldBook 动态加载规则；可画一张校验管道串联图（文本 → 规则提取 → 校验 → 违规报告 → 提示/修订）。",
+        "module": "",
+        "generated_sha256": "35d58d9eddedc02d485c362b930081ee4928dff88806dbd9c61055c991f06e54",
+        "protected": false
+      },
+      "pages/工具客户端与外部集成.md": {
+        "title": "工具客户端与外部集成",
+        "kind": "page",
+        "sources": [
+          "src/writing_assistant/llm_client.py",
+          "src/writing_assistant/search_tool.py",
+          "src/writing_assistant/docx_io.py",
+          "src/writing_assistant/reference_agent.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "src/writing_assistant/agents.py",
+          "src/writing_assistant/models.py",
+          "src/writing_assistant/style_distiller.py",
+          "app.py"
+        ],
+        "goal": "描述与外部服务交互的底层组件：DeepSeek/OpenAI 兼容 LLM 客户端、DuckDuckGo 联网搜索、docx 读写、同人作品参考检索，以及它们如何被各 Agent 复用。",
+        "parent": "项目概览",
+        "hints": "覆盖 llm_client.py、search_tool.py、docx_io.py、reference_agent.py 中的检索部分；强调 DeepSeekClient 支持自定义 base_url/api_key/model 的兼容设计；docx_io 提供 read_docx/write_docx 接口；search_tool 基于 DuckDuckGo 为写作调研提供现实知识；参考检索模块如何读取原著文本并抽取风格标签；说明这些工具均为无状态服务，由上层 Agent 按需调用。",
+        "module": "",
+        "generated_sha256": "c7e290ff8bb3a384691af1d20683849f12f9155a6d29fcaf6c145bfa11334eec",
+        "protected": false
+      },
+      "pages/用户界面与交互设计.md": {
+        "title": "用户界面与交互设计",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          "app.py",
+          "tests/test_basic.py",
+          "src/ui/nasa_punk.py",
+          "src/writing_assistant/agents.py"
+        ],
+        "goal": "描述 Streamlit 前端的功能布局、操作流程与视觉主题（NASA 朋克任务控制台风格），并说明 UI 层与后端模块的映射关系。",
+        "parent": "项目概览",
+        "hints": "围绕 app.py 和 src/ui/nasa_punk.py 展开；列出侧边栏功能项（如文档编辑、设定管理、创作模式、世界书、同人/二重身设置等）；解释每个 Tab/页面调用哪些 Agent 与数据模型；说明 src/ui 仅包含主题样式组件，不承载业务状态；可附上关键界面截图或文字线框图；强调 Streamlit 的会话状态（st.session_state）如何与 DocumentMemory 结合。",
+        "module": "",
+        "generated_sha256": "f7331a4b5d80fc7e2a841e86ce2150fdaf3c663a8f5afdf3b0f5cfc0e49e6251",
+        "protected": false
+      },
+      "pages/构建-测试与运行.md": {
+        "title": "构建、测试与运行",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          "README.md",
+          "app.py",
+          "requirements.txt",
+          ".env.example",
+          ".streamlit/config.toml",
+          "tests/test_basic.py",
+          "src/ui/__init__.py",
+          "src/writing_assistant/__init__.py",
+          "src/writing_assistant/docx_io.py",
+          "src/writing_assistant/memory.py",
+          "src/writing_assistant/validators.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "src/writing_assistant/cocreation_agent.py"
+        ],
+        "goal": "指导新工程师在本地安装依赖、运行 Streamlit 应用、执行自动化测试，并理解项目目录结构与代码组织方式。",
+        "parent": "项目概览",
+        "hints": "参照 README.md、requirements.txt、tests/test_basic.py；给出命令：pip install -r requirements.txt、streamlit run app.py、pytest tests/；说明测试依赖无需 API Key，属冒烟/契约测试（校验模块导入、模型构造、ValidatorPipeline 一致性、DocxIO 读写）；展示 src/writing_assistant 包的结构与 __init__.py 的公共 API 聚合策略；指出关键入口：app.py 是唯一入口，业务逻辑均在包内。",
+        "module": "",
+        "generated_sha256": "1fc6ec87a55b7915f525474ebe8fec4feaaebae02094666c6d19c84892e83a14",
+        "protected": false
+      },
+      "pages/配置与部署.md": {
+        "title": "配置与部署",
+        "kind": "page",
+        "sources": [
+          "AGENTS.md",
+          ".env.example",
+          ".streamlit/config.toml",
+          "requirements.txt",
+          ".gitignore",
+          "src/writing_assistant/llm_client.py",
+          "src/ui/nasa_punk.py",
+          "app.py",
+          "tests/test_basic.py",
+          ".playwright-mcp/page-2026-07-21T10-20-48-787Z.yml"
+        ],
+        "goal": "说明运行所需的环境变量（DeepSeek API Key、base_url 等）、Streamlit 主题配置，以及如何将应用部署到云端（如 Streamlit Community Cloud）或自托管。",
+        "parent": "项目概览",
+        "hints": "解释 .env.example 中的配置项（如 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL）及 .env 的加载方式；说明 .streamlit/config.toml 中主题定制（颜色、字体等）；给出本地运行前的配置检查清单；部署部分建议使用 secrets 管理 API Key；如有 Dockerfile 或平台说明可补充，否则给出 Streamlit Cloud 部署步骤；提醒 .playwright-mcp/ 目录是调试产物，不参与部署。",
+        "module": "",
+        "generated_sha256": "575dd4bd3826b457ec1cfdc31460e892fed6188f206e771d16e574cbe3374a8e",
+        "protected": false
+      },
+      "cards/architecture/核心引擎与数据模型.md": {
+        "title": "核心引擎与数据模型",
+        "kind": "architecture",
+        "sources": [
+          "src/writing_assistant/llm_client.py",
+          "src/writing_assistant/models.py",
+          "src/writing_assistant/memory.py",
+          "src/writing_assistant/__init__.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "核心引擎与数据模型",
+        "generated_sha256": "ea95a1dde38448ea303d2a17aa156f239739ef71289ece7671d077d397a7f5a1",
+        "protected": false
+      },
+      "cards/spec/核心引擎与数据模型.md": {
+        "title": "核心引擎与数据模型",
+        "kind": "spec",
+        "sources": [
+          "src/writing_assistant/llm_client.py",
+          "src/writing_assistant/models.py",
+          "src/writing_assistant/memory.py",
+          "src/writing_assistant/__init__.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "核心引擎与数据模型",
+        "generated_sha256": "153bf408cb8a5701cc0f796c0845c6013f5e7feefabe5c1d240c6f20acd9dc57",
+        "protected": false
+      },
+      "cards/architecture/写作智能体与协作流程.md": {
+        "title": "写作智能体与协作流程",
+        "kind": "architecture",
+        "sources": [
+          "src/writing_assistant/agents.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "src/writing_assistant/council_agents.py",
+          "src/writing_assistant/cocreation_agent.py",
+          "src/writing_assistant/reference_agent.py",
+          "src/writing_assistant/style_distiller.py",
+          "src/writing_assistant/world_book_agent.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "写作智能体与协作流程",
+        "generated_sha256": "279b0b3765ca3021fd7fcc286368f50124c5dad2de04f1a046feaea3c5512667",
+        "protected": false
+      },
+      "cards/spec/写作智能体与协作流程.md": {
+        "title": "写作智能体与协作流程",
+        "kind": "spec",
+        "sources": [
+          "src/writing_assistant/agents.py",
+          "src/writing_assistant/collaborative_agents.py",
+          "src/writing_assistant/council_agents.py",
+          "src/writing_assistant/cocreation_agent.py",
+          "src/writing_assistant/reference_agent.py",
+          "src/writing_assistant/style_distiller.py",
+          "src/writing_assistant/world_book_agent.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "写作智能体与协作流程",
+        "generated_sha256": "0a2fd6421dc528b20b941b1b9db11f3a38d38c6ddfd1ae3f28a4611afe3e3505",
+        "protected": false
+      },
+      "cards/architecture/知识图谱-世界书与校验器.md": {
+        "title": "知识图谱、世界书与校验器",
+        "kind": "architecture",
+        "sources": [
+          "src/writing_assistant/knowledge_graph.py",
+          "src/writing_assistant/world_book.py",
+          "src/writing_assistant/world_book_validators.py",
+          "src/writing_assistant/validators.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "知识图谱、世界书与校验器",
+        "generated_sha256": "393aa5e8e6056df8fe80bf4be70ffead009b7ea597cb2974bb00085b45c377f0",
+        "protected": false
+      },
+      "cards/spec/知识图谱-世界书与校验器.md": {
+        "title": "知识图谱、世界书与校验器",
+        "kind": "spec",
+        "sources": [
+          "src/writing_assistant/knowledge_graph.py",
+          "src/writing_assistant/world_book.py",
+          "src/writing_assistant/world_book_validators.py",
+          "src/writing_assistant/validators.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "知识图谱、世界书与校验器",
+        "generated_sha256": "fe08ea188460386b5d2e330ff305cf7b76d4bc437942f18284e6835d000427d4",
+        "protected": false
+      },
+      "cards/architecture/文件-i-o-与外部工具.md": {
+        "title": "文件 I/O 与外部工具",
+        "kind": "architecture",
+        "sources": [
+          "src/writing_assistant/docx_io.py",
+          "src/writing_assistant/search_tool.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "文件 I/O 与外部工具",
+        "generated_sha256": "e9b12d7903937ee178fc6d0c9367b0ef06e155841fbb249b17c6641e41e3f7a1",
+        "protected": false
+      },
+      "cards/spec/文件-i-o-与外部工具.md": {
+        "title": "文件 I/O 与外部工具",
+        "kind": "spec",
+        "sources": [
+          "src/writing_assistant/docx_io.py",
+          "src/writing_assistant/search_tool.py"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "文件 I/O 与外部工具",
+        "generated_sha256": "620e63d31a30408d9b21ed8b77730ba5d15f054001924fc8d0132fd0e8a12a5f",
+        "protected": false
+      },
+      "cards/architecture/streamlit-交互界面.md": {
+        "title": "Streamlit 交互界面",
+        "kind": "architecture",
+        "sources": [
+          "app.py",
+          "src/ui/__init__.py",
+          "src/ui/nasa_punk.py",
+          ".streamlit/config.toml"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "Streamlit 交互界面",
+        "generated_sha256": "54b241cdc877ccb2664dffd412e27d0adcec4aecf639eb910b45059c52446c8d",
+        "protected": false
+      },
+      "cards/spec/streamlit-交互界面.md": {
+        "title": "Streamlit 交互界面",
+        "kind": "spec",
+        "sources": [
+          "app.py",
+          "src/ui/__init__.py",
+          "src/ui/nasa_punk.py",
+          ".streamlit/config.toml"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "Streamlit 交互界面",
+        "generated_sha256": "9b39208ad880b95577950d8388c5c67992b4ef94dd71c5575b435ede8cc2fe1d",
+        "protected": false
+      },
+      "cards/architecture/项目配置与文档.md": {
+        "title": "项目配置与文档",
+        "kind": "architecture",
+        "sources": [
+          ".env.example",
+          ".gitignore",
+          "AGENTS.md",
+          "CLAUDE.md",
+          "README.md",
+          "main.ipynb",
+          "outputs/.gitkeep",
+          "requirements.txt"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "项目配置与文档",
+        "generated_sha256": "05081315f09661e492abb641b01f6a0ce7657516dd96e13fb45ec425fd64a9ef",
+        "protected": false
+      },
+      "cards/spec/项目配置与文档.md": {
+        "title": "项目配置与文档",
+        "kind": "spec",
+        "sources": [
+          ".env.example",
+          ".gitignore",
+          "AGENTS.md",
+          "CLAUDE.md",
+          "README.md",
+          "main.ipynb",
+          "outputs/.gitkeep",
+          "requirements.txt"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "项目配置与文档",
+        "generated_sha256": "af5423b030199f64c2fe4a1da0ad7731273456dbfd77af84fa43257357bfc951",
+        "protected": false
+      },
+      "cards/architecture/测试与示例数据.md": {
+        "title": "测试与示例数据",
+        "kind": "architecture",
+        "sources": [
+          "tests/test_basic.py",
+          "data/examples/sample_setting.txt"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "测试与示例数据",
+        "generated_sha256": "0b12c8b1d0ff0132acb5cd91c99b9e28e410417a8dd77663d01faecfc10930c3",
+        "protected": false
+      },
+      "cards/spec/测试与示例数据.md": {
+        "title": "测试与示例数据",
+        "kind": "spec",
+        "sources": [
+          "tests/test_basic.py",
+          "data/examples/sample_setting.txt"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "测试与示例数据",
+        "generated_sha256": "fa54feaaaf351f7f723efc23325874b5ddef958bf0222ff8cbec4cdd926280e9",
+        "protected": false
+      },
+      "cards/architecture/调试运行记录.md": {
+        "title": "调试运行记录",
+        "kind": "architecture",
+        "sources": [
+          ".playwright-mcp/console-2026-07-21T10-20-25-191Z.log",
+          ".playwright-mcp/page-2026-07-21T10-20-25-740Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-20-48-787Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-21-18-402Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-21-41-975Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-21-58-030Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-22-23-425Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-22-35-252Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-22-52-230Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-23-03-081Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-23-14-104Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-24-12-441Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-25-48-501Z.yml"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "调试运行记录",
+        "generated_sha256": "c80ca4af1b2696c07f0840d2529de39eeb047d64a36c58cc663e2999c83ee6d0",
+        "protected": false
+      },
+      "cards/spec/调试运行记录.md": {
+        "title": "调试运行记录",
+        "kind": "spec",
+        "sources": [
+          ".playwright-mcp/console-2026-07-21T10-20-25-191Z.log",
+          ".playwright-mcp/page-2026-07-21T10-20-25-740Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-20-48-787Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-21-18-402Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-21-41-975Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-21-58-030Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-22-23-425Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-22-35-252Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-22-52-230Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-23-03-081Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-23-14-104Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-24-12-441Z.yml",
+          ".playwright-mcp/page-2026-07-21T10-25-48-501Z.yml"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "调试运行记录",
+        "generated_sha256": "cc25928fa664544ff7b7fc1ddcfdadb092f43c84304d5d12ac7137f9989179c4",
+        "protected": false
+      },
+      "cards/tech-stack.md": {
+        "title": "技术栈",
+        "kind": "tech-stack",
+        "sources": [
+          "requirements.txt"
+        ],
+        "goal": "",
+        "parent": "",
+        "hints": "",
+        "module": "",
+        "generated_sha256": "833691c89d277b3a4d0e523940df1a401b5c67ba595be91244036ceb72419183",
+        "protected": false
+      }
+    }
+  }
+}
