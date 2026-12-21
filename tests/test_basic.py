@@ -1995,14 +1995,14 @@ def test_trpg_patch_and_turn_flow():
     from trpg import SessionPatch, StatePatch, TRPGSession
 
     class _MockClient:
-        def structured_output(self, messages, model, temperature=0.7):
-            return SessionPatch(
-                narration="雾中传来脚步声。",
-                state_changes=[StatePatch(target="林朔", field="location", value="雾区")],
-                wiki_notes="林朔进入雾区",
-            )
-
         def chat_completion(self, messages, temperature=0.7):
+            sys_text = messages[0].get("content", "") if messages else ""
+            if "<<<STATE>>>" in sys_text or "TRPG 主持人" in sys_text:
+                return (
+                    '雾中传来脚步声。\n<<<STATE>>>\n'
+                    '{"state_changes":[{"target":"林朔","field":"location","value":"雾区"}],'
+                    '"wiki_notes":"林朔进入雾区"}'
+                )
             return "我检查四周。"
 
     state = _trpg_state(muted=["苏晚", "老猫"])  # 仅林朔发言

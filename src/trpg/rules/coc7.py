@@ -1,0 +1,345 @@
+"""克苏鲁的呼唤 7e（精简）规则集：百分骰技能、奖惩骰、理智检定与疯狂提示。"""
+
+import random
+from typing import Dict, Optional
+
+from ..dice import eval_value_expr, max_value_expr, roll, roll_d100_bonus_penalty
+from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
+from .base import Ruleset, _ensure_condition, _find_key_case_insensitive, apply_generic_change
+
+# 常用中文技能及基础值（原创精简表）
+_COC_BASE_SKILLS: Dict[str, int] = {
+    "侦查": 25,
+    "聆听": 20,
+    "图书馆使用": 20,
+    "心理学": 10,
+    "闪避": 25,
+    "斗殴": 25,
+    "潜行": 20,
+    "说服": 10,
+    "话术": 5,
+    "急救": 30,
+    "锁匠": 1,
+    "医学": 1,
+    "神秘学": 5,
+    "克苏鲁神话": 0,
+    "射击": 20,
+    "驾驶": 20,
+    "信用评级": 15,
+    "历史": 5,
+    "博物学": 10,
+    "精神分析": 1,
+}
+
+# 属性中文别名
+_ATTR_ALIAS: Dict[str, str] = {
+    "力量": "STR",
+    "体质": "CON",
+    "体型": "SIZ",
+    "敏捷": "DEX",
+    "外貌": "APP",
+    "智力": "INT",
+    "灵感": "INT",
+    "意志": "POW",
+    "教育": "EDU",
+    "幸运": "LUCK",
+    "理智": "SAN",
+}
+
+_DIFFICULTY_LABEL = {
+    "regular": "常规",
+    "hard": "困难",
+    "extreme": "极难",
+}
+
+
+class CoC7Ruleset(Ruleset):
+    """CoC 7e 精简规则集（KP 主持）。"""
+
+    id = "coc7"
+    name = "克苏鲁的呼唤 7e（精简）"
+    gm_title = "KP"
+    description = "d100 技能检定、常规/困难/极难等级、奖惩骰与理智值（SAN）系统，适合调查与恐怖题材。"
+
+    # -------------------- 角色表构建 --------------------
+    def default_sheet(self, name: str) -> CharacterSheet:
+        attrs = {"STR": 50, "CON": 50, "SIZ": 55, "DEX": 50, "APP": 50, "INT": 60, "POW": 50, "EDU": 60}
+        hp = (attrs["CON"] + attrs["SIZ"]) // 10
+        mp = attrs["POW"] // 5
+        skills = dict(_COC_BASE_SKILLS)
+        skills["闪避"] = attrs["DEX"] // 2
+        return CharacterSheet(
+            name=name,
+            ruleset=self.id,
+            attributes=attrs,
+            skills=skills,
+            resources={
+                "HP": Resource(current=hp, max=hp),
+                "MP": Resource(current=mp, max=mp),
+                "SAN": Resource(current=attrs["POW"], max=99),
+                "LUCK": Resource(current=50, max=99),
+            },
+            derived={"MOV": 8, "体格": 0},
+        )
+
+    def random_sheet(self, name: str, rng: Optional[random.Random] = None) -> CharacterSheet:
+        rng = rng or random.Random()
+        attrs = {
+            "STR": roll("3d6", rng)[0] * 5,
+            "CON": roll("3d6", rng)[0] * 5,
+            "DEX": roll("3d6", rng)[0] * 5,
+            "APP": roll("3d6", rng)[0] * 5,
+            "POW": roll("3d6", rng)[0] * 5,
+            "SIZ": (roll("2d6", rng)[0] + 6) * 5,
+            "INT": (roll("2d6", rng)[0] + 6) * 5,
+            "EDU": (roll("2d6", rng)[0] + 6) * 5,
+        }
+        luck = roll("3d6", rng)[0] * 5
+        hp = max(1, (attrs["CON"] + attrs["SIZ"]) // 10)
+        mp = max(1, attrs["POW"] // 5)
+        san = min(99, attrs["POW"])
+
+        # 随机分配一些调查员技能加值，使角色立即可玩
+        skills = dict(_COC_BASE_SKILLS)
+        skills["闪避"] = attrs["DEX"] // 2
+        boost_pool = ["侦查", "聆听", "图书馆使用", "心理学", "说服", "急救", "潜行", "神秘学", "历史", "射击"]
+        rng.shuffle(boost_pool)
+        for skill_name, bonus in zip(boost_pool[:5], (35, 30, 25, 20, 15)):
+            skills[skill_name] = min(85, skills.get(skill_name, 0) + bonus)
+
+        mov = 8
+        if attrs["STR"] < attrs["SIZ"] and attrs["DEX"] < attrs["SIZ"]:
+            mov = 7
+        elif attrs["STR"] > attrs["SIZ"] and attrs["DEX"] > attrs["SIZ"]:
+            mov = 9
+        total_st = attrs["STR"] + attrs["SIZ"]
+        build = -2 if total_st <= 64 else -1 if total_st <= 84 else 0 if total_st <= 124 else 1
+
+        return CharacterSheet(
+            name=name,
+            ruleset=self.id,
+            attributes=attrs,
+            skills=skills,
+            resources={
+                "HP": Resource(current=hp, max=hp),
+                "MP": Resource(current=mp, max=mp),
+                "SAN": Resource(current=san, max=99),
+                "LUCK": Resource(current=luck, max=99),
+            },
+            derived={"MOV": mov, "体格": build},
+        )
+
+    # -------------------- 检定结算 --------------------
+    def _lookup_target(self, req: CheckRequest, sheet: Optional[CharacterSheet]) -> int:
+        """解析基础目标值（优先技能，其次属性/资源，否则回退 dc 或默认 50）。"""
+        if req.kind == "sanity":
+            if sheet and "SAN" in sheet.resources:
+                return sheet.resources["SAN"].current
+            if sheet and "POW" in sheet.attributes:
+                return sheet.attributes["POW"]
+            return req.dc if req.dc is not None else 50
+        if req.kind == "luck":
+            if sheet and "LUCK" in sheet.resources:
+                return sheet.resources["LUCK"].current
+            return req.dc if req.dc is not None else 50
+
+        target_name = req.target.strip()
+        if sheet is not None and target_name:
+            sk = _find_key_case_insensitive(sheet.skills, target_name)
+            if sk is not None:
+                return sheet.skills[sk]
+            alias = _ATTR_ALIAS.get(target_name, target_name)
+            ak = _find_key_case_insensitive(sheet.attributes, alias)
+            if ak is not None:
+                return sheet.attributes[ak]
+            rk = _find_key_case_insensitive(sheet.resources, alias)
+            if rk is not None:
+                return sheet.resources[rk].current
+        if req.dc is not None:
+            return req.dc
+        return _COC_BASE_SKILLS.get(target_name, 50)
+
+    def _classify_d100(self, rolled: int, base_target: int, difficulty: str) -> tuple[str, bool, int]:
+        """按 CoC 7e 判定 d100 结果，返回 (outcome, success, threshold)。"""
+        if difficulty == "extreme":
+            threshold = base_target // 5
+        elif difficulty == "hard":
+            threshold = base_target // 2
+        else:
+            threshold = base_target
+
+        if rolled == 1:
+            return "critical", True, threshold
+        if rolled == 100 or (base_target < 50 and rolled >= 96):
+            return "fumble", False, threshold
+        if rolled > threshold:
+            return "failure", False, threshold
+        if rolled <= base_target // 5:
+            return "extreme", True, threshold
+        if rolled <= base_target // 2:
+            return "hard", True, threshold
+        return "success", True, threshold
+
+    def resolve(
+        self,
+        req: CheckRequest,
+        sheet: Optional[CharacterSheet],
+        rng: Optional[random.Random] = None,
+    ) -> CheckResult:
+        rng = rng or random.Random()
+
+        # 伤害骰直接掷表达式
+        if req.kind == "damage":
+            expr = req.dice or "1d4"
+            total, detail = roll(expr, rng=rng)
+            total += req.modifier
+            return CheckResult(
+                request=req,
+                rolls=[total],
+                total=total,
+                target_value=None,
+                outcome="success",
+                success=True,
+                detail=f"{req.actor} 伤害掷骰：{detail}{f'{req.modifier:+d}' if req.modifier else ''}（总计 {total}）",
+            )
+
+        # 自定义骰
+        if req.kind == "custom" and req.dice:
+            total, detail = roll(req.dice, rng=rng)
+            total += req.modifier
+            ok = total >= req.dc if req.dc is not None else True
+            return CheckResult(
+                request=req,
+                rolls=[total],
+                total=total,
+                target_value=req.dc,
+                outcome="success" if ok else "failure",
+                success=ok,
+                detail=f"{req.actor} 掷骰：{detail}{f'{req.modifier:+d}' if req.modifier else ''}",
+            )
+
+        base_target = max(1, min(99, self._lookup_target(req, sheet) + req.modifier))
+        bonus = 1 if req.advantage in ("bonus", "advantage") else 0
+        penalty = 1 if req.advantage in ("penalty", "disadvantage") else 0
+        rolled, candidates, roll_detail = roll_d100_bonus_penalty(bonus=bonus, penalty=penalty, rng=rng)
+
+        # 理智检定（按成功/失败损失扣减 SAN）
+        if req.kind == "sanity":
+            outcome, success, threshold = self._classify_d100(rolled, base_target, "regular")
+            loss_spec = (req.dice or "0/1d4").strip()
+            parts = loss_spec.split("/", 1)
+            ok_expr = parts[0].strip() if parts else "0"
+            fail_expr = parts[1].strip() if len(parts) > 1 else ok_expr
+
+            if outcome == "fumble":
+                loss = max_value_expr(fail_expr)
+                loss_detail = f"大失败取最大损失 {fail_expr}={loss}"
+            elif success:
+                loss, loss_detail = eval_value_expr(ok_expr, rng=rng)
+                loss = abs(loss)
+            else:
+                loss, loss_detail = eval_value_expr(fail_expr, rng=rng)
+                loss = abs(loss)
+
+            applied = []
+            if sheet is not None and loss > 0:
+                msg = self.apply_change(
+                    sheet,
+                    SheetChange(actor=sheet.name, stat="SAN", op="add", value=f"-{loss}"),
+                    rng=rng,
+                )
+                applied.append(msg)
+
+            label = "成功" if success else ("大失败" if outcome == "fumble" else "失败")
+            detail = (
+                f"{req.actor} 理智检定（目标 {threshold}）：{roll_detail} → {label}，"
+                f"理智损失 {loss}（{loss_detail}）"
+            )
+            if applied:
+                detail += f"；{'；'.join(applied)}"
+            return CheckResult(
+                request=req,
+                rolls=candidates,
+                total=rolled,
+                target_value=threshold,
+                outcome=outcome,
+                success=success,
+                detail=detail,
+                applied=applied,
+            )
+
+        # 常规技能 / 属性 / 幸运 / 攻击检定
+        outcome, success, threshold = self._classify_d100(rolled, base_target, req.difficulty)
+        outcome_label = {
+            "critical": "大成功",
+            "extreme": "极难成功",
+            "hard": "困难成功",
+            "success": "成功",
+            "failure": "失败",
+            "fumble": "大失败",
+        }[outcome]
+        diff_label = _DIFFICULTY_LABEL.get(req.difficulty, "常规")
+        target_name = req.target or ("幸运" if req.kind == "luck" else "检定")
+        detail = (
+            f"{req.actor} {target_name}（{diff_label}，目标 {threshold}）："
+            f"{roll_detail} → {outcome_label}"
+        )
+        return CheckResult(
+            request=req,
+            rolls=candidates,
+            total=rolled,
+            target_value=threshold,
+            outcome=outcome,
+            success=success,
+            detail=detail,
+        )
+
+    # -------------------- 数值变更 --------------------
+    def apply_change(
+        self,
+        sheet: CharacterSheet,
+        change: SheetChange,
+        rng: Optional[random.Random] = None,
+    ) -> str:
+        desc, res_key, delta = apply_generic_change(sheet, change, rng=rng)
+        if not desc:
+            return ""
+        notes = [desc]
+        if res_key == "HP" and sheet.resources["HP"].current == 0:
+            if _ensure_condition(sheet, "濒死"):
+                notes.append("HP 归零，附加状态「濒死」")
+        if res_key == "SAN":
+            if sheet.resources["SAN"].current == 0:
+                if _ensure_condition(sheet, "永久疯狂"):
+                    notes.append("SAN 归零，附加状态「永久疯狂」")
+            elif delta <= -5:
+                notes.append("单次 SAN 损失≥5，触发「临时疯狂」检定/症状提示")
+        return "；".join(notes)
+
+    # -------------------- Prompt 文本 --------------------
+    def prompt_rules(self) -> str:
+        return (
+            "规则集：克苏鲁的呼唤 7e（精简）。"
+            "核心判定为 d100 ≤ 目标值：困难=目标//2，极难=目标//5；1 为大成功，"
+            "100（目标<50 时 96–100）为大失败；支持 bonus（奖励骰）/penalty（惩罚骰）。"
+            "当角色进行有风险的调查、说服、潜行、闪避、战斗或直面不可名状事物时，"
+            "请在 check_requests 中发起检定（技能/属性/幸运/理智）；"
+            "理智检定设 kind='sanity' 并给出 dice='成功损失/失败损失'（如 '1/1d6' 或 '0/1d3'）。"
+            "不要代替玩家掷骰。"
+        )
+
+    def sheet_summary(self, sheet: CharacterSheet) -> str:
+        res_parts = [f"{k} {v.current}/{v.max}" for k, v in sheet.resources.items()]
+        attr_parts = [f"{k}:{v}" for k, v in sheet.attributes.items()]
+        top_skills = sorted(sheet.skills.items(), key=lambda kv: -kv[1])[:8]
+        skill_parts = [f"{k}:{v}" for k, v in top_skills]
+        lines = [f"{sheet.name}｜" + " ".join(res_parts)]
+        if attr_parts:
+            lines.append("  属性：" + " ".join(attr_parts))
+        if skill_parts:
+            lines.append("  主要技能：" + " ".join(skill_parts))
+        if sheet.conditions:
+            lines.append("  状态：" + "、".join(sheet.conditions))
+        if sheet.inventory:
+            lines.append("  物品：" + "、".join(sheet.inventory[:10]))
+        return "\n".join(lines)

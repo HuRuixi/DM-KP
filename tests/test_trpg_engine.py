@@ -1,0 +1,793 @@
+"""TRPG 新引擎专项测试：规则集、流式标记扣留、play() 事件流、检定、撤销、摘要折叠、模组与向后兼容。
+
+全部测试不依赖 API Key 或外网。
+"""
+
+import json
+import py_compile
+import random
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(".").resolve() / "src"))
+
+from trpg import (
+    CharacterCard,
+    CharacterSheet,
+    ChatMessage,
+    CheckRequest,
+    DMAgent,
+    FakeLLMClient,
+    Persona,
+    Resource,
+    SessionState,
+    SheetChange,
+    StreamMarkerFilter,
+    TRPGSession,
+    TRPGStore,
+    eval_value_expr,
+    get_ruleset,
+    list_modules,
+    list_rulesets,
+    load_module,
+    max_value_expr,
+    roll,
+    roll_d100_bonus_penalty,
+    roll_keep_highest,
+    roll_keep_lowest,
+    split_dm_output,
+)
+from trpg.character_agent import CharacterAgent
+from trpg.prompts import STATE_MARKER, build_dm_messages
+from writing_assistant import DeepSeekClient, LLMError, WorldWikiAgent
+
+
+# -------------------- 固定随机源辅助 --------------------
+class _FixedRNG:
+    """按预设序列返回 randint 值的确定性随机源。"""
+
+    def __init__(self, values):
+        self._values = list(values)
+        self._idx = 0
+
+    def randint(self, a, b):
+        if self._idx < len(self._values):
+            v = self._values[self._idx]
+            self._idx += 1
+            return max(a, min(b, v))
+        return a
+
+    def random(self):
+        return 0.0
+
+    def choice(self, seq):
+        return seq[0]
+
+    def shuffle(self, seq):
+        return None
+
+
+# -------------------- 骰子工具测试 --------------------
+def test_dice_helpers():
+    rng = random.Random(42)
+    t, d = roll("2d6+1", rng=rng)
+    assert 3 <= t <= 13 and "2d6" in d
+
+    total_h, all_h, kept_h = roll_keep_highest(4, 6, keep=3, rng=_FixedRNG([2, 6, 1, 5]))
+    assert total_h == 13 and all_h == [2, 6, 1, 5] and kept_h == [6, 5, 2]
+
+    total_l, all_l, kept_l = roll_keep_lowest(2, 20, keep=1, rng=_FixedRNG([17, 4]))
+    assert total_l == 4 and kept_l == [4]
+
+    # CoC 奖励骰：00+0=100 应劣于 10+0=10
+    chosen_b, cands_b, detail_b = roll_d100_bonus_penalty(bonus=1, rng=_FixedRNG([0, 0, 1]))
+    assert cands_b == [100, 10] and chosen_b == 10 and "奖励骰" in detail_b
+
+    # CoC 惩罚骰：取最大值
+    chosen_p, cands_p, detail_p = roll_d100_bonus_penalty(penalty=1, rng=_FixedRNG([5, 2, 8]))
+    assert cands_p == [25, 85] and chosen_p == 85 and "惩罚骰" in detail_p
+
+    # 表达式求值
+    assert eval_value_expr("-3")[0] == -3
+    assert eval_value_expr("+5")[0] == 5
+    v, _ = eval_value_expr("-1d6", rng=_FixedRNG([4]))
+    assert v == -4
+    assert max_value_expr("1d6") == 6
+    assert max_value_expr("1d4+2") == 6
+    print("✅ 骰子辅助函数测试通过")
+
+
+# -------------------- 规则集注册表 --------------------
+def test_ruleset_registry():
+    items = list_rulesets()
+    ids = {r["id"] for r in items}
+    assert {"coc7", "dnd5e", "freeform"} <= ids
+    for r in items:
+        assert r["name"] and r["gm_title"] and "description" in r
+    assert get_ruleset("coc7").gm_title == "KP"
+    assert get_ruleset("dnd5e").gm_title == "DM"
+    assert get_ruleset("freeform").gm_title == "主持人"
+    assert get_ruleset("nonexistent").id == "freeform"
+    print("✅ 规则集注册表测试通过")
+
+
+# -------------------- CoC 7e 规则集 --------------------
+def test_coc7_random_sheet_formulas():
+    rs = get_ruleset("coc7")
+    sheet = rs.random_sheet("测试调查员", rng=random.Random(7))
+    assert sheet.ruleset == "coc7"
+    assert set(["STR", "CON", "SIZ", "DEX", "APP", "INT", "POW", "EDU"]) <= set(sheet.attributes)
+    assert sheet.resources["HP"].max == max(1, (sheet.attributes["CON"] + sheet.attributes["SIZ"]) // 10)
+    assert sheet.resources["MP"].max == max(1, sheet.attributes["POW"] // 5)
+    assert sheet.resources["SAN"].current == min(99, sheet.attributes["POW"])
+    assert 15 <= sheet.resources["LUCK"].current <= 90
+    assert "侦查" in sheet.skills and "图书馆使用" in sheet.skills
+    print("✅ CoC7 随机建卡公式测试通过")
+
+
+def test_coc7_critical_fumble_and_difficulty():
+    rs = get_ruleset("coc7")
+    sheet = rs.default_sheet("周明远")
+    sheet.skills["侦查"] = 60  # regular 60 / hard 30 / extreme 12
+
+    # 1 -> critical
+    res_crit = rs.resolve(CheckRequest(actor="周明远", kind="skill", target="侦查"), sheet, rng=_FixedRNG([1, 0]))
+    assert res_crit.outcome == "critical" and res_crit.success is True and res_crit.total == 1
+
+    # 100 -> fumble (units=0, tens=0 -> 100)
+    res_fumb = rs.resolve(CheckRequest(actor="周明远", kind="skill", target="侦查"), sheet, rng=_FixedRNG([0, 0]))
+    assert res_fumb.outcome == "fumble" and res_fumb.success is False and res_fumb.total == 100
+
+    # 目标 <50 时 96 也是大失败
+    sheet.skills["锁匠"] = 40
+    res_fumb_low = rs.resolve(CheckRequest(actor="周明远", kind="skill", target="锁匠"), sheet, rng=_FixedRNG([6, 9]))
+    assert res_fumb_low.total == 96 and res_fumb_low.outcome == "fumble"
+
+    # 目标 >=50 时 96 只是普通失败
+    res_fail_high = rs.resolve(CheckRequest(actor="周明远", kind="skill", target="侦查"), sheet, rng=_FixedRNG([6, 9]))
+    assert res_fail_high.total == 96 and res_fail_high.outcome == "failure"
+
+    # 困难难度：rolled=45（<=60 但 >30）→ 失败
+    res_hard_fail = rs.resolve(
+        CheckRequest(actor="周明远", kind="skill", target="侦查", difficulty="hard"),
+        sheet,
+        rng=_FixedRNG([5, 4]),
+    )
+    assert res_hard_fail.total == 45 and res_hard_fail.target_value == 30 and res_hard_fail.success is False
+
+    # 极难成功：rolled=10（<=12）
+    res_ext = rs.resolve(
+        CheckRequest(actor="周明远", kind="skill", target="侦查", difficulty="extreme"),
+        sheet,
+        rng=_FixedRNG([0, 1]),
+    )
+    assert res_ext.total == 10 and res_ext.outcome == "extreme" and res_ext.success is True
+
+    # 奖励骰：units=5, tens=[8, 2] -> 取 25
+    res_bonus = rs.resolve(
+        CheckRequest(actor="周明远", kind="skill", target="侦查", advantage="bonus"),
+        sheet,
+        rng=_FixedRNG([5, 8, 2]),
+    )
+    assert res_bonus.total == 25 and res_bonus.success is True
+    print("✅ CoC7 大成功/大失败/难度/奖励骰测试通过")
+
+
+def test_coc7_sanity_and_clamps():
+    rs = get_ruleset("coc7")
+    sheet = rs.default_sheet("周明远")
+    sheet.resources["SAN"] = Resource(current=50, max=99)
+
+    # 失败掷出 70 -> 损失 1d6，掷出 5 -> 触发临时疯狂提示
+    res = rs.resolve(
+        CheckRequest(actor="周明远", kind="sanity", dice="1/1d6"),
+        sheet,
+        rng=_FixedRNG([0, 7, 5]),
+    )
+    assert res.success is False and sheet.resources["SAN"].current == 45
+    assert any("临时疯狂" in a for a in res.applied)
+
+    # 理智大失败 -> 取最大损失 6
+    res_f = rs.resolve(
+        CheckRequest(actor="周明远", kind="sanity", dice="1/1d6"),
+        sheet,
+        rng=_FixedRNG([0, 0]),
+    )
+    assert res_f.outcome == "fumble" and sheet.resources["SAN"].current == 39
+
+    # SAN 归零 -> 永久疯狂 & clamp
+    msg_san = rs.apply_change(sheet, SheetChange(actor="周明远", stat="SAN", op="add", value="-999"))
+    assert sheet.resources["SAN"].current == 0
+    assert "永久疯狂" in sheet.conditions and "永久疯狂" in msg_san
+
+    # HP 归零 -> 濒死 & clamp；超 max 也 clamp
+    msg_hp = rs.apply_change(sheet, SheetChange(actor="周明远", stat="HP", op="add", value="-999"))
+    assert sheet.resources["HP"].current == 0
+    assert "濒死" in sheet.conditions and "濒死" in msg_hp
+
+    rs.apply_change(sheet, SheetChange(actor="周明远", stat="HP", op="add", value="999"))
+    assert sheet.resources["HP"].current == sheet.resources["HP"].max
+    print("✅ CoC7 理智检定/疯狂提示/数值 clamp 测试通过")
+
+
+def test_coc7_luck_and_damage():
+    rs = get_ruleset("coc7")
+    sheet = rs.default_sheet("周明远")
+    sheet.resources["LUCK"] = Resource(current=60, max=99)
+    res_luck = rs.resolve(CheckRequest(actor="周明远", kind="luck"), sheet, rng=_FixedRNG([0, 4]))
+    assert res_luck.total == 40 and res_luck.success is True
+    res_dmg = rs.resolve(CheckRequest(actor="周明远", kind="damage", dice="1d6", modifier=2), sheet, rng=_FixedRNG([3]))
+    assert res_dmg.total == 5 and res_dmg.success is True
+    print("✅ CoC7 幸运与伤害掷骰测试通过")
+
+
+# -------------------- D&D 5e-lite 规则集 --------------------
+def test_dnd5e_sheet_and_checks():
+    rs = get_ruleset("dnd5e")
+    sheet = rs.random_sheet("陆星河", rng=random.Random(11))
+    assert sheet.ruleset == "dnd5e"
+    assert all(3 <= v <= 18 for v in sheet.attributes.values())
+    assert "AC" in sheet.derived and "先攻" in sheet.derived and "熟练加值" in sheet.derived
+
+    sheet.attributes["DEX"] = 16  # +3
+    sheet.skills["察觉"] = 4
+    # 优势：2d20 [5, 16] 取 16 + 4 = 20 vs DC 15 -> 成功
+    res_adv = rs.resolve(
+        CheckRequest(actor="陆星河", kind="skill", target="察觉", dc=15, advantage="advantage"),
+        sheet,
+        rng=_FixedRNG([5, 16]),
+    )
+    assert res_adv.total == 20 and res_adv.success is True and res_adv.rolls == [5, 16]
+
+    # 劣势：2d20 [18, 3] 取 3 + 4 = 7 vs DC 15 -> 失败
+    res_dis = rs.resolve(
+        CheckRequest(actor="陆星河", kind="skill", target="察觉", dc=15, advantage="disadvantage"),
+        sheet,
+        rng=_FixedRNG([18, 3]),
+    )
+    assert res_dis.total == 7 and res_dis.success is False
+
+    # 自然 20 大成功（即使 DC 99）
+    res_nat20 = rs.resolve(
+        CheckRequest(actor="陆星河", kind="attack", target="DEX", dc=99),
+        sheet,
+        rng=_FixedRNG([20]),
+    )
+    assert res_nat20.outcome == "critical" and res_nat20.success is True
+
+    # 自然 1 大失败（即使 DC 1）
+    res_nat1 = rs.resolve(
+        CheckRequest(actor="陆星河", kind="save", target="CON", dc=1),
+        sheet,
+        rng=_FixedRNG([1]),
+    )
+    assert res_nat1.outcome == "fumble" and res_nat1.success is False
+
+    # 伤害骰
+    res_dmg = rs.resolve(CheckRequest(actor="陆星河", kind="damage", dice="2d6", modifier=3), sheet, rng=_FixedRNG([2, 5]))
+    assert res_dmg.total == 10
+
+    # HP 归零 -> 昏迷
+    msg = rs.apply_change(sheet, SheetChange(actor="陆星河", stat="HP", op="add", value="-999"))
+    assert sheet.resources["HP"].current == 0 and "昏迷" in sheet.conditions and "昏迷" in msg
+    print("✅ D&D5e 建卡/优劣势/自然20/自然1/伤害/昏迷测试通过")
+
+
+def test_dnd5e_and_coc_conditions_inventory_changes():
+    rs = get_ruleset("dnd5e")
+    sheet = rs.default_sheet("艾琳")
+    rs.apply_change(sheet, SheetChange(actor="艾琳", stat="inventory", op="add", value="银钥匙"))
+    assert "银钥匙" in sheet.inventory
+    rs.apply_change(sheet, SheetChange(actor="艾琳", stat="inventory", op="add", value="-银钥匙"))
+    assert "银钥匙" not in sheet.inventory
+    rs.apply_change(sheet, SheetChange(actor="艾琳", stat="conditions", op="add", value="中毒"))
+    assert "中毒" in sheet.conditions
+    rs.apply_change(sheet, SheetChange(actor="艾琳", stat="conditions", op="add", value="-中毒"))
+    assert "中毒" not in sheet.conditions
+    print("✅ 物品与状态变更测试通过")
+
+
+# -------------------- Freeform 规则集 --------------------
+def test_freeform_ruleset():
+    rs = get_ruleset("freeform")
+    res_ok = rs.resolve(CheckRequest(actor="旅人", target="跳跃", modifier=2), None, rng=_FixedRNG([10]))
+    assert res_ok.total == 12 and res_ok.target_value == 12 and res_ok.success is True
+    res_fail = rs.resolve(CheckRequest(actor="旅人", target="跳跃"), None, rng=_FixedRNG([11]))
+    assert res_fail.success is False
+    res_crit = rs.resolve(CheckRequest(actor="旅人", target="跳跃", dc=30), None, rng=_FixedRNG([20]))
+    assert res_crit.outcome == "critical" and res_crit.success is True
+    res_fumb = rs.resolve(CheckRequest(actor="旅人", target="跳跃", dc=1), None, rng=_FixedRNG([1]))
+    assert res_fumb.outcome == "fumble" and res_fumb.success is False
+    print("✅ Freeform 规则集测试通过")
+
+
+# -------------------- <<<STATE>>> 解析与流式扣留 --------------------
+def test_split_dm_output_variants():
+    # 标准格式
+    raw = '夜色降临。\n<<<STATE>>>\n{"state_changes":[],"suggested_actions":["前进"]}'
+    nar, data = split_dm_output(raw)
+    assert nar == "夜色降临。" and data["suggested_actions"] == ["前进"]
+
+    # 带 markdown 代码块
+    raw_fence = '灯火微弱。\n<<<STATE>>>\n```json\n{"wiki_notes":"线索A"}\n```'
+    nar2, data2 = split_dm_output(raw_fence)
+    assert nar2 == "灯火微弱。" and data2["wiki_notes"] == "线索A"
+
+    # 无标记回退
+    nar3, data3 = split_dm_output("一段没有标记的纯旁白。")
+    assert nar3 == "一段没有标记的纯旁白。" and data3 == {}
+
+    # 坏 JSON 回退（旁白不含损坏 JSON）
+    nar4, data4 = split_dm_output("旁白正文。\n<<<STATE>>>\n{bad json")
+    assert nar4 == "旁白正文。" and data4 == {}
+    assert "bad json" not in nar4
+
+    # 非 dict JSON 回退
+    nar5, data5 = split_dm_output("旁白。\n<<<STATE>>>\n[1,2,3]")
+    assert nar5 == "旁白。" and data5 == {}
+    print("✅ split_dm_output 各类容错测试通过")
+
+
+def test_stream_marker_holdback_char_by_char():
+    full = '这是旁白内容<不是标记>继续。\n<<<STATE>>>\n{"secret_json":true,"state_changes":[]}'
+    flt = StreamMarkerFilter()
+    emitted = []
+    for ch in full:
+        out = flt.feed(ch)
+        if out:
+            emitted.append(out)
+    tail, raw = flt.finish()
+    if tail:
+        emitted.append(tail)
+    joined = "".join(emitted)
+    assert raw == full
+    assert "<<<STATE>>>" not in joined
+    assert "secret_json" not in joined
+    assert "<<<" not in joined
+    assert "这是旁白内容<不是标记>继续。" in joined
+    print("✅ StreamMarkerFilter 逐字符扣留测试通过")
+
+
+def test_stream_marker_holdback_partial_prefix_without_marker():
+    full = "只有旁白没有标记，末尾有 <<<"
+    flt = StreamMarkerFilter()
+    out = flt.feed(full)
+    tail, _ = flt.finish()
+    assert out + tail == full
+    print("✅ StreamMarkerFilter 无标记尾部刷新测试通过")
+
+
+def test_dm_agent_narrate_and_stream():
+    fake = FakeLLMClient(check_every=10, chunk_size=3)
+    state = SessionState(
+        title="灯塔",
+        ruleset="coc7",
+        scenario="海岸灯塔",
+        persona=Persona(name="周明远", sheet=get_ruleset("coc7").default_sheet("周明远")),
+    )
+    dm = DMAgent(fake)
+    tokens = []
+    patch = None
+    for kind, val in dm.narrate_stream(state):
+        if kind == "token":
+            tokens.append(val)
+        elif kind == "patch":
+            patch = val
+    streamed = "".join(tokens)
+    assert STATE_MARKER not in streamed and "state_changes" not in streamed
+    assert patch is not None and patch.narration
+    patch_non_stream = dm.narrate(state)
+    assert patch_non_stream.narration
+    print("✅ DMAgent 非流式与流式测试通过")
+
+
+def test_dm_prompt_includes_extended_sections():
+    rs = get_ruleset("coc7")
+    state = SessionState(
+        title="雾灯旧档",
+        ruleset="coc7",
+        scenario="1927 年灯塔",
+        secrets="绝密真相XYZ",
+        summary="此前已发现旧信件",
+        summary_upto=1,
+        persona=Persona(name="周明远", description="记者", sheet=rs.default_sheet("周明远")),
+    )
+    state.scene.location = "灯塔门厅"
+    state.messages = [
+        ChatMessage(name="DM", kind="dm", content="被折叠的旧消息ABC"),
+        ChatMessage(name="周明远", kind="user", content="我观察门厅"),
+    ]
+    msgs = build_dm_messages(state)
+    full = "\n".join(m["content"] for m in msgs)
+    assert "克苏鲁" in full
+    assert "绝密真相XYZ" in full
+    assert "此前已发现旧信件" in full
+    assert "灯塔门厅" in full
+    assert "SAN" in full
+    assert STATE_MARKER in full
+    assert "被折叠的旧消息ABC" not in full, "summary_upto 之前消息不应再进 prompt"
+    assert "我观察门厅" in full
+    print("✅ build_dm_messages 扩展注入与摘要切片测试通过")
+
+
+def test_character_agent_stream_crosstalk_cut():
+    class _CrosstalkFake:
+        def chat_completion_stream(self, messages, temperature=0.85):
+            for ch in "我先看看四周。\n苏晚：不许抢我的台词！":
+                yield ch
+
+    state = SessionState(
+        persona=Persona(name="玩家"),
+        characters=[CharacterCard(name="林朔"), CharacterCard(name="苏晚")],
+    )
+    agent = CharacterAgent(_CrosstalkFake())
+    tokens = []
+    final = ""
+    for kind, val in agent.act_stream(state, state.characters[0]):
+        if kind == "token":
+            tokens.append(val)
+        else:
+            final = val
+    assert final == "我先看看四周。"
+    assert "苏晚" not in "".join(tokens)
+    print("✅ CharacterAgent 流式防串戏测试通过")
+
+
+# -------------------- play() 全流程测试 --------------------
+def _coc_state(auto_roll=False, secrets="秘密真相"):
+    rs = get_ruleset("coc7")
+    return SessionState(
+        title="雾灯测试",
+        ruleset="coc7",
+        scenario="寒礁灯塔调查",
+        secrets=secrets,
+        persona=Persona(name="周明远", description="记者", sheet=rs.default_sheet("周明远")),
+        characters=[CharacterCard(name="沈阿棠", description="学徒", first_mes="{{char}}提灯迎向{{user}}。", talkativeness=1.0)],
+        auto_roll=auto_roll,
+    )
+
+
+def _collect_play(session, action):
+    return list(session.play(action))
+
+
+def test_play_start_with_seed_wiki_and_no_secrets_leak():
+    fake = FakeLLMClient(check_every=10, chunk_size=4)
+    state = _coc_state(secrets="KP_TOP_SECRET_999")
+    session = TRPGSession(state, fake, wiki_agent=WorldWikiAgent(fake), rng=random.Random(1))
+    events = _collect_play(session, {"type": "start", "seed_wiki": True})
+    types = [e["type"] for e in events]
+    assert "progress" in types
+    assert "wiki_updated" in types
+    assert "state" in types
+    assert types[-1] == "done"
+    assert state.wiki is not None and len(state.wiki.pages) >= 1
+    assert any("沈阿棠提灯迎向周明远" in m.content for m in state.messages)
+    # 严禁泄露 secrets / turn_snapshots / <<<STATE>>>
+    state_ev = [e for e in events if e["type"] == "state"][-1]["state"]
+    assert "secrets" not in state_ev
+    assert "turn_snapshots" not in state_ev
+    token_text = "".join(e["text"] for e in events if e["type"] == "token")
+    assert STATE_MARKER not in token_text
+    assert "KP_TOP_SECRET_999" not in token_text
+    print("✅ play(start) 开团与敏感字段剥离测试通过")
+
+
+def test_play_say_pending_check_then_roll_continue():
+    fake = FakeLLMClient(check_every=1, chunk_size=5)
+    state = _coc_state(auto_roll=False)
+    session = TRPGSession(state, fake, rng=random.Random(2))
+
+    # 玩家行动触发检定 → 挂起并暂停本回合
+    events1 = _collect_play(session, {"type": "say", "text": "我仔细调查墙角的痕迹。"})
+    types1 = [e["type"] for e in events1]
+    assert "check_required" in types1
+    assert state.round == 0, "挂起检定时不应递增回合"
+    assert len(state.pending_checks) == 1
+    assert not any(m.kind == "character" for m in state.messages), "暂停时不应触发同伴发言"
+    check_id = state.pending_checks[0].id
+
+    # 结算检定 → 清空 pending → DM 后续演绎 → 同伴发言 → 回合 +1
+    events2 = _collect_play(session, {"type": "roll", "check_ids": [check_id]})
+    types2 = [e["type"] for e in events2]
+    assert "check_result" in types2
+    assert len(state.pending_checks) == 0
+    assert state.round == 1
+    assert any(m.kind == "system" and "check" in m.meta for m in state.messages)
+    assert any(m.kind == "character" for m in state.messages)
+    # token 中绝无 <<<STATE>>>
+    all_tokens = "".join(e["text"] for e in events1 + events2 if e["type"] == "token")
+    assert STATE_MARKER not in all_tokens
+    print("✅ play(say → check_required → roll) 挂起与继续流程测试通过")
+
+
+def test_play_auto_roll_completes_round():
+    fake = FakeLLMClient(check_every=1, chunk_size=5)
+    state = _coc_state(auto_roll=True)
+    session = TRPGSession(state, fake, rng=random.Random(3))
+
+    events = _collect_play(session, {"type": "say", "text": "我检查木门锁具。"})
+    types = [e["type"] for e in events]
+    assert "check_required" not in types
+    assert "check_result" in types
+    assert len(state.pending_checks) == 0
+    assert state.round == 1
+    assert any(m.kind == "character" for m in state.messages)
+    print("✅ play(auto_roll=True) 自动结算并推进回合测试通过")
+
+
+def test_play_npc_check_resolves_immediately():
+    class _NpcCheckLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def chat_completion_stream(self, messages, temperature=0.8):
+            self.calls += 1
+            if self.calls == 1:
+                text = (
+                    '同伴上前查看。\n<<<STATE>>>\n'
+                    '{"check_requests":[{"actor":"沈阿棠","kind":"skill","target":"侦查"}]}'
+                )
+            else:
+                text = '沈阿棠发现了隐藏开关。\n<<<STATE>>>\n{"suggested_actions":["拉动开关"]}'
+            for i in range(0, len(text), 4):
+                yield text[i : i + 4]
+
+        def chat_completion(self, messages, temperature=0.85):
+            return "这里有个拉杆！"
+
+    state = _coc_state(auto_roll=False)
+    session = TRPGSession(state, _NpcCheckLLM(), rng=random.Random(4))
+    events = _collect_play(session, {"type": "say", "text": "让沈阿棠去看看。"})
+    assert any(e["type"] == "check_result" for e in events)
+    assert not any(e["type"] == "check_required" for e in events)
+    assert state.round == 1
+    print("✅ NPC 检定立即结算测试通过")
+
+
+def test_play_sheet_changes_applied():
+    class _SheetPatchLLM:
+        def chat_completion_stream(self, messages, temperature=0.8):
+            yield (
+                '一阵冷风吹过，石块坠落擦伤了你的手臂。\n<<<STATE>>>\n'
+                '{"sheet_changes":[{"actor":"周明远","stat":"HP","op":"add","value":"-3"}],'
+                '"scene":{"location":"地下石廊","mood":"危急"}}'
+            )
+
+        def chat_completion(self, messages, temperature=0.85):
+            return "你没事吧！"
+
+    state = _coc_state(auto_roll=False)
+    before_hp = state.persona.sheet.resources["HP"].current
+    session = TRPGSession(state, _SheetPatchLLM(), rng=random.Random(5))
+    _collect_play(session, {"type": "say", "text": "我推开石门。"})
+    assert state.persona.sheet.resources["HP"].current == before_hp - 3
+    assert state.scene.location == "地下石廊"
+    assert state.scene.mood == "危急"
+    print("✅ DM sheet_changes 与 scene 补丁应用测试通过")
+
+
+def test_undo_last_turn_and_snapshot_cap():
+    fake = FakeLLMClient(check_every=10, chunk_size=10)
+    state = _coc_state()
+    session = TRPGSession(state, fake, rng=random.Random(6))
+
+    _collect_play(session, {"type": "say", "text": "第一轮行动"})
+    round_after_1 = state.round
+    count_after_1 = len(state.messages)
+
+    _collect_play(session, {"type": "say", "text": "第二轮行动"})
+    assert state.round == round_after_1 + 1 and len(state.messages) > count_after_1
+
+    ok = session.undo_last_turn()
+    assert ok is True
+    assert state.round == round_after_1
+    assert len(state.messages) == count_after_1
+
+    # 连续推进超过上限，验证快照封顶 <=10 且内部不嵌套 turn_snapshots
+    for i in range(13):
+        _collect_play(session, {"type": "say", "text": f"行动{i}"})
+    assert len(state.turn_snapshots) <= TRPGSession.MAX_TURN_SNAPSHOTS
+    for snap in state.turn_snapshots:
+        assert "turn_snapshots" not in json.loads(snap["state_json"])
+    print("✅ undo_last_turn 与快照封顶测试通过")
+
+
+def test_summary_folding_over_threshold():
+    fake = FakeLLMClient(check_every=10, chunk_size=20)
+    state = _coc_state()
+    # 预先塞入超过 6000 字的历史消息
+    for i in range(10):
+        state.messages.append(ChatMessage(name="DM", kind="dm", content=f"第{i}段：" + "雾气弥漫。" * 200))
+    session = TRPGSession(state, fake, rng=random.Random(8))
+    folded = session._maybe_fold_summary()
+    assert folded is True
+    assert state.summary.strip() != ""
+    assert state.summary_upto == 10 - TRPGSession.SUMMARY_KEEP_RECENT
+    assert "summary" in fake.calls
+    print("✅ 滚动剧情摘要折叠（>6000字）测试通过")
+
+
+def test_dead_character_skip():
+    fake = FakeLLMClient(check_every=10)
+    state = SessionState(
+        title="死亡测试",
+        persona=Persona(name="玩家"),
+        characters=[
+            CharacterCard(name="甲", talkativeness=1.0),
+            CharacterCard(name="乙", talkativeness=1.0, sheet=CharacterSheet(name="乙", conditions=["死亡"])),
+            CharacterCard(name="丙", talkativeness=1.0),
+        ],
+        variables={"status": {"甲": "已死亡"}},
+        speaker_strategy="list",
+    )
+    session = TRPGSession(state, fake, rng=random.Random(9))
+    speakers = [c.name for c in session._schedule()]
+    assert speakers == ["丙"], f"死亡角色应被跳过，实际：{speakers}"
+
+    # manual speak 也应拒绝死亡角色
+    events = _collect_play(session, {"type": "speak", "character": "乙"})
+    assert any(e["type"] == "error" for e in events)
+    print("✅ 死亡角色跳过测试通过")
+
+
+def test_play_continue_regenerate_and_speak():
+    fake = FakeLLMClient(check_every=10, chunk_size=6)
+    state = _coc_state()
+    session = TRPGSession(state, fake, rng=random.Random(10))
+
+    ev_cont = _collect_play(session, {"type": "continue"})
+    assert any(e["type"] == "message" for e in ev_cont)
+    assert state.round == 1
+
+    ev_spk = _collect_play(session, {"type": "speak", "character": "沈阿棠"})
+    assert any(e["type"] == "message" and e["message"]["name"] == "沈阿棠" for e in ev_spk)
+    count_before = len(state.messages)
+
+    ev_regen = _collect_play(session, {"type": "regenerate"})
+    assert len(state.messages) == count_before
+    assert any(e["type"] == "message" for e in ev_regen)
+    print("✅ play(continue/speak/regenerate) 测试通过")
+
+
+# -------------------- 模组与向后兼容测试 --------------------
+def test_modules_loading_and_secrets_redaction():
+    mods = list_modules()
+    assert len(mods) >= 2, f"至少应有 2 个原创模组，实际：{len(mods)}"
+    rulesets = {m["ruleset"] for m in mods}
+    assert "coc7" in rulesets and "dnd5e" in rulesets
+    for m in mods:
+        assert "secrets" not in m, "模组摘要严禁含 secrets"
+
+    for m in mods:
+        full = load_module(m["id"])
+        assert full is not None
+        assert full.scenario and full.secrets and full.opening_hook
+        assert full.persona.sheet is not None
+        assert len(full.companions) >= 1
+    assert load_module("does_not_exist") is None
+    print("✅ 原创模组加载与摘要脱敏测试通过")
+
+
+def test_old_session_json_backward_compat():
+    root = Path(tempfile.mkdtemp(prefix="trpg_compat_"))
+    try:
+        store = TRPGStore(root)
+        sid = "s_old_legacy"
+        d = store.session_dir(sid)
+        d.mkdir(parents=True, exist_ok=True)
+        old_payload = {
+            "session_id": sid,
+            "title": "旧版存档",
+            "scenario": "旧战役背景",
+            "mode": "扮演",
+            "persona": {"name": "老玩家", "description": "旅人"},
+            "characters": [{"name": "老同伴", "description": "向导"}],
+            "muted": [],
+            "speaker_strategy": "natural",
+            "variables": {"gold": 10},
+            "round": 3,
+            "wiki_maintain_interval": 5,
+            "pending_wiki_notes": [],
+        }
+        (d / "session.json").write_text(json.dumps(old_payload, ensure_ascii=False), encoding="utf-8")
+        (d / "messages.jsonl").write_text(
+            json.dumps({"name": "DM", "kind": "dm", "content": "旧消息。"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        loaded = store.load_session(sid)
+        assert loaded is not None
+        assert loaded.title == "旧版存档" and loaded.round == 3
+        assert loaded.ruleset == "freeform"
+        assert loaded.summary == "" and loaded.summary_upto == 0
+        assert loaded.secrets == "" and loaded.pending_checks == []
+        assert loaded.auto_roll is False and loaded.turn_snapshots == []
+        assert len(loaded.messages) == 1 and loaded.messages[0].id
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("✅ 旧版 session.json 向后兼容加载测试通过")
+
+
+def test_deepseek_stream_and_error():
+    client = object.__new__(DeepSeekClient)
+    client.model_id = "mock-model"
+
+    class _Delta:
+        def __init__(self, content):
+            self.content = content
+
+    class _Choice:
+        def __init__(self, content):
+            self.delta = _Delta(content)
+
+    class _Chunk:
+        def __init__(self, content):
+            self.choices = [_Choice(content)]
+
+    class _Completions:
+        def __init__(self, fail=False):
+            self.fail = fail
+
+        def create(self, **params):
+            assert params.get("stream") is True
+            if self.fail:
+                raise RuntimeError("network down")
+            return iter([_Chunk("你"), _Chunk("好"), _Chunk("")])
+
+    class _Chat:
+        def __init__(self, fail=False):
+            self.completions = _Completions(fail)
+
+    class _OpenAI:
+        def __init__(self, fail=False):
+            self.chat = _Chat(fail)
+
+    client.client = _OpenAI(fail=False)
+    assert "".join(client.chat_completion_stream([{"role": "user", "content": "hi"}])) == "你好"
+
+    client.client = _OpenAI(fail=True)
+    try:
+        list(client.chat_completion_stream([{"role": "user", "content": "hi"}]))
+        assert False, "流式失败应抛 LLMError"
+    except LLMError:
+        pass
+    print("✅ DeepSeekClient.chat_completion_stream 与错误通道测试通过")
+
+
+def test_trpg_app_compiles():
+    py_compile.compile("trpg_app.py", doraise=True)
+    print("✅ trpg_app.py 编译兼容性检查通过")
+
+
+if __name__ == "__main__":
+    test_dice_helpers()
+    test_ruleset_registry()
+    test_coc7_random_sheet_formulas()
+    test_coc7_critical_fumble_and_difficulty()
+    test_coc7_sanity_and_clamps()
+    test_coc7_luck_and_damage()
+    test_dnd5e_sheet_and_checks()
+    test_dnd5e_and_coc_conditions_inventory_changes()
+    test_freeform_ruleset()
+    test_split_dm_output_variants()
+    test_stream_marker_holdback_char_by_char()
+    test_stream_marker_holdback_partial_prefix_without_marker()
+    test_dm_agent_narrate_and_stream()
+    test_dm_prompt_includes_extended_sections()
+    test_character_agent_stream_crosstalk_cut()
+    test_play_start_with_seed_wiki_and_no_secrets_leak()
+    test_play_say_pending_check_then_roll_continue()
+    test_play_auto_roll_completes_round()
+    test_play_npc_check_resolves_immediately()
+    test_play_sheet_changes_applied()
+    test_undo_last_turn_and_snapshot_cap()
+    test_summary_folding_over_threshold()
+    test_dead_character_skip()
+    test_play_continue_regenerate_and_speak()
+    test_modules_loading_and_secrets_redaction()
+    test_old_session_json_backward_compat()
+    test_deepseek_stream_and_error()
+    test_trpg_app_compiles()
+    print("\n🎉 TRPG 新引擎测试全部通过（28/28）")

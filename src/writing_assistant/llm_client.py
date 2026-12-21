@@ -2,7 +2,7 @@
 
 import json
 import os
-from typing import Any, Dict, List, Optional, Type, TypeVar, get_args
+from typing import Any, Dict, Iterator, List, Optional, Type, TypeVar, get_args
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -70,6 +70,34 @@ class DeepSeekClient:
             response = self.client.chat.completions.create(**params)
             content = response.choices[0].message.content
             return content or ""
+        except Exception as e:
+            raise LLMError(f"{type(e).__name__}: {e}") from e
+
+    def chat_completion_stream(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ) -> Iterator[str]:
+        """流式聊天补全接口，逐块产出文本片段；出错抛出 LLMError。"""
+        params: Dict[str, Any] = {
+            "model": self.model_id,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if max_tokens is not None:
+            params["max_tokens"] = max_tokens
+
+        try:
+            stream = self.client.chat.completions.create(**params)
+            for chunk in stream:
+                if not getattr(chunk, "choices", None):
+                    continue
+                delta = chunk.choices[0].delta
+                text = getattr(delta, "content", None)
+                if text:
+                    yield text
         except Exception as e:
             raise LLMError(f"{type(e).__name__}: {e}") from e
 

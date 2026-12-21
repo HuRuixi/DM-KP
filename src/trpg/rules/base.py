@@ -1,0 +1,164 @@
+"""可插拔规则集抽象基类与通用变更辅助函数。"""
+
+import random
+from abc import ABC, abstractmethod
+from typing import Optional
+
+from ..dice import eval_value_expr
+from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
+
+
+def _find_key_case_insensitive(mapping: dict, target: str) -> Optional[str]:
+    """大小写不敏感查找字典键，返回实际键名。"""
+    if target in mapping:
+        return target
+    lower = target.strip().lower()
+    for key in mapping:
+        if key.lower() == lower:
+            return key
+    return None
+
+
+def _ensure_condition(sheet: CharacterSheet, cond: str) -> bool:
+    """若状态尚不存在则追加，返回是否新增。"""
+    if cond not in sheet.conditions:
+        sheet.conditions.append(cond)
+        return True
+    return False
+
+
+def apply_generic_change(
+    sheet: CharacterSheet,
+    change: SheetChange,
+    rng: Optional[random.Random] = None,
+) -> tuple[str, Optional[str], int]:
+    """将 SheetChange 应用到角色表的通用逻辑。
+
+    返回 (变更描述, 命中的资源键或 None, 实际数值变化 delta)。
+    """
+    stat = change.stat.strip()
+    val_str = str(change.value).strip()
+    if not stat:
+        return "", None, 0
+
+    # 状态增减
+    if stat.lower() in ("condition", "conditions", "状态"):
+        if change.op == "set":
+            if not val_str:
+                sheet.conditions.clear()
+                return "清空状态", None, 0
+            items = [x.strip() for x in val_str.split(",") if x.strip()]
+            sheet.conditions = items
+            return f"状态设为 {'、'.join(items)}", None, 0
+        # add：支持以 '-' 开头移除某状态
+        if val_str.startswith("-") and len(val_str) > 1:
+            rem = val_str[1:].strip()
+            if rem in sheet.conditions:
+                sheet.conditions.remove(rem)
+                return f"移除状态「{rem}」", None, 0
+            return f"无状态「{rem}」可移除", None, 0
+        if val_str and val_str not in sheet.conditions:
+            sheet.conditions.append(val_str)
+            return f"获得状态「{val_str}」", None, 0
+        return "", None, 0
+
+    # 物品增减
+    if stat.lower() in ("inventory", "item", "items", "物品", "道具"):
+        if change.op == "set":
+            items = [x.strip() for x in val_str.split(",") if x.strip()]
+            sheet.inventory = items
+            return f"物品栏设为 {'、'.join(items) or '空'}", None, 0
+        if val_str.startswith("-") and len(val_str) > 1:
+            rem = val_str[1:].strip()
+            if rem in sheet.inventory:
+                sheet.inventory.remove(rem)
+                return f"失去物品「{rem}」", None, 0
+            return f"物品栏中无「{rem}」", None, 0
+        if val_str:
+            sheet.inventory.append(val_str)
+            return f"获得物品「{val_str}」", None, 0
+        return "", None, 0
+
+    # 数值求值
+    try:
+        num, detail = eval_value_expr(val_str, rng=rng)
+    except ValueError:
+        return f"忽略无法解析的变更 {stat}={val_str}", None, 0
+
+    # 资源（HP / MP / SAN / LUCK 等）：clamp 在 [0, max]
+    res_key = _find_key_case_insensitive(sheet.resources, stat)
+    if res_key is not None:
+        res: Resource = sheet.resources[res_key]
+        old = res.current
+        target = num if change.op == "set" else old + num
+        res.current = max(0, min(res.max, target))
+        actual_delta = res.current - old
+        expr_hint = f"（{detail}）" if "d" in val_str.lower() else ""
+        return f"{res_key} {old}→{res.current}/{res.max}{expr_hint}", res_key, actual_delta
+
+    # 基础属性
+    attr_key = _find_key_case_insensitive(sheet.attributes, stat)
+    if attr_key is not None:
+        old = sheet.attributes[attr_key]
+        new_val = num if change.op == "set" else old + num
+        sheet.attributes[attr_key] = max(0, new_val)
+        return f"{attr_key} {old}→{sheet.attributes[attr_key]}", None, sheet.attributes[attr_key] - old
+
+    # 衍生数值
+    der_key = _find_key_case_insensitive(sheet.derived, stat)
+    if der_key is not None:
+        old = sheet.derived[der_key]
+        new_val = num if change.op == "set" else old + num
+        sheet.derived[der_key] = max(0, new_val)
+        return f"{der_key} {old}→{sheet.derived[der_key]}", None, sheet.derived[der_key] - old
+
+    # 技能（已存在或新建）
+    skill_key = _find_key_case_insensitive(sheet.skills, stat)
+    key = skill_key or stat
+    old = sheet.skills.get(key, 0)
+    new_val = num if change.op == "set" else old + num
+    sheet.skills[key] = max(0, new_val)
+    return f"{key} {old}→{sheet.skills[key]}", None, sheet.skills[key] - old
+
+
+class Ruleset(ABC):
+    """TRPG 可插拔规则集抽象基类。"""
+
+    id: str = "base"
+    name: str = "基础规则"
+    gm_title: str = "主持人"
+    description: str = ""
+
+    @abstractmethod
+    def default_sheet(self, name: str) -> CharacterSheet:
+        """创建空白/标准默认角色表。"""
+
+    @abstractmethod
+    def random_sheet(self, name: str, rng: Optional[random.Random] = None) -> CharacterSheet:
+        """随机生成一张可用角色表。"""
+
+    @abstractmethod
+    def resolve(
+        self,
+        req: CheckRequest,
+        sheet: Optional[CharacterSheet],
+        rng: Optional[random.Random] = None,
+    ) -> CheckResult:
+        """结算一次检定请求。"""
+
+    @abstractmethod
+    def apply_change(
+        self,
+        sheet: CharacterSheet,
+        change: SheetChange,
+        rng: Optional[random.Random] = None,
+    ) -> str:
+        """将数值/状态变更写回角色表，返回可读说明。"""
+
+    @abstractmethod
+    def prompt_rules(self) -> str:
+        """返回注入 DM prompt 的简洁中文规则要点。"""
+
+    @abstractmethod
+    def sheet_summary(self, sheet: CharacterSheet) -> str:
+        """返回注入 DM prompt 的简洁中文角色表摘要。"""

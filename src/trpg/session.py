@@ -1,13 +1,26 @@
-"""TRPG 会话编排：回合流、发言调度（借鉴 SillyTavern 群聊策略）、wiki 维护节拍。"""
+"""TRPG 会话编排：play() 事件流、检定挂起/结算、角色表补丁、撤销快照、摘要折叠与 wiki 维护。"""
 
+import json
 import random
-from typing import List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from writing_assistant import DeepSeekClient, WorldWikiAgent
 
 from .character_agent import CharacterAgent
 from .dm_agent import DMAgent
-from .models import CharacterCard, ChatMessage, Persona, SessionPatch, SessionState
+from .models import (
+    CharacterCard,
+    CharacterSheet,
+    ChatMessage,
+    CheckRequest,
+    CheckResult,
+    Persona,
+    SessionPatch,
+    SessionState,
+    SheetChange,
+)
+from .prompts import _substitute, build_summary_messages
+from .rules import get_ruleset
 
 
 def build_wiki_seed_text(
@@ -40,6 +53,9 @@ class TRPGSession:
     """一个进行中的 TRPG 会话（内存态；持久化由 TRPGStore 负责）。"""
 
     MAX_SPEAKERS_PER_ROUND = 3  # 单轮最多发言角色数，防爆炸
+    MAX_TURN_SNAPSHOTS = 10  # 最多保留撤销快照数
+    SUMMARY_FOLD_THRESHOLD = 6000  # 未摘要消息超过该字数时折叠进滚动摘要
+    SUMMARY_KEEP_RECENT = 6  # 折叠后至少保留最近 N 条原文消息
 
     def __init__(
         self,
@@ -55,74 +71,75 @@ class TRPGSession:
         self.wiki_agent = wiki_agent  # 增量维护用；为 None 时跳过自动维护
         self.rng = rng or random.Random()
 
-    # ------------------------------------------------------------------ #
-    #  消息
-    # ------------------------------------------------------------------ #
-    def _append(self, name: str, kind: str, content: str) -> ChatMessage:
-        msg = ChatMessage(name=name, kind=kind, content=content)
+    # -------------------- 消息与公开状态 --------------------
+    def _append(self, name: str, kind: str, content: str, meta: Optional[Dict[str, Any]] = None) -> ChatMessage:
+        msg = ChatMessage(name=name, kind=kind, content=content, meta=meta or {})
         self.state.messages.append(msg)
         return msg
 
-    def add_system_note(self, content: str) -> ChatMessage:
+    def add_system_note(self, content: str, meta: Optional[Dict[str, Any]] = None) -> ChatMessage:
         """添加系统消息（检定结果、状态变更通知），DM 下轮可见。"""
-        return self._append("系统", "system", content)
+        return self._append("系统", "system", content, meta=meta)
 
-    # ------------------------------------------------------------------ #
-    #  回合流
-    # ------------------------------------------------------------------ #
-    def user_say(self, text: str) -> List[ChatMessage]:
-        """玩家发言/行动 → DM 旁白 → 调度角色发言，返回本轮新增消息。"""
-        speaker = self.state.persona.name if self.state.mode == "扮演" else "导演"
-        new_msgs = [self._append(speaker, "user", text)]
-        patch = self.dm.narrate(self.state)
-        new_msgs += self._apply_dm_patch(patch)
-        new_msgs += self._run_characters()
-        self._end_round()
-        return new_msgs
+    def _public_state(self) -> Dict[str, Any]:
+        """导出可安全下发给前端的会话状态（剥离 secrets 与 turn_snapshots）。"""
+        data = self.state.model_dump()
+        data.pop("secrets", None)
+        data.pop("turn_snapshots", None)
+        return data
 
-    def dm_continue(self) -> List[ChatMessage]:
-        """无玩家输入时 DM 继续推进（导演模式主驱动）。"""
-        patch = self.dm.narrate(self.state)
-        new_msgs = self._apply_dm_patch(patch)
-        new_msgs += self._run_characters()
-        self._end_round()
-        return new_msgs
+    def _event_state(self) -> Dict[str, Any]:
+        return {"type": "state", "state": self._public_state()}
 
-    def character_speak(self, name: str) -> Optional[ChatMessage]:
-        """manual：指定某角色立即发言。"""
-        card = self._find_card(name)
-        if card is None:
-            return None
-        text = self.character_agent.act(self.state, card)
-        return self._append(name, "character", text)
+    # -------------------- 撤销快照 --------------------
+    def _save_snapshot(self) -> None:
+        """保存当前状态快照（不含 turn_snapshots 防止指数膨胀）。"""
+        snap = {
+            "message_count": len(self.state.messages),
+            "state_json": self.state.model_dump_json(exclude={"turn_snapshots"}),
+        }
+        self.state.turn_snapshots.append(snap)
+        if len(self.state.turn_snapshots) > self.MAX_TURN_SNAPSHOTS:
+            self.state.turn_snapshots = self.state.turn_snapshots[-self.MAX_TURN_SNAPSHOTS :]
 
-    def regenerate_last(self) -> List[ChatMessage]:
-        """重说上一条：删除末尾的 DM/角色消息后按类型重生成。"""
-        if not self.state.messages:
-            return []
-        last = self.state.messages[-1]
-        if last.kind == "dm":
-            self.state.messages.pop()
-            patch = self.dm.narrate(self.state)
-            return self._apply_dm_patch(patch)
-        if last.kind == "character":
-            self.state.messages.pop()
-            msg = self.character_speak(last.name)
-            return [msg] if msg else []
-        return []
+    def undo_last_turn(self) -> bool:
+        """撤销最近一步：恢复 turn_snapshots 末尾快照并弹出。"""
+        if not self.state.turn_snapshots:
+            return False
+        snap = self.state.turn_snapshots.pop()
+        remaining_snaps = list(self.state.turn_snapshots)
+        wiki = self.state.wiki
+        msg_count = int(snap.get("message_count", len(self.state.messages)))
+        kept_messages = list(self.state.messages[: max(0, msg_count)])
 
-    # ------------------------------------------------------------------ #
-    #  DM 补丁应用
-    # ------------------------------------------------------------------ #
-    def _apply_dm_patch(self, patch: SessionPatch) -> List[ChatMessage]:
-        """应用 DM 旁白与状态补丁（确定性写入 variables）。"""
-        msgs = [self._append("DM", "dm", patch.narration)]
-        applied = self._apply_state_patches(patch)
-        if applied:
-            msgs.append(self._append("系统", "system", "状态变更：" + "；".join(applied)))
-        if patch.wiki_notes.strip():
-            self.state.pending_wiki_notes.append(patch.wiki_notes.strip())
-        return msgs
+        restored = SessionState(**json.loads(snap["state_json"]))
+        # 原地更新 self.state 保证外部持有的引用一致
+        for field_name in SessionState.model_fields:
+            if field_name in ("messages", "wiki", "turn_snapshots"):
+                continue
+            setattr(self.state, field_name, getattr(restored, field_name))
+        self.state.turn_snapshots = remaining_snaps
+        self.state.messages = kept_messages
+        self.state.wiki = wiki
+        return True
+
+    # -------------------- 角色表查找与补丁 --------------------
+    def _is_pc_actor(self, actor: str) -> bool:
+        a = (actor or "").strip()
+        if not a:
+            return False
+        pc_name = self.state.persona.name.strip()
+        if a == pc_name or a.lower() in ("pc", "player", "玩家", "调查员"):
+            return True
+        if self.state.persona.sheet and a == self.state.persona.sheet.name.strip():
+            return True
+        return False
+
+    def _find_sheet(self, actor: str) -> Optional[CharacterSheet]:
+        if self._is_pc_actor(actor):
+            return self.state.persona.sheet
+        card = self._find_card(actor)
+        return card.sheet if card is not None else None
 
     def _apply_state_patches(self, patch: SessionPatch) -> List[str]:
         """把状态补丁确定性写入 variables：field==variable 时写 variables[target]，
@@ -135,41 +152,406 @@ class TRPGSession:
                 self.state.variables[change.target] = change.value
             else:
                 slot = self.state.variables.setdefault(change.field, {})
+                if not isinstance(slot, dict):
+                    slot = {}
+                    self.state.variables[change.field] = slot
                 slot[change.target] = change.value
             applied.append(f"{change.target}.{change.field}={change.value}")
         return applied
 
-    # ------------------------------------------------------------------ #
-    #  发言调度（借鉴 SillyTavern 群聊四策略，取其三 + manual）
-    # ------------------------------------------------------------------ #
+    def _apply_sheet_changes(self, changes: List[SheetChange]) -> List[str]:
+        """经规则集将 sheet_changes 确定性写回对应角色表。"""
+        if not changes:
+            return []
+        ruleset = get_ruleset(self.state.ruleset)
+        applied: List[str] = []
+        for change in changes:
+            sheet = self._find_sheet(change.actor)
+            if sheet is None:
+                continue
+            desc = ruleset.apply_change(sheet, change, rng=self.rng)
+            if desc:
+                applied.append(f"{sheet.name}：{desc}")
+        return applied
+
+    def _apply_patch_meta(self, patch: SessionPatch) -> List[ChatMessage]:
+        """应用补丁中除旁白外的全部副作用（variables / sheet / scene / suggested_actions / wiki_notes）。"""
+        msgs: List[ChatMessage] = []
+        applied = self._apply_state_patches(patch)
+        applied.extend(self._apply_sheet_changes(patch.sheet_changes))
+        if applied:
+            msgs.append(self._append("系统", "system", "状态变更：" + "；".join(applied)))
+
+        if patch.scene is not None:
+            if patch.scene.location:
+                self.state.scene.location = patch.scene.location
+            if patch.scene.time:
+                self.state.scene.time = patch.scene.time
+            if patch.scene.mood:
+                self.state.scene.mood = patch.scene.mood
+
+        if patch.suggested_actions:
+            self.state.suggested_actions = list(patch.suggested_actions[:4])
+
+        if patch.wiki_notes.strip():
+            self.state.pending_wiki_notes.append(patch.wiki_notes.strip())
+        return msgs
+
+    def _apply_dm_patch(self, patch: SessionPatch) -> List[ChatMessage]:
+        """应用 DM 旁白与状态补丁（非流式封装路径使用）。"""
+        msgs = [self._append("DM", "dm", patch.narration)]
+        msgs += self._apply_patch_meta(patch)
+        return msgs
+
+    # -------------------- 检定结算 --------------------
+    def _resolve_check(self, req: CheckRequest) -> Tuple[CheckResult, ChatMessage]:
+        ruleset = get_ruleset(self.state.ruleset)
+        sheet = self._find_sheet(req.actor)
+        result = ruleset.resolve(req, sheet, rng=self.rng)
+        msg = self.add_system_note(
+            f"检定结果｜{result.detail}",
+            meta={"check": result.model_dump()},
+        )
+        return result, msg
+
+    def _stream_dm_turn(self) -> Iterator[Dict[str, Any]]:
+        """内部辅助：流式调用 DM，产出 message_start / token* / message，并返回最后的 SessionPatch。"""
+        msg = ChatMessage(name="DM", kind="dm", content="")
+        yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+        patch: Optional[SessionPatch] = None
+        for kind, payload in self.dm.narrate_stream(self.state):
+            if kind == "token":
+                yield {"type": "token", "id": msg.id, "text": payload}
+            elif kind == "patch":
+                patch = payload
+        if patch is None:
+            patch = SessionPatch(narration="（DM 陷入了沉思……）")
+        msg.content = patch.narration
+        self.state.messages.append(msg)
+        yield {"type": "message", "message": msg.model_dump()}
+        for sys_msg in self._apply_patch_meta(patch):
+            yield {"type": "message", "message": sys_msg.model_dump()}
+        return patch
+
+    def _handle_dm_with_checks(self, allow_checks: bool = True) -> Iterator[Dict[str, Any]]:
+        """执行一次 DM 流式输出 + 检定分发；若挂起玩家检定则返回 True（暂停本回合）。"""
+        patch: Optional[SessionPatch] = None
+        gen = self._stream_dm_turn()
+        while True:
+            try:
+                ev = next(gen)
+                yield ev
+            except StopIteration as stop:
+                patch = stop.value
+                break
+
+        if not allow_checks or patch is None or not patch.check_requests:
+            return False
+
+        immediate: List[CheckRequest] = []
+        deferred: List[CheckRequest] = []
+        for req in patch.check_requests:
+            if self._is_pc_actor(req.actor) and not self.state.auto_roll:
+                deferred.append(req)
+            else:
+                immediate.append(req)
+
+        # 立即结算 NPC 检定或 auto_roll 玩家检定
+        for req in immediate:
+            result, sys_msg = self._resolve_check(req)
+            yield {"type": "check_result", "result": result.model_dump()}
+            yield {"type": "message", "message": sys_msg.model_dump()}
+
+        # 挂起需玩家手动掷骰的检定并暂停本回合
+        if deferred:
+            self.state.pending_checks.extend(deferred)
+            yield {"type": "check_required", "checks": [c.model_dump() for c in deferred]}
+            return True
+
+        # 仅立即结算且无挂起时：触发最多 1 次 DM 后续演绎
+        if immediate:
+            gen2 = self._stream_dm_turn()
+            while True:
+                try:
+                    yield next(gen2)
+                except StopIteration:
+                    break
+        return False
+
+    # -------------------- 同伴流式发言 --------------------
+    def _stream_characters(self) -> Iterator[Dict[str, Any]]:
+        for card in self._schedule():
+            msg = ChatMessage(name=card.name, kind="character", content="")
+            yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+            final_text = ""
+            for kind, payload in self.character_agent.act_stream(self.state, card):
+                if kind == "token":
+                    yield {"type": "token", "id": msg.id, "text": payload}
+                elif kind == "text":
+                    final_text = payload
+            msg.content = final_text
+            self.state.messages.append(msg)
+            yield {"type": "message", "message": msg.model_dump()}
+
+    # -------------------- 统一事件流 play() --------------------
+    def play(self, action: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """统一回合入口，产出 SSE 兼容事件字典流。
+
+        action: {"type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak", ...}
+        """
+        act_type = (action or {}).get("type", "").strip().lower()
+
+        if act_type == "start":
+            self._save_snapshot()
+            seed_wiki = bool(action.get("seed_wiki", False))
+            if seed_wiki and self.wiki_agent is not None:
+                yield {"type": "progress", "text": "正在生成初始世界 wiki……"}
+                seed_text = build_wiki_seed_text(
+                    self.state.title,
+                    self.state.scenario,
+                    self.state.characters,
+                    self.state.persona,
+                )
+                try:
+                    self.state.wiki = self.wiki_agent.generate(seed_text)
+                    yield {
+                        "type": "wiki_updated",
+                        "changed": len(self.state.wiki.pages) if self.state.wiki else 0,
+                        "deleted": 0,
+                    }
+                except Exception as e:
+                    yield {"type": "progress", "text": f"初始 wiki 生成跳过：{e}"}
+
+            # 同伴开场白
+            user_name = self.state.persona.name
+            for card in self.state.characters:
+                if card.first_mes.strip():
+                    content = _substitute(card.first_mes.strip(), card.name, user_name)
+                    msg = self._append(card.name, "character", content)
+                    yield {"type": "message", "message": msg.model_dump()}
+
+            gen = self._handle_dm_with_checks(allow_checks=True)
+            while True:
+                try:
+                    yield next(gen)
+                except StopIteration:
+                    break
+            yield self._event_state()
+            yield {"type": "done"}
+            return
+
+        if act_type == "say":
+            text = str(action.get("text", "")).strip()
+            if not text:
+                yield {"type": "error", "message": "行动内容不能为空"}
+                yield {"type": "done"}
+                return
+            self._save_snapshot()
+            speaker = self.state.persona.name if self.state.mode == "扮演" else "导演"
+            user_msg = self._append(speaker, "user", text)
+            yield {"type": "message", "message": user_msg.model_dump()}
+
+            paused = False
+            gen = self._handle_dm_with_checks(allow_checks=True)
+            while True:
+                try:
+                    yield next(gen)
+                except StopIteration as stop:
+                    paused = bool(stop.value)
+                    break
+
+            if not paused:
+                yield from self._stream_characters()
+                yield from self._end_round_events()
+
+            yield self._event_state()
+            yield {"type": "done"}
+            return
+
+        if act_type == "continue":
+            self._save_snapshot()
+            paused = False
+            gen = self._handle_dm_with_checks(allow_checks=True)
+            while True:
+                try:
+                    yield next(gen)
+                except StopIteration as stop:
+                    paused = bool(stop.value)
+                    break
+
+            if not paused:
+                yield from self._stream_characters()
+                yield from self._end_round_events()
+
+            yield self._event_state()
+            yield {"type": "done"}
+            return
+
+        if act_type == "roll":
+            check_ids = action.get("check_ids")
+            if check_ids:
+                wanted = set(check_ids)
+                targets = [c for c in self.state.pending_checks if c.id in wanted]
+            else:
+                targets = list(self.state.pending_checks)
+
+            if not targets:
+                yield {"type": "error", "message": "当前没有待结算的检定"}
+                yield self._event_state()
+                yield {"type": "done"}
+                return
+
+            self._save_snapshot()
+            resolved_ids = {c.id for c in targets}
+            self.state.pending_checks = [
+                c for c in self.state.pending_checks if c.id not in resolved_ids
+            ]
+
+            for req in targets:
+                result, sys_msg = self._resolve_check(req)
+                yield {"type": "check_result", "result": result.model_dump()}
+                yield {"type": "message", "message": sys_msg.model_dump()}
+
+            # 全部待检定清空后触发 1 次 DM 后续演绎 + 同伴发言 + 回合结束
+            if not self.state.pending_checks:
+                gen = self._handle_dm_with_checks(allow_checks=False)
+                while True:
+                    try:
+                        yield next(gen)
+                    except StopIteration:
+                        break
+                yield from self._stream_characters()
+                yield from self._end_round_events()
+
+            yield self._event_state()
+            yield {"type": "done"}
+            return
+
+        if act_type == "speak":
+            char_name = str(action.get("character", "")).strip()
+            card = self._find_card(char_name)
+            if card is None:
+                yield {"type": "error", "message": f"未找到角色：{char_name}"}
+                yield self._event_state()
+                yield {"type": "done"}
+                return
+            if self._is_dead(card):
+                yield {"type": "error", "message": f"角色「{char_name}」已死亡，无法发言"}
+                yield self._event_state()
+                yield {"type": "done"}
+                return
+            msg = ChatMessage(name=card.name, kind="character", content="")
+            yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+            final_text = ""
+            for kind, payload in self.character_agent.act_stream(self.state, card):
+                if kind == "token":
+                    yield {"type": "token", "id": msg.id, "text": payload}
+                elif kind == "text":
+                    final_text = payload
+            msg.content = final_text
+            self.state.messages.append(msg)
+            yield {"type": "message", "message": msg.model_dump()}
+            yield self._event_state()
+            yield {"type": "done"}
+            return
+
+        if act_type == "regenerate":
+            if not self.state.messages:
+                yield self._event_state()
+                yield {"type": "done"}
+                return
+            last = self.state.messages[-1]
+            if last.kind == "dm":
+                self._save_snapshot()
+                self.state.messages.pop()
+                gen = self._stream_dm_turn()
+                while True:
+                    try:
+                        yield next(gen)
+                    except StopIteration:
+                        break
+            elif last.kind == "character":
+                card = self._find_card(last.name)
+                if card is not None:
+                    self._save_snapshot()
+                    self.state.messages.pop()
+                    msg = ChatMessage(name=card.name, kind="character", content="")
+                    yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+                    final_text = ""
+                    for kind, payload in self.character_agent.act_stream(self.state, card):
+                        if kind == "token":
+                            yield {"type": "token", "id": msg.id, "text": payload}
+                        elif kind == "text":
+                            final_text = payload
+                    msg.content = final_text
+                    self.state.messages.append(msg)
+                    yield {"type": "message", "message": msg.model_dump()}
+            yield self._event_state()
+            yield {"type": "done"}
+            return
+
+        yield {"type": "error", "message": f"未知动作类型：{act_type!r}"}
+        yield {"type": "done"}
+
+    # -------------------- 兼容旧版薄封装 --------------------
+    def _consume_messages(self, events: Iterator[Dict[str, Any]]) -> List[ChatMessage]:
+        """消费 play() 事件流，返回本轮新增的 ChatMessage 列表。"""
+        before = len(self.state.messages)
+        for _ in events:
+            pass
+        return list(self.state.messages[before:])
+
+    def user_say(self, text: str) -> List[ChatMessage]:
+        """玩家发言/行动 → DM 旁白 → 调度角色发言，返回本轮新增消息。"""
+        return self._consume_messages(self.play({"type": "say", "text": text}))
+
+    def dm_continue(self) -> List[ChatMessage]:
+        """无玩家输入时 DM 继续推进（导演模式主驱动）。"""
+        return self._consume_messages(self.play({"type": "continue"}))
+
+    def character_speak(self, name: str) -> Optional[ChatMessage]:
+        """manual：指定某角色立即发言。"""
+        msgs = self._consume_messages(self.play({"type": "speak", "character": name}))
+        return msgs[0] if msgs else None
+
+    def regenerate_last(self) -> List[ChatMessage]:
+        """重说上一条：删除末尾的 DM/角色消息后按类型重生成。"""
+        return self._consume_messages(self.play({"type": "regenerate"}))
+
+    # -------------------- 发言调度（借鉴 SillyTavern 群聊策略） --------------------
     def _find_card(self, name: str) -> Optional[CharacterCard]:
         for card in self.state.characters:
             if card.name == name:
                 return card
         return None
 
-    def _run_characters(self) -> List[ChatMessage]:
-        msgs = []
-        for card in self._schedule():
-            text = self.character_agent.act(self.state, card)
-            msgs.append(self._append(card.name, "character", text))
-        return msgs
+    def _is_dead(self, card: CharacterCard) -> bool:
+        """判断角色是否已死亡（variables.status 或 sheet.conditions 含“死亡”）。"""
+        status_map = self.state.variables.get("status", {})
+        if isinstance(status_map, dict) and "死亡" in str(status_map.get(card.name, "")):
+            return True
+        if card.sheet is not None and any("死亡" in c for c in card.sheet.conditions):
+            return True
+        return False
 
     def _schedule(self) -> List[CharacterCard]:
-        """决定本轮发言的角色列表。"""
-        active = [c for c in self.state.characters if c.name not in self.state.muted]
+        """决定本轮发言的角色列表（排除静音与死亡角色）。"""
+        active = [
+            c
+            for c in self.state.characters
+            if c.name not in self.state.muted and not self._is_dead(c)
+        ]
         if not active:
             return []
         strategy = self.state.speaker_strategy
 
         if strategy == "list":
-            # 全员按列表顺序各说一次
             return active[: self.MAX_SPEAKERS_PER_ROUND]
 
         if strategy == "pooled":
-            # 圆桌轮转：优先最近未发言者
             recent = {
-                m.name for m in self.state.messages[-len(active):]
+                m.name
+                for m in self.state.messages[-len(active) :]
                 if m.kind == "character"
             }
             pool = [c for c in active if c.name not in recent] or active
@@ -185,10 +567,32 @@ class TRPGSession:
             speakers = [self.rng.choice(active)]
         return speakers[: self.MAX_SPEAKERS_PER_ROUND]
 
-    # ------------------------------------------------------------------ #
-    #  wiki 维护节拍
-    # ------------------------------------------------------------------ #
-    def _end_round(self) -> None:
+    # -------------------- 回合收尾：wiki 维护与滚动摘要 --------------------
+    def _maybe_fold_summary(self) -> bool:
+        """未摘要历史超过 SUMMARY_FOLD_THRESHOLD 字时折叠旧消息到 state.summary。"""
+        upto = max(0, min(self.state.summary_upto, len(self.state.messages)))
+        unsummarized = self.state.messages[upto:]
+        total_chars = sum(len(m.content) for m in unsummarized)
+        if total_chars <= self.SUMMARY_FOLD_THRESHOLD:
+            return False
+        if len(unsummarized) <= self.SUMMARY_KEEP_RECENT:
+            return False
+        cut = len(self.state.messages) - self.SUMMARY_KEEP_RECENT
+        to_fold = self.state.messages[upto:cut]
+        if not to_fold:
+            return False
+        try:
+            prompt = build_summary_messages(self.state.summary, to_fold)
+            new_summary = self.client.chat_completion(messages=prompt, temperature=0.3).strip()
+            if new_summary:
+                self.state.summary = new_summary
+                self.state.summary_upto = cut
+                return True
+        except Exception:
+            return False
+        return False
+
+    def _end_round_events(self) -> Iterator[Dict[str, Any]]:
         self.state.round += 1
         interval = max(1, self.state.wiki_maintain_interval)
         if (
@@ -196,7 +600,16 @@ class TRPGSession:
             and self.state.wiki is not None
             and self.state.round % interval == 0
         ):
-            self.maintain_wiki()
+            changed, deleted = self.maintain_wiki()
+            if changed or deleted:
+                yield {"type": "wiki_updated", "changed": changed, "deleted": deleted}
+
+        if self._maybe_fold_summary():
+            yield {"type": "progress", "text": "已将较早对话折叠进剧情摘要。"}
+
+    def _end_round(self) -> None:
+        for _ in self._end_round_events():
+            pass
 
     def maintain_wiki(self) -> Tuple[int, int]:
         """把最近对话与暂存 DM 笔记增量维护进 wiki，返回 (更新页数, 删除页数)。"""

@@ -1,9 +1,10 @@
-"""TRPG 数据模型：角色卡、人设、会话消息与 DM 补丁。
+"""TRPG 数据模型：角色卡、人设、角色表、检定、会话消息与 DM 补丁。
 
 角色卡借鉴 SillyTavern v2 精简版：分层字段 + 角色级提示词覆盖 +
-talkativeness 发言权重 + depth_prompt 角色注。
+talkativeness 发言权重 + depth_prompt 角色注 + 可选通用角色表。
 """
 
+import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
@@ -12,6 +13,85 @@ from pydantic import BaseModel, Field
 from writing_assistant import WorldWiki
 
 
+def _short_id() -> str:
+    """生成 8 位短 ID。"""
+    return uuid.uuid4().hex[:8]
+
+
+# -------------------- 角色表与检定模型 --------------------
+class Resource(BaseModel):
+    """可消耗资源（如 HP / MP / SAN / LUCK）。"""
+
+    current: int = 0
+    max: int = 0
+
+
+class CharacterSheet(BaseModel):
+    """通用轻量角色表，适配 CoC 7e / D&D 5e-lite / Freeform。"""
+
+    name: str = Field(..., description="角色名")
+    ruleset: str = Field(default="freeform", description="所属规则集 ID")
+    attributes: Dict[str, int] = Field(default_factory=dict, description="基础属性")
+    skills: Dict[str, int] = Field(default_factory=dict, description="技能值或加值")
+    resources: Dict[str, Resource] = Field(default_factory=dict, description="资源（HP/MP/SAN/LUCK 等）")
+    derived: Dict[str, int] = Field(default_factory=dict, description="衍生数值（AC/先攻/熟练加值/MOV 等）")
+    inventory: List[str] = Field(default_factory=list, description="随身物品")
+    conditions: List[str] = Field(default_factory=list, description="当前状态（如 濒死/昏迷/临时疯狂/死亡）")
+    notes: str = Field(default="", description="角色备注")
+
+
+CheckKind = Literal["skill", "attribute", "save", "attack", "sanity", "luck", "damage", "custom"]
+CheckDifficulty = Literal["regular", "hard", "extreme"]
+CheckAdvantage = Literal["none", "advantage", "disadvantage", "bonus", "penalty"]
+CheckOutcome = Literal["critical", "extreme", "hard", "success", "failure", "fumble"]
+
+
+class CheckRequest(BaseModel):
+    """DM/KP 发起的一次检定请求。"""
+
+    id: str = Field(default_factory=_short_id, description="检定唯一短 ID")
+    actor: str = Field(..., description="检定角色名")
+    kind: CheckKind = Field(default="skill", description="检定类型")
+    target: str = Field(default="", description="技能/属性/武器/目标名")
+    difficulty: CheckDifficulty = Field(default="regular", description="难度等级（CoC 用）")
+    dc: Optional[int] = Field(default=None, description="目标难度 DC（D&D/自由跑团用）")
+    modifier: int = Field(default=0, description="临时修正值")
+    advantage: CheckAdvantage = Field(default="none", description="优劣势或奖惩骰")
+    dice: Optional[str] = Field(default=None, description="伤害/自定义骰或 SAN 损失表达式（如 1/1d6）")
+    reason: str = Field(default="", description="发起检定的原因说明")
+
+
+class CheckResult(BaseModel):
+    """一次检定的结算结果。"""
+
+    request: CheckRequest
+    rolls: List[int] = Field(default_factory=list)
+    total: int = 0
+    target_value: Optional[int] = None
+    outcome: CheckOutcome = "failure"
+    success: bool = False
+    detail: str = ""
+    applied: List[str] = Field(default_factory=list, description="自动写回角色表的副作用描述")
+
+
+class SheetChange(BaseModel):
+    """对角色表的确定性数值/状态变更。"""
+
+    actor: str = Field(..., description="角色名")
+    stat: str = Field(..., description="资源/属性/技能/物品/状态名（如 HP/SAN/conditions/inventory）")
+    op: Literal["add", "set"] = Field(default="add", description="操作类型：增减或直接设置")
+    value: str = Field(..., description="整数字符串或骰子表达式（如 -1d6 / +2 / 轻伤）")
+
+
+class SceneInfo(BaseModel):
+    """当前场景状态摘要。"""
+
+    location: str = Field(default="", description="当前地点")
+    time: str = Field(default="", description="当前时间")
+    mood: str = Field(default="", description="当前氛围")
+
+
+# -------------------- 角色卡、人设与消息 --------------------
 class CharacterCard(BaseModel):
     """角色卡：制造一个角色 Agent 所需的全部人设素材。"""
 
@@ -25,6 +105,7 @@ class CharacterCard(BaseModel):
     talkativeness: float = Field(default=0.5, ge=0.0, le=1.0, description="发言积极性（natural 调度掷骰阈值）")
     depth_prompt: str = Field(default="", description="角色注：注入到对话历史末尾前的提醒")
     tags: List[str] = Field(default_factory=list, description="标签（管理用）")
+    sheet: Optional[CharacterSheet] = Field(default=None, description="可选角色表（AI 同伴战斗/检定用）")
 
 
 class Persona(BaseModel):
@@ -32,17 +113,21 @@ class Persona(BaseModel):
 
     name: str = Field(default="玩家", description="玩家角色名")
     description: str = Field(default="", description="玩家角色设定")
+    sheet: Optional[CharacterSheet] = Field(default=None, description="玩家角色表")
 
 
 class ChatMessage(BaseModel):
     """会话消息。kind 决定 prompt 中的角色映射与界面展示样式。"""
 
+    id: str = Field(default_factory=_short_id, description="消息短 ID")
     name: str = Field(..., description="说话者名称（DM/角色名/玩家名/系统）")
     kind: Literal["dm", "user", "character", "system"] = Field(..., description="消息类型")
     content: str = Field(default="")
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
+    meta: Dict[str, Any] = Field(default_factory=dict, description="附加元数据（如检定结果卡片）")
 
 
+# -------------------- DM 补丁与会话状态 --------------------
 class StatePatch(BaseModel):
     """DM 输出的单个确定性状态补丁。"""
 
@@ -52,10 +137,14 @@ class StatePatch(BaseModel):
 
 
 class SessionPatch(BaseModel):
-    """DM 的结构化输出：旁白 + 状态补丁 + wiki 记录。"""
+    """DM 的结构化输出：旁白 + 状态补丁 + 角色表变更 + 检定请求 + 行动建议 + 场景。"""
 
     narration: str = Field(default="", description="本轮旁白叙述（不超过 400 字）")
     state_changes: List[StatePatch] = Field(default_factory=list, description="确定性状态补丁（仅声明实际变化）")
+    sheet_changes: List[SheetChange] = Field(default_factory=list, description="确定性角色表变更")
+    check_requests: List[CheckRequest] = Field(default_factory=list, description="需结算的检定请求")
+    suggested_actions: List[str] = Field(default_factory=list, description="2-4 条玩家行动建议")
+    scene: Optional[SceneInfo] = Field(default=None, description="场景信息更新")
     wiki_notes: str = Field(default="", description="需记入世界wiki的新设定/关键事件（无则留空）")
 
 
@@ -64,6 +153,7 @@ class SessionState(BaseModel):
 
     messages 与 wiki 不参与 session.json 序列化——分别持久化为
     messages.jsonl 与 wiki/ 目录（由 TRPGStore 处理）。
+    所有新增字段均有默认值，保证旧版 session.json 向后兼容加载。
     """
 
     session_id: str = ""
@@ -80,6 +170,20 @@ class SessionState(BaseModel):
     round: int = 0
     wiki_maintain_interval: int = Field(default=5, description="每 N 回合自动维护 wiki")
     pending_wiki_notes: List[str] = Field(default_factory=list, description="暂存待维护进 wiki 的 DM 笔记")
+
+    # 平台扩展字段
+    ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / freeform")
+    module_id: str = Field(default="", description="来源模组 ID（可为空）")
+    summary: str = Field(default="", description="滚动剧情摘要")
+    summary_upto: int = Field(default=0, description="已摘要到的消息下标（不含）")
+    secrets: str = Field(default="", description="KP/DM 私密信息（严禁下发给玩家前端）")
+    scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
+    pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")
+    auto_roll: bool = Field(default=False, description="是否自动代掷玩家检定")
+    suggested_actions: List[str] = Field(default_factory=list, description="当前行动建议")
+    turn_snapshots: List[Dict[str, Any]] = Field(
+        default_factory=list, description="最近 ≤10 条撤销快照（严禁下发给玩家前端）"
+    )
 
     messages: List[ChatMessage] = Field(default_factory=list, exclude=True)
     wiki: Optional[WorldWiki] = Field(default=None, exclude=True)
