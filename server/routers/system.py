@@ -1,0 +1,49 @@
+"""系统路由：健康检查与内存级 LLM 配置管理。"""
+
+from typing import Optional
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from ..deps import get_llm_settings, is_fake_llm, is_llm_configured, update_llm_settings
+
+router = APIRouter(prefix="/api", tags=["system"])
+
+
+class LLMSettingsUpdate(BaseModel):
+    """LLM 配置更新请求体（仅在内存中生效，绝不写磁盘）。"""
+
+    model_id: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+# -------------------- 健康检查与设置 --------------------
+
+
+@router.get("/health")
+def health() -> dict:
+    """服务健康检查与 LLM 可用状态。"""
+    settings = get_llm_settings()
+    return {
+        "ok": True,
+        "llm_configured": is_llm_configured(),
+        "model": settings["model_id"],
+        "fake": is_fake_llm(),
+    }
+
+
+@router.get("/settings/llm")
+def read_llm_settings() -> dict:
+    """读取当前 LLM 配置摘要（永不返回明文 API Key）。"""
+    return get_llm_settings()
+
+
+@router.put("/settings/llm")
+def write_llm_settings(body: LLMSettingsUpdate) -> dict:
+    """在内存中覆盖 LLM 配置（不落盘），返回脱敏后的最新配置。"""
+    return update_llm_settings(
+        model_id=body.model_id,
+        base_url=body.base_url,
+        api_key=body.api_key,
+    )

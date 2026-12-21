@@ -1,0 +1,534 @@
+"""会话路由：CRUD、SSE 流式回合执行、撤销、掷骰与会话 Wiki 管理。"""
+
+import json
+from typing import Any, Dict, Iterator, List, Optional, Union
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from trpg import CharacterCard, ChatMessage, Persona, SceneInfo, SessionState, TRPGSession, roll
+from trpg.rules import RULESETS
+from writing_assistant import WikiPage, WorldWiki
+
+from ..deps import (
+    build_wiki_agent,
+    drop_session_lock,
+    get_card_store,
+    get_client,
+    get_session_lock,
+    get_trpg_store,
+    get_work_store,
+    public_session_payload,
+    require_client,
+    strip_private_state,
+)
+
+router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+_PRIVATE_FIELDS = ("secrets", "turn_snapshots")
+
+
+# -------------------- 请求模型 --------------------
+
+
+class CreateSessionRequest(BaseModel):
+    """创建会话请求体（快速落盘；重活在 start turn 中流式执行）。"""
+
+    title: str = Field(..., min_length=1, description="冒险标题")
+    ruleset: str = Field(default="freeform", description="规则集 ID：coc7 / dnd5e / freeform")
+    module_id: str = Field(default="", description="可选模组 ID")
+    scenario: str = Field(default="", description="战役背景（玩家可见）")
+    secrets: str = Field(default="", description="KP/DM 私密信息（永不下发前端）")
+    persona: Persona = Field(default_factory=Persona, description="玩家角色人设与角色表")
+    companions: List[Union[str, CharacterCard]] = Field(
+        default_factory=list,
+        description="AI 同伴列表（角色卡库名称字符串或内联 CharacterCard 对象）",
+    )
+    speaker_strategy: str = Field(default="natural", description="发言调度策略")
+    auto_roll: bool = Field(default=False, description="是否自动结算玩家检定")
+    seed_wiki: bool = Field(default=False, description="开团时是否生成初始 wiki")
+    import_work_id: str = Field(default="", description="可选：从写作工坊导入的作品 ID")
+
+
+class PatchSessionRequest(BaseModel):
+    """局部更新会话配置请求体。"""
+
+    title: Optional[str] = None
+    speaker_strategy: Optional[str] = None
+    auto_roll: Optional[bool] = None
+    muted: Optional[List[str]] = None
+    wiki_maintain_interval: Optional[int] = Field(default=None, ge=1, le=50)
+    persona: Optional[Persona] = None
+    scene: Optional[SceneInfo] = None
+
+
+class DiceRequest(BaseModel):
+    """自由掷骰请求体。"""
+
+    notation: str = Field(..., min_length=1, description="标准骰子记法，如 1d20+3、1d100")
+
+
+class WikiPageUpdateRequest(BaseModel):
+    """更新/新建 Wiki 页面请求体。"""
+
+    title: Optional[str] = None
+    category: Optional[str] = None
+    infobox: Optional[Dict[str, Any]] = None
+    content: Optional[str] = None
+    links: Optional[List[str]] = None
+
+
+class ExportWikiToWorkRequest(BaseModel):
+    """将跑团 Wiki 导出到写作工坊请求体。"""
+
+    work_id: Optional[str] = None
+    title: Optional[str] = None
+
+
+# -------------------- 内部辅助 --------------------
+
+
+def _load_session_or_404(session_id: str) -> SessionState:
+    store = get_trpg_store()
+    state = store.load_session(session_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail=f"未找到会话：{session_id}")
+    return state
+
+
+def _sanitize_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    """确保 SSE 事件永不泄露 secrets 或 turn_snapshots。"""
+    if event.get("type") == "state" and "state" in event:
+        raw_state = event["state"]
+        if isinstance(raw_state, SessionState):
+            event = {**event, "state": strip_private_state(raw_state)}
+        elif isinstance(raw_state, dict):
+            cleaned = {k: v for k, v in raw_state.items() if k not in _PRIVATE_FIELDS}
+            event = {**event, "state": cleaned}
+    return event
+
+
+def _format_sse(event: Dict[str, Any]) -> str:
+    safe_event = _sanitize_event(event)
+    return f"data: {json.dumps(safe_event, ensure_ascii=False)}\n\n"
+
+
+def _resolve_companions(items: List[Union[str, CharacterCard]]) -> List[CharacterCard]:
+    """把角色卡名称字符串或内联对象统一解析为 CharacterCard 列表。"""
+    card_store = get_card_store()
+    cards: List[CharacterCard] = []
+    for item in items:
+        if isinstance(item, CharacterCard):
+            cards.append(item)
+        elif isinstance(item, str):
+            name = item.strip()
+            if not name:
+                continue
+            loaded = card_store.load(name)
+            if loaded is None:
+                raise HTTPException(status_code=404, detail=f"未找到同伴角色卡：{name}")
+            cards.append(loaded)
+    return cards
+
+
+# -------------------- 会话 CRUD --------------------
+
+
+@router.get("")
+def list_sessions() -> List[dict]:
+    """列出全部跑团会话摘要（补充规则集、回合数、场景，绝不暴露私密字段）。"""
+    store = get_trpg_store()
+    entries = store.list_sessions()
+    enriched: List[dict] = []
+    for entry in entries:
+        sid = entry.get("id", "")
+        summary = dict(entry)
+        state_path = store.session_dir(sid) / "session.json"
+        if state_path.exists():
+            try:
+                raw = json.loads(state_path.read_text(encoding="utf-8"))
+                summary["ruleset"] = raw.get("ruleset", "freeform")
+                summary["module_id"] = raw.get("module_id", "")
+                summary["round"] = raw.get("round", 0)
+                summary["persona_name"] = (raw.get("persona") or {}).get("name", "")
+                summary["scene"] = raw.get("scene") or {}
+            except Exception:
+                pass
+        enriched.append(summary)
+    return enriched
+
+
+@router.post("")
+def create_session(body: CreateSessionRequest) -> dict:
+    """创建新会话并立即持久化（重活如初始 wiki 生成与开场白在 start turn 中执行）。"""
+    ruleset_id = (body.ruleset or "freeform").strip().lower()
+    if ruleset_id not in RULESETS:
+        raise HTTPException(status_code=400, detail=f"不支持的规则集：{body.ruleset}")
+
+    strategy = body.speaker_strategy if body.speaker_strategy in ("natural", "list", "pooled") else "natural"
+    companions = _resolve_companions(body.companions)
+
+    wiki: Optional[WorldWiki] = None
+    if body.import_work_id.strip():
+        work_store = get_work_store()
+        if not work_store.work_dir(body.import_work_id.strip()).is_dir():
+            raise HTTPException(status_code=404, detail=f"未找到作品：{body.import_work_id}")
+        _, memory = work_store.load_work(body.import_work_id.strip())
+        if memory.world_wiki is not None:
+            # 独立拷贝，跑团内演进不影响原作品
+            wiki = WorldWiki.from_dict(memory.world_wiki.to_dict())
+
+    variables: Dict[str, Any] = {}
+    if body.seed_wiki and wiki is None:
+        variables["_seed_wiki"] = True
+
+    # 若指定模组且未显式传入 secrets，由服务端自动补全 KP/DM 私密信息（不经由前端）
+    secrets = body.secrets
+    module_id = body.module_id.strip()
+    if module_id and not secrets.strip():
+        try:
+            from trpg.modules import load_module
+
+            mod = load_module(module_id)
+            if mod is not None and mod.secrets:
+                secrets = mod.secrets
+        except ImportError:
+            pass
+
+    state = SessionState(
+        title=body.title.strip(),
+        ruleset=ruleset_id,
+        module_id=module_id,
+        scenario=body.scenario,
+        secrets=secrets,
+        persona=body.persona,
+        characters=companions,
+        speaker_strategy=strategy,
+        auto_roll=body.auto_roll,
+        variables=variables,
+        wiki=wiki,
+    )
+    session_id = get_trpg_store().create_session(state)
+    return {
+        "session_id": session_id,
+        "state": strip_private_state(state),
+    }
+
+
+@router.get("/{session_id}")
+def get_session(session_id: str) -> dict:
+    """读取会话公开状态与完整消息历史（剥离 secrets 与 turn_snapshots）。"""
+    state = _load_session_or_404(session_id)
+    return public_session_payload(state)
+
+
+@router.patch("/{session_id}")
+def patch_session(session_id: str, body: PatchSessionRequest) -> dict:
+    """更新会话可变配置项。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再修改设置。")
+    try:
+        state = _load_session_or_404(session_id)
+        if body.title is not None:
+            clean_title = body.title.strip()
+            if not clean_title:
+                raise HTTPException(status_code=400, detail="会话标题不能为空")
+            state.title = clean_title
+        if body.speaker_strategy is not None:
+            if body.speaker_strategy not in ("natural", "list", "pooled"):
+                raise HTTPException(status_code=400, detail=f"不支持的调度策略：{body.speaker_strategy}")
+            state.speaker_strategy = body.speaker_strategy
+        if body.auto_roll is not None:
+            state.auto_roll = body.auto_roll
+        if body.muted is not None:
+            state.muted = list(body.muted)
+        if body.wiki_maintain_interval is not None:
+            state.wiki_maintain_interval = body.wiki_maintain_interval
+        if body.persona is not None:
+            state.persona = body.persona
+        if body.scene is not None:
+            state.scene = body.scene
+        get_trpg_store().save_session(state)
+        return public_session_payload(state)
+    finally:
+        lock.release()
+
+
+@router.delete("/{session_id}")
+def delete_session(session_id: str) -> dict:
+    """删除会话及其目录。"""
+    store = get_trpg_store()
+    if not (store.session_dir(session_id) / "session.json").exists():
+        raise HTTPException(status_code=404, detail=f"未找到会话：{session_id}")
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，无法删除。")
+    try:
+        store.delete_session(session_id)
+    finally:
+        lock.release()
+        drop_session_lock(session_id)
+    return {"ok": True}
+
+
+# -------------------- SSE 流式回合 --------------------
+
+
+@router.post("/{session_id}/turn")
+def run_turn(session_id: str, action: Dict[str, Any]):
+    """执行一个跑团回合，以 SSE (`text/event-stream`) 流式推送事件。
+
+    同一会话并发请求直接返回 HTTP 409；流正常结束或异常中断时均自动保存会话并释放锁。
+    """
+    action_type = str(action.get("type", "")).strip()
+    if action_type not in ("start", "say", "continue", "roll", "regenerate", "speak"):
+        raise HTTPException(status_code=400, detail=f"未知回合动作类型：{action_type!r}")
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理上一回合，请稍候。")
+
+    try:
+        store = get_trpg_store()
+        state = store.load_session(session_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail=f"未找到会话：{session_id}")
+        client = get_client()
+    except HTTPException:
+        lock.release()
+        raise
+    except RuntimeError as e:
+        lock.release()
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception as e:
+        lock.release()
+        raise HTTPException(status_code=500, detail=f"回合初始化失败：{e}")
+
+    # start 动作未显式传入 seed_wiki 时，沿用创建会话时记录的意图
+    play_action = dict(action)
+    if action_type == "start" and "seed_wiki" not in play_action:
+        if state.variables.pop("_seed_wiki", False):
+            play_action["seed_wiki"] = True
+
+    def event_stream() -> Iterator[str]:
+        sent_done = False
+        saved = False
+        session = TRPGSession(state, client, wiki_agent=build_wiki_agent(client))
+        try:
+            for event in session.play(play_action):
+                if event.get("type") == "done":
+                    sent_done = True
+                yield _format_sse(event)
+        except Exception as e:
+            yield _format_sse({"type": "error", "message": f"回合执行失败：{e}"})
+            # 异常后立即保存并推送最新状态与结束标记
+            try:
+                store.save_session(state)
+                saved = True
+            except Exception as save_err:
+                yield _format_sse({"type": "error", "message": f"会话保存失败：{save_err}"})
+            if not sent_done:
+                yield _format_sse({"type": "state", "state": strip_private_state(state)})
+                yield _format_sse({"type": "done"})
+                sent_done = True
+        else:
+            try:
+                store.save_session(state)
+                saved = True
+            except Exception as save_err:
+                yield _format_sse({"type": "error", "message": f"会话保存失败：{save_err}"})
+            if not sent_done:
+                yield _format_sse({"type": "state", "state": strip_private_state(state)})
+                yield _format_sse({"type": "done"})
+        finally:
+            # 兼容客户端中途断开（GeneratorExit）：不在 finally 中 yield，仅确保落盘与解锁
+            if not saved:
+                try:
+                    store.save_session(state)
+                except Exception:
+                    pass
+            lock.release()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# -------------------- 撤销与自由掷骰 --------------------
+
+
+@router.post("/{session_id}/undo")
+def undo_turn(session_id: str) -> dict:
+    """撤销上一回合，恢复到快照状态。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，无法撤销。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        # 撤销不需要真实 LLM，仅构造会话对象调用 undo_last_turn
+        session = TRPGSession(state, client=None)  # type: ignore[arg-type]
+        ok = session.undo_last_turn()
+        if ok:
+            store.save_session(state)
+        return {"ok": bool(ok), **public_session_payload(state)}
+    finally:
+        lock.release()
+
+
+@router.post("/{session_id}/dice")
+def roll_dice_endpoint(session_id: str, body: DiceRequest) -> dict:
+    """自由掷骰并将结果记录为系统消息。"""
+    try:
+        total, detail = roll(body.notation)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再掷骰。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        msg = ChatMessage(
+            name="系统",
+            kind="system",
+            content=f"掷骰 {body.notation.strip()}：{detail}",
+            meta={"dice": {"notation": body.notation.strip(), "total": total, "detail": detail}},
+        )
+        state.messages.append(msg)
+        store.save_session(state)
+        return {"total": total, "detail": detail, "message": msg.model_dump()}
+    finally:
+        lock.release()
+
+
+# -------------------- 会话 Wiki --------------------
+
+
+def _serialize_wiki(state: SessionState) -> dict:
+    wiki = state.wiki
+    if wiki is None:
+        return {
+            "title": state.title,
+            "pages": [],
+            "index_markdown": "",
+            "version": 0,
+        }
+    return {
+        "title": wiki.title,
+        "pages": [p.model_dump() for p in wiki.pages],
+        "index_markdown": wiki.index_markdown(),
+        "version": wiki.version,
+    }
+
+
+@router.get("/{session_id}/wiki")
+def get_session_wiki(session_id: str) -> dict:
+    """读取会话世界 Wiki 全量页面与目录 Markdown。"""
+    state = _load_session_or_404(session_id)
+    return _serialize_wiki(state)
+
+
+@router.put("/{session_id}/wiki/pages/{page_id}")
+def update_session_wiki_page(session_id: str, page_id: str, body: WikiPageUpdateRequest) -> dict:
+    """人工修订或新建会话 Wiki 指定页面。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再编辑 Wiki。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        if state.wiki is None:
+            state.wiki = WorldWiki(title=state.title)
+
+        existing = state.wiki.get_page(page_id)
+        if existing is not None:
+            page = WikiPage(
+                page_id=existing.normalized_id(),
+                title=body.title if body.title is not None else existing.title,
+                category=body.category if body.category is not None else existing.category,
+                infobox=body.infobox if body.infobox is not None else existing.infobox,
+                content=body.content if body.content is not None else existing.content,
+                links=body.links if body.links is not None else existing.links,
+            )
+        else:
+            title = (body.title or page_id).strip()
+            page = WikiPage(
+                page_id=page_id,
+                title=title,
+                category=body.category or "概念",
+                infobox=body.infobox or {},
+                content=body.content or "",
+                links=body.links or [],
+            )
+        state.wiki.upsert_page(page)
+        state.wiki.log_entry(f"人工编辑页面：{page.title}")
+        store.save_session(state)
+        return {"page": page.model_dump(), "version": state.wiki.version}
+    finally:
+        lock.release()
+
+
+@router.post("/{session_id}/wiki/maintain")
+def maintain_session_wiki(session_id: str) -> dict:
+    """触发一次会话 Wiki 增量维护。"""
+    client = require_client()
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，无法维护 Wiki。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        if state.wiki is None:
+            state.wiki = WorldWiki(title=state.title)
+        session = TRPGSession(state, client, wiki_agent=build_wiki_agent(client))
+        changed, deleted = session.maintain_wiki()
+        store.save_session(state)
+        return {
+            "changed": changed,
+            "deleted": deleted,
+            "version": state.wiki.version,
+        }
+    finally:
+        lock.release()
+
+
+@router.post("/{session_id}/wiki/export-to-work")
+def export_wiki_to_work(session_id: str, body: ExportWikiToWorkRequest) -> dict:
+    """把会话 Wiki 沉淀到写作工坊作品库（新建或覆盖指定作品）。"""
+    state = _load_session_or_404(session_id)
+    if state.wiki is None:
+        raise HTTPException(status_code=400, detail="当前会话暂无可导出的 Wiki 内容")
+
+    work_store = get_work_store()
+    wiki_copy = WorldWiki.from_dict(state.wiki.to_dict())
+
+    target_id = (body.work_id or "").strip()
+    if target_id:
+        if not work_store.work_dir(target_id).is_dir():
+            raise HTTPException(status_code=404, detail=f"未找到目标作品：{target_id}")
+        _, memory = work_store.load_work(target_id)
+        memory.world_wiki = wiki_copy
+        work_store.save_work(target_id, memory)
+        target_title = body.title or memory.metadata.get("title") or target_id
+        for w in work_store.list_works():
+            if w.get("id") == target_id:
+                target_title = w.get("title", target_title)
+                break
+        return {"work_id": target_id, "title": target_title}
+
+    target_title = (body.title or state.title or "跑团设定集").strip()
+    new_work_id = work_store.create_work(target_title)
+    _, memory = work_store.load_work(new_work_id)
+    memory.world_wiki = wiki_copy
+    work_store.save_work(new_work_id, memory)
+    return {"work_id": new_work_id, "title": target_title}

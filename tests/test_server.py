@@ -1,0 +1,500 @@
+"""FastAPI 后端测试（无 API Key / 无外网，使用 DMKP_FAKE_LLM=1 与临时 DMKP_DATA_DIR）。
+
+运行方式：
+    $env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe tests\\test_server.py
+"""
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Dict, List
+
+# 确保仓库根目录与 src/ 可导入
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+# 在导入 server 之前强制启用 Fake LLM（并隔离数据目录）
+os.environ["DMKP_FAKE_LLM"] = "1"
+_TMP_DIR = tempfile.TemporaryDirectory(prefix="dmkp_server_test_")
+os.environ["DMKP_DATA_DIR"] = _TMP_DIR.name
+
+from fastapi.testclient import TestClient
+
+from server import deps
+from server.app import app, _mount_spa
+from fastapi import FastAPI
+from trpg import CharacterCard, SessionState
+from writing_assistant import WorldWiki, WikiPage
+
+
+# -------------------- 辅助函数 --------------------
+
+
+def _parse_sse(raw_text: str) -> List[Dict]:
+    """解析 SSE `data: {...}\\n\\n` 文本为事件字典列表。"""
+    events: List[Dict] = []
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload:
+            continue
+        events.append(json.loads(payload))
+    return events
+
+
+def _assert_no_private_fields(state_dict: dict) -> None:
+    assert "secrets" not in state_dict, "公开会话状态泄露了 secrets！"
+    assert "turn_snapshots" not in state_dict, "公开会话状态泄露了 turn_snapshots！"
+
+
+def _assert_no_state_marker_in_tokens(events: List[Dict]) -> None:
+    tokens = "".join(ev.get("text", "") for ev in events if ev.get("type") == "token")
+    assert "<<<STATE>>>" not in tokens, f"SSE token 流泄露了 <<<STATE>>>：{tokens!r}"
+    assert "<<<STATE" not in tokens, f"SSE token 流泄露了标记前缀：{tokens!r}"
+
+
+def _make_client() -> TestClient:
+    deps.reset_client_cache()
+    return TestClient(app)
+
+
+def _create_coc_session(client: TestClient, seed_wiki: bool = False, companions=None, import_work_id: str = "") -> str:
+    rs_resp = client.post("/api/rulesets/coc7/sheet/random", json={"name": "林默"})
+    assert rs_resp.status_code == 200, rs_resp.text
+    sheet = rs_resp.json()
+    body = {
+        "title": "雾灯旧档测试团",
+        "ruleset": "coc7",
+        "scenario": "1927 年秋夜，雾灯岛灯塔守卫失踪。",
+        "secrets": "TOP_SECRET_KP_ONLY_DO_NOT_LEAK",
+        "persona": {"name": "林默", "description": "调查记者", "sheet": sheet},
+        "companions": companions or [],
+        "speaker_strategy": "list",
+        "auto_roll": False,
+        "seed_wiki": seed_wiki,
+        "import_work_id": import_work_id,
+    }
+    resp = client.post("/api/sessions", json=body)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    _assert_no_private_fields(data["state"])
+    return data["session_id"]
+
+
+# -------------------- 测试用例 --------------------
+
+
+def test_health_and_llm_settings_no_key_leak():
+    client = _make_client()
+    os.environ["DMKP_FAKE_LLM"] = "1"
+    deps.reset_client_cache()
+
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["ok"] is True
+    assert h.json()["llm_configured"] is True
+    assert h.json()["fake"] is True
+
+    # 内存覆盖 API Key：GET 绝不返回明文且不写磁盘
+    secret_key = "sk-test-super-secret-value-123456"
+    put = client.put(
+        "/api/settings/llm",
+        json={"model_id": "test-model", "base_url": "https://example.com/v1", "api_key": secret_key},
+    )
+    assert put.status_code == 200
+    put_data = put.json()
+    assert put_data["has_key"] is True
+    assert secret_key not in json.dumps(put_data), "PUT 响应泄露了明文 API Key"
+    assert put_data["key_masked"] != secret_key
+
+    got = client.get("/api/settings/llm")
+    assert got.status_code == 200
+    got_data = got.json()
+    assert got_data["has_key"] is True
+    assert secret_key not in json.dumps(got_data), "GET 响应泄露了明文 API Key"
+    assert got_data["key_masked"].startswith("sk-") and "****" in got_data["key_masked"]
+
+    # 确认数据目录下未写入 API Key
+    for p in Path(_TMP_DIR.name).rglob("*"):
+        if p.is_file():
+            content = p.read_text(encoding="utf-8", errors="ignore")
+            assert secret_key not in content, f"API Key 被错误写入磁盘：{p}"
+
+    # 清理覆盖
+    cleared = client.put("/api/settings/llm", json={"model_id": "", "base_url": "", "api_key": ""})
+    assert cleared.status_code == 200
+
+
+def test_rulesets_and_random_sheet():
+    client = _make_client()
+    r = client.get("/api/rulesets")
+    assert r.status_code == 200
+    rulesets = r.json()
+    ids = {x["id"] for x in rulesets}
+    assert {"coc7", "dnd5e", "freeform"}.issubset(ids)
+
+    coc = client.post("/api/rulesets/coc7/sheet/random", json={"name": "苏黎"})
+    assert coc.status_code == 200
+    sheet = coc.json()
+    assert sheet["name"] == "苏黎"
+    assert sheet["ruleset"] == "coc7"
+    assert "HP" in sheet["resources"] and "SAN" in sheet["resources"]
+
+    dnd = client.post("/api/rulesets/dnd5e/sheet/random", json={"name": "艾琳"})
+    assert dnd.status_code == 200
+    assert dnd.json()["ruleset"] == "dnd5e"
+
+    bad = client.post("/api/rulesets/nonexistent/sheet/random", json={"name": "X"})
+    assert bad.status_code == 404
+
+
+def test_modules_endpoints():
+    client = _make_client()
+    r = client.get("/api/modules")
+    assert r.status_code == 200
+    modules = r.json()
+    assert len(modules) >= 2
+    for m in modules:
+        assert "secrets" not in m, "模组摘要不应包含 secrets"
+        assert "id" in m and "title" in m and "ruleset" in m
+
+    mid = modules[0]["id"]
+    d = client.get(f"/api/modules/{mid}")
+    assert d.status_code == 200
+    assert d.json()["id"] == mid
+    assert "secrets" not in d.json(), "模组详情接口应剥离 secrets 防剧透"
+
+    # 使用 module_id 且不传 secrets 创建会话：后端应自动填入私密信息，但公开响应仍须剥离
+    from trpg.modules import load_module
+
+    mod = load_module(mid)
+    assert mod is not None and mod.secrets
+    created = client.post(
+        "/api/sessions",
+        json={
+            "title": "模组秘密自动填充测试",
+            "ruleset": mod.ruleset,
+            "module_id": mid,
+            "scenario": mod.scenario,
+            "persona": {"name": "测试者", "description": "调查员"},
+        },
+    )
+    assert created.status_code == 200, created.text
+    _assert_no_private_fields(created.json()["state"])
+    sid = created.json()["session_id"]
+    loaded_state = deps.get_trpg_store().load_session(sid)
+    assert loaded_state is not None and loaded_state.secrets == mod.secrets
+    assert "secrets" not in client.get(f"/api/sessions/{sid}").json()["state"]
+    client.delete(f"/api/sessions/{sid}")
+
+    missing = client.get("/api/modules/does_not_exist_xyz")
+    assert missing.status_code == 404
+
+
+def test_cards_crud_import_and_forge():
+    client = _make_client()
+
+    # PUT 创建
+    card_payload = {
+        "name": "陆沉",
+        "description": "港口老医官，随身带着磨损的皮质药箱。",
+        "personality": "冷静克制，观察细致",
+        "first_mes": "{{char}}抬起油灯，扫视着门外雨雾。",
+        "talkativeness": 0.6,
+        "tags": ["同伴", "医官"],
+    }
+    put = client.put("/api/cards/陆沉", json=card_payload)
+    assert put.status_code == 200
+    assert put.json()["name"] == "陆沉"
+
+    # GET 列表与详情
+    lst = client.get("/api/cards")
+    assert lst.status_code == 200
+    assert any(c["name"] == "陆沉" for c in lst.json())
+
+    got = client.get("/api/cards/陆沉")
+    assert got.status_code == 200
+    assert got.json()["personality"] == "冷静克制，观察细致"
+
+    # ST V2 JSON 导入
+    st_v2 = {
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "沈青",
+            "description": "年轻的档案管理员",
+            "personality": "谨慎好奇",
+            "first_mes": "这页旧档似乎被人撕走过。",
+            "extensions": {"talkativeness": 0.75},
+        },
+    }
+    imp = client.post("/api/cards/import", json={"text": json.dumps(st_v2, ensure_ascii=False)})
+    assert imp.status_code == 200
+    assert imp.json()["name"] == "沈青"
+    assert imp.json()["talkativeness"] == 0.75
+
+    # 非法 JSON 导入 → 400
+    bad_imp = client.post("/api/cards/import", json={"text": "{not json"})
+    assert bad_imp.status_code == 400
+
+    # Forge（FakeLLMClient）
+    forged = client.post("/api/cards/forge", json={"text": "一名精通机关术的钟表匠，性格孤僻但心细。"})
+    assert forged.status_code == 200
+    assert forged.json()["name"].strip() != ""
+
+    # DELETE
+    dl = client.delete("/api/cards/陆沉")
+    assert dl.status_code == 200
+    assert client.get("/api/cards/陆沉").status_code == 404
+
+
+def test_session_full_sse_flow_roll_undo_dice():
+    client = _make_client()
+
+    # 准备一张同伴角色卡，验证按名解析同伴
+    client.put(
+        "/api/cards/同伴甲",
+        json={
+            "name": "同伴甲",
+            "description": "退役船员，熟悉灯塔航道。",
+            "personality": "豪爽警惕",
+            "first_mes": "这雾气不对劲，小心脚下。",
+            "talkativeness": 0.9,
+        },
+    )
+
+    sid = _create_coc_session(client, seed_wiki=True, companions=["同伴甲"])
+
+    # GET 不含 secrets / turn_snapshots，且不泄露私密标记字符串
+    get_resp = client.get(f"/api/sessions/{sid}")
+    assert get_resp.status_code == 200
+    payload = get_resp.json()
+    _assert_no_private_fields(payload["state"])
+    assert "TOP_SECRET_KP_ONLY_DO_NOT_LEAK" not in json.dumps(payload)
+
+    # PATCH 更新标题与策略
+    patch = client.patch(f"/api/sessions/{sid}", json={"title": "雾灯旧档（已改名）", "speaker_strategy": "natural"})
+    assert patch.status_code == 200
+    assert patch.json()["state"]["title"] == "雾灯旧档（已改名）"
+    _assert_no_private_fields(patch.json()["state"])
+
+    # START SSE 流（含 seed_wiki）
+    start_resp = client.post(f"/api/sessions/{sid}/turn", json={"type": "start"})
+    assert start_resp.status_code == 200
+    assert "text/event-stream" in start_resp.headers.get("content-type", "")
+    start_events = _parse_sse(start_resp.text)
+    assert any(ev["type"] == "done" for ev in start_events)
+    assert any(ev["type"] == "token" for ev in start_events)
+    _assert_no_state_marker_in_tokens(start_events)
+    for ev in start_events:
+        if ev["type"] == "state":
+            _assert_no_private_fields(ev["state"])
+            assert "TOP_SECRET_KP_ONLY_DO_NOT_LEAK" not in json.dumps(ev)
+
+    # SAY 直到 FakeLLMClient 触发 check_required（通常第 1 或第 2 轮必然触发）
+    saw_check_required = False
+    for step in range(4):
+        say_resp = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": f"我仔细检查第{step + 1}处线索。"})
+        assert say_resp.status_code == 200
+        say_events = _parse_sse(say_resp.text)
+        _assert_no_state_marker_in_tokens(say_events)
+        assert any(ev["type"] == "done" for ev in say_events)
+        for ev in say_events:
+            if ev["type"] == "state":
+                _assert_no_private_fields(ev["state"])
+        if any(ev["type"] == "check_required" for ev in say_events):
+            saw_check_required = True
+            break
+
+    assert saw_check_required, "期望在若干回合内触发 check_required 事件"
+
+    # ROLL 结算挂起检定
+    after_say = client.get(f"/api/sessions/{sid}").json()
+    pending = after_say["state"]["pending_checks"]
+    assert len(pending) >= 1
+    roll_resp = client.post(f"/api/sessions/{sid}/turn", json={"type": "roll", "check_ids": [c["id"] for c in pending]})
+    assert roll_resp.status_code == 200
+    roll_events = _parse_sse(roll_resp.text)
+    _assert_no_state_marker_in_tokens(roll_events)
+    assert any(ev["type"] == "check_result" for ev in roll_events)
+    assert any(ev["type"] == "done" for ev in roll_events)
+
+    after_roll = client.get(f"/api/sessions/{sid}").json()
+    assert after_roll["state"]["pending_checks"] == []
+    msg_count_before_undo = len(after_roll["messages"])
+
+    # UNDO 撤销上一回合
+    undo_resp = client.post(f"/api/sessions/{sid}/undo")
+    assert undo_resp.status_code == 200
+    undo_data = undo_resp.json()
+    assert undo_data["ok"] is True
+    _assert_no_private_fields(undo_data["state"])
+    assert len(undo_data["messages"]) < msg_count_before_undo
+
+    # DICE 自由掷骰并写入系统消息
+    dice_bad = client.post(f"/api/sessions/{sid}/dice", json={"notation": "invalid"})
+    assert dice_bad.status_code == 400
+    dice_resp = client.post(f"/api/sessions/{sid}/dice", json={"notation": "2d6+3"})
+    assert dice_resp.status_code == 200
+    dice_data = dice_resp.json()
+    assert 5 <= dice_data["total"] <= 15
+    assert "2d6" in dice_data["detail"]
+
+
+def test_concurrency_lock_409():
+    client = _make_client()
+    sid = _create_coc_session(client)
+    lock = deps.get_session_lock(sid)
+    assert lock.acquire(blocking=False)
+    try:
+        assert client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "hello"}).status_code == 409
+        assert client.post(f"/api/sessions/{sid}/undo").status_code == 409
+        assert client.post(f"/api/sessions/{sid}/dice", json={"notation": "1d20"}).status_code == 409
+        assert client.post(f"/api/sessions/{sid}/wiki/maintain").status_code == 409
+        assert client.patch(f"/api/sessions/{sid}", json={"title": "改名"}).status_code == 409
+        assert client.delete(f"/api/sessions/{sid}").status_code == 409
+    finally:
+        lock.release()
+
+    # 释放锁后可正常删除
+    assert client.delete(f"/api/sessions/{sid}").status_code == 200
+    assert client.get(f"/api/sessions/{sid}").status_code == 404
+
+
+def test_wiki_read_edit_maintain_and_export_to_work():
+    client = _make_client()
+    sid = _create_coc_session(client, seed_wiki=True)
+
+    # 先执行 start 生成初始 wiki
+    start_resp = client.post(f"/api/sessions/{sid}/turn", json={"type": "start"})
+    assert start_resp.status_code == 200
+    _parse_sse(start_resp.text)
+
+    # 读取 wiki
+    w = client.get(f"/api/sessions/{sid}/wiki")
+    assert w.status_code == 200
+    wiki_data = w.json()
+    assert "pages" in wiki_data and "index_markdown" in wiki_data and "version" in wiki_data
+
+    # 人工编辑/新建页面
+    edit = client.put(
+        f"/api/sessions/{sid}/wiki/pages/地点_雾灯塔",
+        json={"title": "雾灯塔", "category": "地点", "content": "屹立在礁石上的古老石塔。", "links": []},
+    )
+    assert edit.status_code == 200
+    assert edit.json()["page"]["title"] == "雾灯塔"
+
+    # 增量维护
+    client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "我们走进了雾灯塔一层大厅。"})
+    mnt = client.post(f"/api/sessions/{sid}/wiki/maintain")
+    assert mnt.status_code == 200
+    assert "changed" in mnt.json() and "deleted" in mnt.json()
+
+    # 导出为新作品
+    exp = client.post(f"/api/sessions/{sid}/wiki/export-to-work", json={"title": "雾灯塔设定集"})
+    assert exp.status_code == 200
+    work_id = exp.json()["work_id"]
+    assert exp.json()["title"] == "雾灯塔设定集"
+
+    work_store = deps.get_work_store()
+    _, mem = work_store.load_work(work_id)
+    assert mem.world_wiki is not None
+    assert mem.world_wiki.find_by_title("雾灯塔") is not None
+
+    # 导出覆盖既有作品
+    exp2 = client.post(f"/api/sessions/{sid}/wiki/export-to-work", json={"work_id": work_id})
+    assert exp2.status_code == 200
+    assert exp2.json()["work_id"] == work_id
+
+    # 从作品导入新会话（独立副本）
+    sid2 = _create_coc_session(client, import_work_id=work_id)
+    w2 = client.get(f"/api/sessions/{sid2}/wiki").json()
+    assert any(p["title"] == "雾灯塔" for p in w2["pages"])
+
+
+def test_turn_autosaves_and_releases_lock_on_error():
+    client = _make_client()
+    sid = _create_coc_session(client)
+
+    class _BoomClient:
+        def chat_completion_stream(self, *args, **kwargs):
+            yield "开场白片段"
+            raise RuntimeError("模拟流式故障")
+
+        def chat_completion(self, *args, **kwargs):
+            raise RuntimeError("模拟故障")
+
+        def chat_completion_json(self, *args, **kwargs):
+            raise RuntimeError("模拟故障")
+
+        def structured_output(self, *args, **kwargs):
+            raise RuntimeError("模拟故障")
+
+    orig_get_client = deps.get_client
+    import server.routers.sessions as sessions_mod
+
+    sessions_mod.get_client = lambda: _BoomClient()
+    try:
+        resp = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "触发异常测试"})
+        assert resp.status_code == 200
+        events = _parse_sse(resp.text)
+        assert any(ev["type"] == "done" for ev in events)
+    finally:
+        sessions_mod.get_client = orig_get_client
+
+    # 锁必须已释放，且玩家消息已自动保存
+    lock = deps.get_session_lock(sid)
+    assert lock.acquire(blocking=False), "异常结束后并发锁未释放！"
+    lock.release()
+    saved = client.get(f"/api/sessions/{sid}").json()
+    assert any("触发异常测试" in m["content"] for m in saved["messages"])
+
+
+def test_spa_fallback_and_api_404():
+    with tempfile.TemporaryDirectory(prefix="dmkp_dist_") as dist_tmp:
+        dist = Path(dist_tmp)
+        (dist / "index.html").write_text("<html><body>SPA_INDEX</body></html>", encoding="utf-8")
+        (dist / "assets").mkdir()
+        (dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+        mini = FastAPI()
+
+        @mini.get("/api/ping")
+        def _ping():
+            return {"ok": True}
+
+        _mount_spa(mini, dist)
+        c = TestClient(mini)
+        assert c.get("/api/ping").json() == {"ok": True}
+        assert c.get("/api/missing").status_code == 404
+        assert "SPA_INDEX" in c.get("/play/abc123").text
+        assert "console.log('ok')" in c.get("/assets/app.js").text
+
+
+# -------------------- 入口 --------------------
+
+if __name__ == "__main__":
+    tests = [
+        test_health_and_llm_settings_no_key_leak,
+        test_rulesets_and_random_sheet,
+        test_modules_endpoints,
+        test_cards_crud_import_and_forge,
+        test_session_full_sse_flow_roll_undo_dice,
+        test_concurrency_lock_409,
+        test_wiki_read_edit_maintain_and_export_to_work,
+        test_turn_autosaves_and_releases_lock_on_error,
+        test_spa_fallback_and_api_404,
+    ]
+    passed = 0
+    try:
+        for fn in tests:
+            fn()
+            passed += 1
+            print(f"✅ {fn.__name__}")
+        print(f"\n🎉 tests/test_server.py 全部通过：{passed}/{len(tests)}")
+    finally:
+        _TMP_DIR.cleanup()
