@@ -5,15 +5,16 @@
 ## ✨ 核心能力
 
 ### 🎲 单人跑团平台（Web UI）
-- **可插拔规则集**：通用规则轻量核心 + 四套内置规则集：
+- **可插拔规则集**：通用规则轻量核心 + 五套内置规则集：
   - **CoC 7e（KP）**：d100 技能/属性检定（困难/极难/大成功/大失败）、奖惩骰、理智检定（`成功损失/失败损失` + 疯狂提示）、幸运检定、3d6×5 / (2d6+6)×5 随机建卡。
   - **D&D 5e-lite（DM）**：d20 + 属性调整值 + 熟练加值 vs DC、优劣势、自然 20/1、攻击/豁免/伤害骰、4d6 去最低建卡。
   - **赛博朋克 RED（精简，GM）**：1d10 + 属性 + 技能等级 vs DV（严格大于成功）、爆骰/坏骰、重伤（-2）/致命伤（-4）与死亡豁免、重创伤害（≥2 个 6 点 +5）、人性流失与 `EMP`/赛博精神病联动。
+  - **赛博朋克 RED（2049，GM）**：复用 RED 精简的全部检定、建卡、伤势与人性机制，默认加载《赛博朋克：潜龙腾渊》2049 世界 Wiki。
   - **Freeform（自由跑团）**：d20 vs 默认 DC 12，无数值表依赖。
 - **单次可流式 DM 协议（`<<<STATE>>>`）**：旁白正文 SSE 实时逐字输出，状态补丁/角色表变更/检定请求/行动建议/场景信息/Wiki 笔记隐藏在标记之后，绝不泄露给前端。
 - **LangGraph 显式状态图、门禁与条件路由**：交互回合由编译后的 LangGraph `StateGraph`（17 节点）驱动，内置四重门禁（`entry_gate` 阶段锁/待检定挂起拦截/重复开团拦截/生死校验、`check_dispatch_gate` 玩家手动掷骰挂起 vs 自动/NPC 立即结算分流、`pc_vital_gate` 主角死亡/永久疯狂/赛博精神病终局锁定与 `reopen` 解锁、`companion_schedule_gate` 静音与阵亡同伴过滤），并提供 `GET /api/trpg/graph` 导出拓扑与 Mermaid 图；同时支持开团种子 Wiki、撤销上一步（快照上限 10）、滚动剧情摘要（超过 ~6000 字自动折叠）。
 - **统一角色库与多格式角色导入（`/characters` & `/api/characters`）**：打通跑团主角（PC `Persona`）、AI 同伴 / NPC（`CharacterCard`）、规则集数值表（`CharacterSheet`）与写作工坊/Wiki 角色（`StoryCharacter` / `WikiPage`），与旧 `/api/cards` 100% 共享存储；支持自动识别导入 **SillyTavern `.png` 角色卡图片**（`tEXt`/`zTXt`/`iTXt` 嵌入块）、**SillyTavern V1/V2/V3/Pygmalion JSON**、**骰娘 `.st` / `。st` 录卡属性串**（自动识别 CoC7/D&D5e/Cyberpunk RED 并建表）、**结构化 Markdown**、**世界 Wiki 角色页批量提取**、**单条/批量 JSON**、**跨模块一键提取**（模组/跑团存档/工坊作品）及 **LLM 自由设定直出锻造**。
-- **预埋基础世界观 Wiki & 隐式备团**：`data/preset_wikis/` 内置 CoC 7e、D&D 5e、Cyberpunk RED 三套基础世界观 Wiki，开放玩家在开团向导或主桌 Wiki 抽屉一键导入/合并；开团前 DM/KP 会自动暗中备团，隐式生成幕后故事大纲（`dm_outline`，严禁下发前端）并挑选重点查阅的基础 Wiki 条目注入每轮叙事。
+- **预埋基础世界观 Wiki & 隐式备团**：`data/preset_wikis/` 内置 CoC 7e、D&D 5e、Cyberpunk RED 与《赛博朋克：潜龙腾渊》2049 四套基础世界观 Wiki，开放玩家在开团向导或主桌 Wiki 抽屉一键导入/合并；开团前 DM/KP 会自动暗中备团，隐式生成幕后故事大纲（`dm_outline`，严禁下发前端）并挑选重点查阅的基础 Wiki 条目注入每轮叙事。
 - **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）、《余烬地窖》（D&D 5e-lite 地城）与《霓虹旧债》（Cyberpunk RED 街头任务），KP/DM/GM 私密信息 `secrets` 仅注入模型，永不下发前端。
 - **世界 Wiki 抽屉**：跑团过程中自动/手动增量维护，支持浏览、编辑、沉淀导出回作品库（`WorkStore`）。
 
@@ -101,9 +102,9 @@ DM-KP/
 │   └── fake_llm.py           # 离线模拟 LLM（测试与演示）
 ├── src/writing_assistant/    # 原写作助理核心引擎（新增 chat_completion_stream）
 ├── data/modules/             # 原创模组 JSON（纳入 git）
-├── tests/                    # 无 Key / 无外网测试脚本（共 147 个用例）
+├── tests/                    # 无 Key / 无外网测试脚本（共 148 个用例）
 │   ├── test_basic.py         # 82 个基础与旧功能回归测试
-│   ├── test_trpg_engine.py   # 44 个规则集/流式协议/LangGraph门禁/统一角色导入测试
+│   ├── test_trpg_engine.py   # 45 个规则集/流式协议/LangGraph门禁/统一角色导入测试
 │   ├── test_server.py        # 11 个 FastAPI/SSE/锁/脱敏/预埋Wiki/统一角色库集成测试
 │   └── test_studio_api.py    # 10 个写作工坊 API 测试
 ├── app.py / trpg_app.py      # 保留的原 Streamlit 入口

@@ -6,7 +6,7 @@
 
 ## 项目概览
 
-已由原 Streamlit 写作助理转型为 **FastAPI + React/TypeScript Web 单人跑团平台**（DM/KP + 可选 AI 同伴 + 可插拔规则集 CoC 7e / D&D 5e-lite / Cyberpunk RED / Freeform），并将写作助理整合为 **写作工坊 Studio**（`/studio/*` 与 `/api/studio/*`）。原有 Streamlit 入口 `app.py` / `trpg_app.py` 保留可用。
+已由原 Streamlit 写作助理转型为 **FastAPI + React/TypeScript Web 单人跑团平台**（DM/KP + 可选 AI 同伴 + 可插拔规则集 CoC 7e / D&D 5e-lite / Cyberpunk RED / Cyberpunk RED（2049） / Freeform），并将写作助理整合为 **写作工坊 Studio**（`/studio/*` 与 `/api/studio/*`）。原有 Streamlit 入口 `app.py` / `trpg_app.py` 保留可用。
 
 基于 DeepSeek API（OpenAI 兼容接口）的中文写作辅助工具，Streamlit Web GUI 单体应用，非打包项目（无 pyproject.toml / setup.py）。核心能力：
 
@@ -51,12 +51,12 @@ cd web && npm run dev                                         # 前端热更新�
 streamlit run app.py                                          # 保留的原写作助理 Streamlit GUI
 streamlit run trpg_app.py                                     # 保留的原 TRPG Streamlit GUI
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_basic.py        # 82 个基础回归测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 44 个 TRPG 引擎/规则/LangGraph门禁/统一角色导入测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 45 个 TRPG 引擎/规则/LangGraph门禁/统一角色导入测试
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 11 个 FastAPI/SSE/预埋Wiki/统一角色库集成测试
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 10 个 Studio API 测试
 ```
 
-- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **147 个测试用例**，全部无需 API Key 或外网。
+- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **148 个测试用例**，全部无需 API Key 或外网。
 - Windows 控制台默认 GBK 编码时，测试输出中的 emoji（✅🎉）会触发 `UnicodeEncodeError`——需 `PYTHONIOENCODING=utf-8` 运行。
 - `启动跑团平台.bat` 为 Windows 一键启动脚本（自动构建缺失的 `web/dist` 并拉起 `python -m server`）。
 - `probe_issue.py` 是一次性调试探针脚本（需要 API Key），非测试。
@@ -126,7 +126,7 @@ data/styles/                # 已蒸馏的写作风格 skill JSON（运行时产
 outputs/                    # 生成结果与记忆文件输出目录（运行时产物）
 tests/
 ├── test_basic.py           # 基础测试脚本（82 个测试函数，无 LLM 依赖）
-├── test_trpg_engine.py     # TRPG 引擎/规则集/LangGraph门禁/统一角色导入测试（44 个）
+├── test_trpg_engine.py     # TRPG 引擎/规则集/LangGraph门禁/统一角色导入测试（45 个）
 ├── test_server.py          # FastAPI/SSE/并发锁/脱敏/统一角色库集成测试（11 个）
 └── test_studio_api.py      # 写作工坊 Studio API 测试（10 个）
 ```

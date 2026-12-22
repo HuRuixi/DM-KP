@@ -136,7 +136,7 @@ def test_rulesets_and_random_sheet():
     assert r.status_code == 200
     rulesets = r.json()
     ids = {x["id"] for x in rulesets}
-    assert {"coc7", "dnd5e", "freeform"}.issubset(ids)
+    assert {"coc7", "dnd5e", "cpred", "cpred2049", "freeform"}.issubset(ids)
 
     coc = client.post("/api/rulesets/coc7/sheet/random", json={"name": "苏黎"})
     assert coc.status_code == 200
@@ -148,6 +148,11 @@ def test_rulesets_and_random_sheet():
     dnd = client.post("/api/rulesets/dnd5e/sheet/random", json={"name": "艾琳"})
     assert dnd.status_code == 200
     assert dnd.json()["ruleset"] == "dnd5e"
+
+    red2049 = client.post("/api/rulesets/cpred2049/sheet/random", json={"name": "阿岚"})
+    assert red2049.status_code == 200, red2049.text
+    assert red2049.json()["ruleset"] == "cpred2049"
+    assert "HP" in red2049.json()["resources"] and "HUM" in red2049.json()["resources"]
 
     bad = client.post("/api/rulesets/nonexistent/sheet/random", json={"name": "X"})
     assert bad.status_code == 404
@@ -482,11 +487,21 @@ def test_preset_wikis_and_campaign_prep_api():
     r_list = client.get("/api/preset-wikis")
     assert r_list.status_code == 200
     ids = {item["id"] for item in r_list.json()}
-    assert {"coc7_mythos", "dnd5e_fantasy", "cpred_neon"} <= ids
+    assert {"coc7_mythos", "dnd5e_fantasy", "cpred_neon", "cpred_shenlong_2049"} <= ids
 
     r_detail = client.get("/api/preset-wikis/cpred_neon")
     assert r_detail.status_code == 200
     assert len(r_detail.json()["pages"]) >= 5
+
+    # 2049 预置与 RED（2049）变体绑定
+    r_2049_list = client.get("/api/preset-wikis?ruleset=cpred2049")
+    assert r_2049_list.status_code == 200
+    assert {item["id"] for item in r_2049_list.json()} == {"cpred_shenlong_2049"}
+    r_2049 = client.get("/api/preset-wikis/cpred_shenlong_2049")
+    assert r_2049.status_code == 200
+    assert r_2049.json()["ruleset"] == "cpred2049"
+    assert len(r_2049.json()["pages"]) == 89
+    assert sum(1 for p in r_2049.json()["pages"] if p["category"] == "概况") == 1
 
     # 2. 开团时显式导入预埋 Wiki
     r_create = client.post(

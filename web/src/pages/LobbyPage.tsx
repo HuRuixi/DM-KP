@@ -182,7 +182,7 @@ export default function LobbyPage() {
               单人跑团大厅
             </h1>
             <p className="page-desc" style={{ fontSize: 14 }}>
-              支持 CoC 7e（KP）、D&amp;D 5e-lite（DM）、Cyberpunk RED（GM）与自由跑团规则。流式叙事主持、隐式备团、确定性掷骰检定、AI 同伴协作与世界 Wiki 持续记忆。
+              支持 CoC 7e（KP）、D&amp;D 5e-lite（DM）、Cyberpunk RED / RED（2049）（GM）与自由跑团规则。流式叙事主持、隐式备团、确定性掷骰检定、AI 同伴协作与世界 Wiki 持续记忆。
             </p>
           </div>
           <div className="row-wrap" style={{ gap: 10 }}>
@@ -398,6 +398,7 @@ export default function LobbyPage() {
                     <option value="coc7">CoC 7e</option>
                     <option value="dnd5e">D&amp;D 5e-lite</option>
                     <option value="cpred">Cyberpunk RED</option>
+                    <option value="cpred2049">赛博朋克 RED（2049）</option>
                     <option value="freeform">自由跑团</option>
                   </select>
                   <label className="btn btn-sm" style={{ cursor: 'pointer' }}>

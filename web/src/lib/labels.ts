@@ -6,6 +6,7 @@ export const RULESET_LABELS: Record<string, string> = {
   coc7: 'CoC 7e',
   dnd5e: 'D&D 5e-lite',
   cpred: 'Cyberpunk RED',
+  cpred2049: '赛博朋克 RED（2049）',
   freeform: '自由跑团',
 }
 
@@ -13,6 +14,7 @@ export const GM_TITLES: Record<string, string> = {
   coc7: 'KP',
   dnd5e: 'DM',
   cpred: 'GM',
+  cpred2049: 'GM',
   freeform: '主持人',
 }
 

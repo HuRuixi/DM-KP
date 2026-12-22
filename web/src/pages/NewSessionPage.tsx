@@ -82,6 +82,7 @@ export default function NewSessionPage() {
         setRulesets(rs)
         const initialRs = rs.length > 0 ? rs[0].id : 'coc7'
         if (rs.length > 0) setRuleset(initialRs)
+        if (!mods.some((m) => m.ruleset === initialRs)) setScenarioMode('custom')
         setModules(mods)
         setCards(cs)
         setWorks(ws)
@@ -253,6 +254,7 @@ export default function NewSessionPage() {
                       { id: 'coc7', name: 'CoC 7e', gm_title: 'KP', description: '克苏鲁的呼唤第七版，d100 调查与理智检定。' },
                       { id: 'dnd5e', name: 'D&D 5e-lite', gm_title: 'DM', description: '轻量奇幻地下城冒险，d20 检定与战斗。' },
                       { id: 'cpred', name: '赛博朋克 RED（精简）', gm_title: 'GM', description: '1d10+属性+技能 vs DV、爆骰/坏骰、重伤与人性流失。' },
+                      { id: 'cpred2049', name: '赛博朋克 RED（2049）', gm_title: 'GM', description: '沿用 RED 精简机制，默认世界观为《赛博朋克：潜龙腾渊》2049。' },
                       { id: 'freeform', name: '自由跑团', gm_title: '主持人', description: '轻规则叙事优先，d20 自由检定。' },
                     ]
                 ).map((rs) => (
@@ -264,6 +266,7 @@ export default function NewSessionPage() {
                       setSelectedModuleId('')
                       setModuleDetail(null)
                       setPcSheet(null)
+                      if (!modules.some((m) => m.ruleset === rs.id)) setScenarioMode('custom')
                     }}
                   >
                     <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>

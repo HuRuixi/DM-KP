@@ -1032,6 +1032,65 @@ def test_preset_wikis_loading_and_merge():
     print("✅ 预埋基础世界观 Wiki 加载与合并/替换测试通过")
 
 
+def test_cpred2049_variant_and_default_wiki():
+    from trpg.preset_wikis import build_world_wiki_from_preset, default_preset_for_ruleset
+    from trpg.rules.cpred import CyberpunkRed2049Ruleset, CyberpunkRedRuleset
+
+    meta = {item["id"]: item for item in list_rulesets()}
+    assert "cpred2049" in meta
+    assert meta["cpred2049"]["name"] == "赛博朋克 RED（2049）"
+    assert meta["cpred2049"]["gm_title"] == "GM"
+    assert "cpred" in meta, "原 RED（2045）必须继续保留"
+
+    variant = get_ruleset("cpred2049")
+    base = get_ruleset("cpred")
+    assert isinstance(variant, CyberpunkRed2049Ruleset)
+    assert isinstance(variant, CyberpunkRedRuleset)
+    assert variant.id == "cpred2049"
+    assert variant.prompt_rules() == base.prompt_rules()
+    assert variant.gm_title == base.gm_title
+
+    sheet = variant.default_sheet("阿岚")
+    base_sheet = base.default_sheet("阿岚")
+    assert sheet.ruleset == "cpred2049"
+    assert sheet.model_dump(exclude={"ruleset"}) == base_sheet.model_dump(exclude={"ruleset"})
+
+    req = CheckRequest(actor="阿岚", kind="skill", target="感知", difficulty="hard")
+    variant_result = variant.resolve(req, sheet, rng=_ScriptedRng([10, 6]))
+    base_result = base.resolve(req, base_sheet, rng=_ScriptedRng([10, 6]))
+    assert variant_result.model_dump() == base_result.model_dump()
+    changed = variant.apply_change(
+        sheet,
+        SheetChange(actor="阿岚", stat="HUM", op="add", value="-30"),
+        rng=_ScriptedRng([]),
+    )
+    assert "EMP" in changed
+
+    assert default_preset_for_ruleset("cpred2049") == "cpred_shenlong_2049"
+    assert default_preset_for_ruleset("cpred") == "cpred_neon"
+    wiki = build_world_wiki_from_preset("cpred_shenlong_2049")
+    assert wiki.title == "赛博朋克：潜龙腾渊"
+    assert len(wiki.pages) == 89
+    assert len(wiki.pages_by_category("概况")) == 1
+    assert wiki.overview_page() is not None
+    assert "各方状态" in wiki.overview_page().content
+    assert "矛盾与待考" in wiki.overview_page().content
+
+    # 不显式传 preset_wiki_id 时，开团自动加载 2049 默认预埋
+    state = SessionState(
+        title="2049默认预埋测试",
+        ruleset="cpred2049",
+        persona=Persona(name="阿岚", description="测试角色", sheet=sheet),
+    )
+    session = TRPGSession(state, FakeLLMClient())
+    events = list(session.play({"type": "start"}))
+    assert state.prep_done is True
+    assert state.preset_wiki_id == "cpred_shenlong_2049"
+    assert state.wiki is not None and len(state.wiki.pages) == 89
+    assert any(ev["type"] == "wiki_updated" for ev in events)
+    print("✅ 赛博朋克 RED（2049）变体与默认预埋 Wiki 测试通过")
+
+
 def test_campaign_prep_outline_and_wiki_lookup():
     from trpg.prompts import build_dm_messages
 
@@ -1418,9 +1477,10 @@ if __name__ == "__main__":
     test_cpred_apply_change_thresholds_and_cyberpsychosis()
     test_cpred_module_loading_and_no_secrets_leak()
     test_preset_wikis_loading_and_merge()
+    test_cpred2049_variant_and_default_wiki()
     test_campaign_prep_outline_and_wiki_lookup()
     test_langgraph_spec_and_mermaid()
     test_langgraph_pending_check_and_duplicate_start_gates()
     test_langgraph_pc_vital_ended_gate_reopen_and_undo()
     test_unified_character_library_and_multi_format_importers()
-    print("\n🎉 TRPG 新引擎测试全部通过（44/44）")
+    print("\n🎉 TRPG 新引擎测试全部通过（45/45）")

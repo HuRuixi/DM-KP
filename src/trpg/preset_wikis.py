@@ -17,6 +17,7 @@ _RULESET_DEFAULT_PRESET: Dict[str, str] = {
     "coc7": "coc7_mythos",
     "dnd5e": "dnd5e_fantasy",
     "cpred": "cpred_neon",
+    "cpred2049": "cpred_shenlong_2049",
 }
 
 

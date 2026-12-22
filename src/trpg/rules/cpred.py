@@ -504,3 +504,15 @@ class CyberpunkRedRuleset(Ruleset):
         if sheet.inventory:
             lines.append("  装备/物品：" + "、".join(sheet.inventory[:10]))
         return "\n".join(lines)
+
+
+class CyberpunkRed2049Ruleset(CyberpunkRedRuleset):
+    """赛博朋克 RED（2049）：复用 RED 精简机制，默认使用《潜龙腾渊》2049 世界 Wiki。"""
+
+    id = "cpred2049"
+    name = "赛博朋克 RED（2049）"
+    gm_title = "GM"
+    description = (
+        "沿用赛博朋克 RED（精简）的检定、建卡、伤势与人性机制；"
+        "默认世界观为《赛博朋克：潜龙腾渊》2049。"
+    )
