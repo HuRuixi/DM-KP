@@ -116,7 +116,7 @@ server/                     # FastAPI 后端（python -m server，127.0.0.1:8765
 └── routers/                # system.py / rulesets.py / characters.py / cards.py / sessions.py / studio.py
 web/                        # Vite + React 18 + TS SPA 前端（#FC3D21 深色跑团风）
 └── src/                    # api/ components/ pages/ (含 studio/) store/ styles/
-data/modules/               # 原创开团模组 JSON（纳入 git：coc7_fog_lighthouse / dnd5e_ember_crypt / cpred_neon_debt）
+data/modules/               # 原创开团模组 JSON（纳入 git：coc7_fog_lighthouse / dnd5e_ember_crypt / cpred_neon_debt / cpred2049_landing）
 data/preset_wikis/          # 预埋基础世界观 Wiki JSON（纳入 git：coc7_mythos / dnd5e_fantasy / cpred_neon）
 docs/PLATFORM_SPEC.md       # Web 平台架构与 API 契约
 启动跑团平台.bat            # Windows 一键启动脚本

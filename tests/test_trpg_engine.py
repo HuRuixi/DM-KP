@@ -666,7 +666,10 @@ def test_modules_loading_and_secrets_redaction():
         assert full is not None
         assert full.scenario and full.secrets and full.opening_hook
         assert full.persona.sheet is not None
-        assert len(full.companions) >= 1
+        if full.id in ("coc7_fog_lighthouse", "dnd5e_ember_crypt", "cpred_neon_debt"):
+            assert len(full.companions) >= 1
+    landing = load_module("cpred2049_landing")
+    assert landing is not None and landing.companions == [], "开放世界开局不预装同伴，等人自然遇见"
     assert load_module("does_not_exist") is None
     print("✅ 原创模组加载与摘要脱敏测试通过")
 
@@ -1070,7 +1073,7 @@ def test_cpred2049_variant_and_default_wiki():
     assert default_preset_for_ruleset("cpred") == "cpred_neon"
     wiki = build_world_wiki_from_preset("cpred_shenlong_2049")
     assert wiki.title == "赛博朋克：潜龙腾渊"
-    assert len(wiki.pages) == 89
+    assert len(wiki.pages) == 134
     assert len(wiki.pages_by_category("概况")) == 1
     assert wiki.overview_page() is not None
     assert "各方状态" in wiki.overview_page().content
@@ -1086,8 +1089,34 @@ def test_cpred2049_variant_and_default_wiki():
     events = list(session.play({"type": "start"}))
     assert state.prep_done is True
     assert state.preset_wiki_id == "cpred_shenlong_2049"
-    assert state.wiki is not None and len(state.wiki.pages) == 89
+    assert state.wiki is not None and len(state.wiki.pages) == 134
     assert any(ev["type"] == "wiki_updated" for ev in events)
+
+    # cpred2049 的开局模组：新规则集下可见，静态内容完整，开局不崩溃
+    from trpg.modules import load_module
+
+    landing = load_module("cpred2049_landing")
+    assert landing is not None
+    assert landing.ruleset == "cpred2049"
+    assert landing.title == "康陶利剑"
+    assert landing.persona.name == "林渡"
+    assert landing.persona.sheet is not None
+    assert landing.persona.sheet.ruleset == "cpred2049"
+    assert landing.companions == []
+    assert "海伍德工业区" in landing.scenario and "铁壁现场服务" in landing.secrets
+    landing_state = SessionState(
+        title=landing.title,
+        ruleset=landing.ruleset,
+        module_id=landing.id,
+        scenario=landing.scenario,
+        secrets=landing.secrets,
+        persona=landing.persona,
+    )
+    landing_events = list(TRPGSession(landing_state, FakeLLMClient()).play({"type": "start"}))
+    assert landing_state.prep_done is True
+    assert landing_state.preset_wiki_id == "cpred_shenlong_2049"
+    assert landing_state.wiki is not None and len(landing_state.wiki.pages) == 134
+    assert any(ev["type"] == "wiki_updated" for ev in landing_events)
     print("✅ 赛博朋克 RED（2049）变体与默认预埋 Wiki 测试通过")
 
 
