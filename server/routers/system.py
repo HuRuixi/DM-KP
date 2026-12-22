@@ -47,3 +47,11 @@ def write_llm_settings(body: LLMSettingsUpdate) -> dict:
         base_url=body.base_url,
         api_key=body.api_key,
     )
+
+
+@router.get("/trpg/graph")
+def read_trpg_graph_spec() -> dict:
+    """导出 LangGraph 跑团交互流程图元数据、四重门禁定义与 Mermaid 图。"""
+    from trpg import get_trpg_graph_spec
+
+    return get_trpg_graph_spec()

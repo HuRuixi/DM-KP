@@ -8,6 +8,7 @@ from writing_assistant import DeepSeekClient, WorldWikiAgent
 
 from .character_agent import CharacterAgent
 from .dm_agent import DMAgent
+from .graph import build_trpg_turn_graph, run_trpg_turn, sync_session_phase
 from .models import (
     CampaignPrep,
     CharacterCard,
@@ -72,6 +73,8 @@ class TRPGSession:
         self.character_agent = CharacterAgent(client)
         self.wiki_agent = wiki_agent  # 增量维护用；为 None 时跳过自动维护
         self.rng = rng or random.Random()
+        sync_session_phase(self)
+        self._turn_graph = build_trpg_turn_graph(self)
 
     # -------------------- 消息与公开状态 --------------------
     def _append(self, name: str, kind: str, content: str, meta: Optional[Dict[str, Any]] = None) -> ChatMessage:
@@ -124,6 +127,7 @@ class TRPGSession:
         self.state.turn_snapshots = remaining_snaps
         self.state.messages = kept_messages
         self.state.wiki = wiki
+        sync_session_phase(self)
         return True
 
     # -------------------- 角色表查找与补丁 --------------------
@@ -282,19 +286,22 @@ class TRPGSession:
         return False
 
     # -------------------- 同伴流式发言 --------------------
+    def _stream_single_character(self, card: CharacterCard) -> Iterator[Dict[str, Any]]:
+        msg = ChatMessage(name=card.name, kind="character", content="")
+        yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+        final_text = ""
+        for kind, payload in self.character_agent.act_stream(self.state, card):
+            if kind == "token":
+                yield {"type": "token", "id": msg.id, "text": payload}
+            elif kind == "text":
+                final_text = payload
+        msg.content = final_text
+        self.state.messages.append(msg)
+        yield {"type": "message", "message": msg.model_dump()}
+
     def _stream_characters(self) -> Iterator[Dict[str, Any]]:
         for card in self._schedule():
-            msg = ChatMessage(name=card.name, kind="character", content="")
-            yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
-            final_text = ""
-            for kind, payload in self.character_agent.act_stream(self.state, card):
-                if kind == "token":
-                    yield {"type": "token", "id": msg.id, "text": payload}
-                elif kind == "text":
-                    final_text = payload
-            msg.content = final_text
-            self.state.messages.append(msg)
-            yield {"type": "message", "message": msg.model_dump()}
+            yield from self._stream_single_character(card)
 
     # -------------------- 隐式备团（开团前大纲与基础 Wiki 查阅） --------------------
     def _default_key_wiki_pages(self) -> List[str]:
@@ -399,189 +406,13 @@ class TRPGSession:
                 self.state.dm_outline = outline
             self.state.prep_done = True
 
-    # -------------------- 统一事件流 play() --------------------
+    # -------------------- 统一事件流 play()（委托 LangGraph 状态图） --------------------
     def play(self, action: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
-        """统一回合入口，产出 SSE 兼容事件字典流。
+        """统一回合入口，经编译后的 LangGraph 状态图（含门禁与条件路由）流式产出 SSE 事件。
 
-        action: {"type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak", ...}
+        action: {"type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen", ...}
         """
-        act_type = (action or {}).get("type", "").strip().lower()
-
-        if act_type == "start":
-            self._save_snapshot()
-            seed_wiki = bool(action.get("seed_wiki", False))
-            yield from self._prepare_campaign(seed_wiki=seed_wiki)
-
-            # 同伴开场白
-            user_name = self.state.persona.name
-            for card in self.state.characters:
-                if card.first_mes.strip():
-                    content = _substitute(card.first_mes.strip(), card.name, user_name)
-                    msg = self._append(card.name, "character", content)
-                    yield {"type": "message", "message": msg.model_dump()}
-
-            gen = self._handle_dm_with_checks(allow_checks=True)
-            while True:
-                try:
-                    yield next(gen)
-                except StopIteration:
-                    break
-            yield self._event_state()
-            yield {"type": "done"}
-            return
-
-        if act_type == "say":
-            text = str(action.get("text", "")).strip()
-            if not text:
-                yield {"type": "error", "message": "行动内容不能为空"}
-                yield {"type": "done"}
-                return
-            self._save_snapshot()
-            speaker = self.state.persona.name if self.state.mode == "扮演" else "导演"
-            user_msg = self._append(speaker, "user", text)
-            yield {"type": "message", "message": user_msg.model_dump()}
-
-            paused = False
-            gen = self._handle_dm_with_checks(allow_checks=True)
-            while True:
-                try:
-                    yield next(gen)
-                except StopIteration as stop:
-                    paused = bool(stop.value)
-                    break
-
-            if not paused:
-                yield from self._stream_characters()
-                yield from self._end_round_events()
-
-            yield self._event_state()
-            yield {"type": "done"}
-            return
-
-        if act_type == "continue":
-            self._save_snapshot()
-            paused = False
-            gen = self._handle_dm_with_checks(allow_checks=True)
-            while True:
-                try:
-                    yield next(gen)
-                except StopIteration as stop:
-                    paused = bool(stop.value)
-                    break
-
-            if not paused:
-                yield from self._stream_characters()
-                yield from self._end_round_events()
-
-            yield self._event_state()
-            yield {"type": "done"}
-            return
-
-        if act_type == "roll":
-            check_ids = action.get("check_ids")
-            if check_ids:
-                wanted = set(check_ids)
-                targets = [c for c in self.state.pending_checks if c.id in wanted]
-            else:
-                targets = list(self.state.pending_checks)
-
-            if not targets:
-                yield {"type": "error", "message": "当前没有待结算的检定"}
-                yield self._event_state()
-                yield {"type": "done"}
-                return
-
-            self._save_snapshot()
-            resolved_ids = {c.id for c in targets}
-            self.state.pending_checks = [
-                c for c in self.state.pending_checks if c.id not in resolved_ids
-            ]
-
-            for req in targets:
-                result, sys_msg = self._resolve_check(req)
-                yield {"type": "check_result", "result": result.model_dump()}
-                yield {"type": "message", "message": sys_msg.model_dump()}
-
-            # 全部待检定清空后触发 1 次 DM 后续演绎 + 同伴发言 + 回合结束
-            if not self.state.pending_checks:
-                gen = self._handle_dm_with_checks(allow_checks=False)
-                while True:
-                    try:
-                        yield next(gen)
-                    except StopIteration:
-                        break
-                yield from self._stream_characters()
-                yield from self._end_round_events()
-
-            yield self._event_state()
-            yield {"type": "done"}
-            return
-
-        if act_type == "speak":
-            char_name = str(action.get("character", "")).strip()
-            card = self._find_card(char_name)
-            if card is None:
-                yield {"type": "error", "message": f"未找到角色：{char_name}"}
-                yield self._event_state()
-                yield {"type": "done"}
-                return
-            if self._is_dead(card):
-                yield {"type": "error", "message": f"角色「{char_name}」已死亡，无法发言"}
-                yield self._event_state()
-                yield {"type": "done"}
-                return
-            msg = ChatMessage(name=card.name, kind="character", content="")
-            yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
-            final_text = ""
-            for kind, payload in self.character_agent.act_stream(self.state, card):
-                if kind == "token":
-                    yield {"type": "token", "id": msg.id, "text": payload}
-                elif kind == "text":
-                    final_text = payload
-            msg.content = final_text
-            self.state.messages.append(msg)
-            yield {"type": "message", "message": msg.model_dump()}
-            yield self._event_state()
-            yield {"type": "done"}
-            return
-
-        if act_type == "regenerate":
-            if not self.state.messages:
-                yield self._event_state()
-                yield {"type": "done"}
-                return
-            last = self.state.messages[-1]
-            if last.kind == "dm":
-                self._save_snapshot()
-                self.state.messages.pop()
-                gen = self._stream_dm_turn()
-                while True:
-                    try:
-                        yield next(gen)
-                    except StopIteration:
-                        break
-            elif last.kind == "character":
-                card = self._find_card(last.name)
-                if card is not None:
-                    self._save_snapshot()
-                    self.state.messages.pop()
-                    msg = ChatMessage(name=card.name, kind="character", content="")
-                    yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
-                    final_text = ""
-                    for kind, payload in self.character_agent.act_stream(self.state, card):
-                        if kind == "token":
-                            yield {"type": "token", "id": msg.id, "text": payload}
-                        elif kind == "text":
-                            final_text = payload
-                    msg.content = final_text
-                    self.state.messages.append(msg)
-                    yield {"type": "message", "message": msg.model_dump()}
-            yield self._event_state()
-            yield {"type": "done"}
-            return
-
-        yield {"type": "error", "message": f"未知动作类型：{act_type!r}"}
-        yield {"type": "done"}
+        yield from run_trpg_turn(self, action)
 
     # -------------------- 兼容旧版薄封装 --------------------
     def _consume_messages(self, events: Iterator[Dict[str, Any]]) -> List[ChatMessage]:

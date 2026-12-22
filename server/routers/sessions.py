@@ -1,13 +1,25 @@
 """会话路由：CRUD、SSE 流式回合执行、撤销、掷骰与会话 Wiki 管理。"""
 
 import json
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Literal, Optional, Union
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from trpg import CharacterCard, ChatMessage, Persona, SceneInfo, SessionState, TRPGSession, roll
+from trpg import (
+    CharacterCard,
+    ChatMessage,
+    Persona,
+    SceneInfo,
+    SessionState,
+    TRPGSession,
+    character_from_persona,
+    character_to_persona,
+    character_to_wiki_page,
+    import_characters_unified,
+    roll,
+)
 from trpg.rules import RULESETS
 from writing_assistant import WikiPage, WorldWiki
 
@@ -15,6 +27,7 @@ from ..deps import (
     build_wiki_agent,
     drop_session_lock,
     get_card_store,
+    get_character_library,
     get_client,
     get_session_lock,
     get_trpg_store,
@@ -27,7 +40,7 @@ from ..deps import (
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
-_PRIVATE_FIELDS = ("secrets", "turn_snapshots")
+_PRIVATE_FIELDS = ("secrets", "dm_outline", "turn_snapshots")
 
 
 # -------------------- 请求模型 --------------------
@@ -42,6 +55,8 @@ class CreateSessionRequest(BaseModel):
     scenario: str = Field(default="", description="战役背景（玩家可见）")
     secrets: str = Field(default="", description="KP/DM 私密信息（永不下发前端）")
     persona: Persona = Field(default_factory=Persona, description="玩家角色人设与角色表")
+    persona_character_id: str = Field(default="", description="可选：从统一角色库选用主角的角色 ID 或名称")
+    save_persona_to_library: bool = Field(default=False, description="开团时是否顺手将主角保存到统一角色库")
     companions: List[Union[str, CharacterCard]] = Field(
         default_factory=list,
         description="AI 同伴列表（角色卡库名称字符串或内联 CharacterCard 对象）",
@@ -95,6 +110,18 @@ class ImportPresetWikiRequest(BaseModel):
     mode: str = Field(default="merge", description="导入模式：merge（合并）或 replace（替换）")
 
 
+class ImportSessionCharacterRequest(BaseModel):
+    """向进行中的会话导入角色（来自统一角色库或外部文本）。"""
+
+    character_id: str = Field(default="", description="统一角色库中的角色 ID 或名称")
+    content: str = Field(default="", description="可选：直接传入外部角色 JSON / .st / Markdown")
+    format: str = Field(default="auto", description="外部内容格式提示")
+    role: Literal["companion", "pc", "wiki_only"] = Field(
+        default="companion", description="导入用途：加入同伴队伍 / 设为主角 / 仅写入会话 Wiki"
+    )
+    sync_wiki: bool = Field(default=True, description="是否同步将该角色页写入当前会话的世界 Wiki")
+
+
 # -------------------- 内部辅助 --------------------
 
 
@@ -124,7 +151,8 @@ def _format_sse(event: Dict[str, Any]) -> str:
 
 
 def _resolve_companions(items: List[Union[str, CharacterCard]]) -> List[CharacterCard]:
-    """把角色卡名称字符串或内联对象统一解析为 CharacterCard 列表。"""
+    """把角色 ID / 名称字符串或内联对象统一经统一角色库解析为 CharacterCard 列表。"""
+    char_lib = get_character_library()
     card_store = get_card_store()
     cards: List[CharacterCard] = []
     for item in items:
@@ -134,9 +162,9 @@ def _resolve_companions(items: List[Union[str, CharacterCard]]) -> List[Characte
             name = item.strip()
             if not name:
                 continue
-            loaded = card_store.load(name)
+            loaded = char_lib.get(name) or card_store.load(name)
             if loaded is None:
-                raise HTTPException(status_code=404, detail=f"未找到同伴角色卡：{name}")
+                raise HTTPException(status_code=404, detail=f"未找到同伴角色：{name}")
             cards.append(loaded)
     return cards
 
@@ -177,6 +205,15 @@ def create_session(body: CreateSessionRequest) -> dict:
 
     strategy = body.speaker_strategy if body.speaker_strategy in ("natural", "list", "pooled") else "natural"
     companions = _resolve_companions(body.companions)
+
+    persona = body.persona
+    if body.persona_character_id.strip():
+        lib_char = get_character_library().get(body.persona_character_id.strip())
+        if lib_char is None:
+            raise HTTPException(status_code=404, detail=f"统一角色库中未找到主角：{body.persona_character_id}")
+        persona = character_to_persona(lib_char, target_ruleset=ruleset_id)
+    elif body.save_persona_to_library and persona.name.strip():
+        get_character_library().save(character_from_persona(persona, kind="pc"))
 
     wiki: Optional[WorldWiki] = None
     preset_wiki_id = (body.preset_wiki_id or "").strip()
@@ -226,7 +263,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         preset_wiki_id=preset_wiki_id,
         scenario=body.scenario,
         secrets=secrets,
-        persona=body.persona,
+        persona=persona,
         characters=companions,
         speaker_strategy=strategy,
         auto_roll=body.auto_roll,
@@ -591,6 +628,68 @@ def import_preset_wiki_to_session(session_id: str, body: ImportPresetWikiRequest
             "added": added,
             "total_pages": len(wiki.pages),
             "version": wiki.version,
+        }
+    finally:
+        lock.release()
+
+
+@router.post("/{session_id}/characters/import")
+def import_character_into_session(session_id: str, body: ImportSessionCharacterRequest) -> dict:
+    """将统一角色库中的角色或外部角色数据导入正在进行的跑团会话。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再导入角色。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        lib = get_character_library()
+
+        cards: List[CharacterCard] = []
+        if body.character_id.strip():
+            found = lib.get(body.character_id.strip())
+            if found is None:
+                raise HTTPException(status_code=404, detail=f"统一角色库中未找到角色：{body.character_id}")
+            cards = [found]
+        elif body.content.strip():
+            try:
+                res = import_characters_unified(
+                    body.content,
+                    format_hint=body.format,
+                    ruleset_hint=state.ruleset,
+                    kind_hint="pc" if body.role == "pc" else "companion",
+                )
+                cards = res.characters
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            raise HTTPException(status_code=400, detail="请指定 character_id 或传入角色 content")
+
+        imported_names: List[str] = []
+        for card in cards:
+            imported_names.append(card.name)
+            if body.role == "pc":
+                state.persona = character_to_persona(card, target_ruleset=state.ruleset)
+            elif body.role == "companion":
+                replaced = False
+                for idx, existing in enumerate(state.characters):
+                    if existing.name == card.name:
+                        state.characters[idx] = card
+                        replaced = True
+                        break
+                if not replaced:
+                    state.characters.append(card)
+
+            if body.sync_wiki or body.role == "wiki_only":
+                if state.wiki is None:
+                    state.wiki = WorldWiki(title=state.title)
+                state.wiki.upsert_page(character_to_wiki_page(card))
+                state.wiki.log_entry(f"导入角色：{card.name}（{body.role}）")
+
+        store.save_session(state)
+        return {
+            "imported": imported_names,
+            "role": body.role,
+            "state": strip_private_state(state),
         }
     finally:
         lock.release()

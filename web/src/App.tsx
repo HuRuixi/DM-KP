@@ -43,6 +43,14 @@ export default function App() {
         }
       />
       <Route
+        path="/characters"
+        element={
+          <Layout>
+            <CardsPage />
+          </Layout>
+        }
+      />
+      <Route
         path="/settings"
         element={
           <Layout>

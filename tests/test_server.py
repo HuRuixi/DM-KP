@@ -547,6 +547,138 @@ def test_preset_wikis_and_campaign_prep_api():
     assert custom_id not in {p["id"] for p in client.get("/api/preset-wikis").json()}
 
 
+def test_langgraph_and_unified_characters_api():
+    import base64
+    import struct
+    import zlib
+
+    client = _make_client()
+
+    # 1. LangGraph 状态图自省接口
+    r_graph = client.get("/api/trpg/graph")
+    assert r_graph.status_code == 200
+    g_spec = r_graph.json()
+    assert g_spec["engine"] == "langgraph"
+    assert len(g_spec["gates"]) == 4
+    assert "entry_gate" in g_spec["mermaid"] and "check_dispatch_gate" in g_spec["mermaid"]
+
+    # 2. 统一角色导入：骰娘 .st 录卡指令串（自动识别 cpred 主角）
+    r_st = client.post(
+        "/api/characters/import",
+        json={
+            "content": ".st 银狐 INT7 REF8 DEX7 TECH6 COOL7 WILL6 LUCK6 MOVE6 BODY7 EMP6 HP45/45 手枪6",
+            "kind": "pc",
+            "save": True,
+        },
+    )
+    assert r_st.status_code == 200, r_st.text
+    assert r_st.json()["detected_format"] == "st_dice"
+    assert r_st.json()["count"] == 1
+    silver_fox = r_st.json()["imported"][0]
+    assert silver_fox["name"] == "银狐" and silver_fox["ruleset"] == "cpred"
+
+    # 3. 统一文件上传导入：SillyTavern .png 二进制角色卡图片
+    def _png_chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I4s", len(data), ctype) + data + struct.pack(">I", crc)
+
+    st_png_card = {
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "脉冲",
+            "description": "改装义体医生",
+            "personality": "冷静毒舌",
+            "first_mes": "躺上手术台前先付定金。",
+        },
+    }
+    b64_chara = base64.b64encode(json.dumps(st_png_card, ensure_ascii=False).encode("utf-8"))
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + _png_chunk(b"tEXt", b"chara\x00" + b64_chara)
+        + _png_chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+        + _png_chunk(b"IEND", b"")
+    )
+    r_png = client.post(
+        "/api/characters/import-file",
+        files={"file": ("pulse.png", png_bytes, "image/png")},
+        data={"ruleset": "cpred", "kind": "companion", "save": "true"},
+    )
+    assert r_png.status_code == 200, r_png.text
+    assert r_png.json()["detected_format"] == "sillytavern_png"
+    assert r_png.json()["imported"][0]["name"] == "脉冲"
+
+    # 4. 从内置模组一键提取全部角色入库
+    r_src = client.post(
+        "/api/characters/import-from-source",
+        json={"source_type": "module", "source_id": "cpred_neon_debt", "save": True},
+    )
+    assert r_src.status_code == 200, r_src.text
+    assert r_src.json()["count"] >= 2
+    assert (
+        client.post(
+            "/api/characters/import-from-source",
+            json={"source_type": "module", "source_id": "missing_mod_id"},
+        ).status_code
+        == 404
+    )
+
+    # 5. 按条件检索统一角色库 + 视图转换 + 与 /api/cards 双向兼容
+    r_filter = client.get("/api/characters", params={"kind": "pc", "ruleset": "cpred"})
+    assert r_filter.status_code == 200
+    assert any(c["name"] == "银狐" for c in r_filter.json())
+
+    r_detail = client.get("/api/characters/银狐", params={"target_ruleset": "cpred"})
+    assert r_detail.status_code == 200
+    assert r_detail.json()["as_persona"]["sheet"]["attributes"]["REF"] == 8
+    assert r_detail.json()["as_wiki_page"]["category"] == "角色"
+    assert any(c["name"] == "银狐" for c in client.get("/api/cards").json())
+
+    # 6. 开团直接引用统一角色库主角（persona_character_id），并向进行中会话导入同伴同步 Wiki
+    r_sess = client.post(
+        "/api/sessions",
+        json={
+            "title": "霓虹门禁集成测试团",
+            "ruleset": "cpred",
+            "scenario": "夜之城沃森区工业码头交接任务。",
+            "persona_character_id": "银狐",
+            "auto_roll": False,
+        },
+    )
+    assert r_sess.status_code == 200, r_sess.text
+    sid = r_sess.json()["session_id"]
+    assert r_sess.json()["state"]["persona"]["name"] == "银狐"
+    assert r_sess.json()["state"]["persona"]["sheet"]["skills"]["手枪"] == 6
+
+    r_join = client.post(
+        f"/api/sessions/{sid}/characters/import",
+        json={"character_id": "脉冲", "role": "companion", "sync_wiki": True},
+    )
+    assert r_join.status_code == 200, r_join.text
+    assert any(c["name"] == "脉冲" for c in r_join.json()["state"]["characters"])
+    w_pages = client.get(f"/api/sessions/{sid}/wiki").json()["pages"]
+    assert any(p["title"] == "脉冲" and p["category"] == "角色" for p in w_pages)
+
+    # 7. SSE 回合触发待检定后，验证门禁拦截非法绕过检定的 say 请求
+    triggered = False
+    for step in range(4):
+        r_turn = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": f"潜入第{step + 1}道闸门。"})
+        evs = _parse_sse(r_turn.text)
+        if any(e["type"] == "check_required" for e in evs):
+            triggered = True
+            break
+    assert triggered, "期望触发 check_required 进入 awaiting_roll 门禁状态"
+    cur_state = client.get(f"/api/sessions/{sid}").json()["state"]
+    assert cur_state["phase"] == "awaiting_roll"
+
+    r_blocked = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "不掷骰强行推进"})
+    assert r_blocked.status_code == 200
+    blocked_evs = _parse_sse(r_blocked.text)
+    assert any(
+        e["type"] == "gate_blocked" and e["code"] == "pending_checks_locked" for e in blocked_evs
+    )
+
+
 # -------------------- 入口 --------------------
 
 if __name__ == "__main__":
@@ -561,6 +693,7 @@ if __name__ == "__main__":
         test_turn_autosaves_and_releases_lock_on_error,
         test_spa_fallback_and_api_404,
         test_preset_wikis_and_campaign_prep_api,
+        test_langgraph_and_unified_characters_api,
     ]
     passed = 0
     try:

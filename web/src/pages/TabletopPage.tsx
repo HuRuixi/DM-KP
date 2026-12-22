@@ -150,6 +150,10 @@ export default function TabletopPage() {
 
   const gmTitle = formatGmTitle(state.ruleset)
   const pendingChecks = state.pending_checks ?? []
+  const phase = state.phase ?? (pendingChecks.length > 0 ? 'awaiting_roll' : 'idle')
+  const isRollLocked = phase === 'awaiting_roll' || pendingChecks.length > 0
+  const isEndedLocked = phase === 'ended'
+  const isActionGateLocked = isRollLocked || isEndedLocked
   const suggestedActions = state.suggested_actions ?? []
   const companions = state.characters ?? []
   const mutedList = state.muted ?? []
@@ -165,6 +169,19 @@ export default function TabletopPage() {
               <h1 className="scene-title">{state.title}</h1>
               <span className="badge badge-accent">{formatRuleset(state.ruleset)}</span>
               <span className="badge">第 {state.round} 回合</span>
+              {isEndedLocked ? (
+                <span className="badge badge-danger" title="终局门禁已锁定">
+                  🏁 终局门禁
+                </span>
+              ) : isRollLocked ? (
+                <span className="badge badge-warning" title="LangGraph 待检定门禁锁定中">
+                  🔒 待掷骰门禁
+                </span>
+              ) : (
+                <span className="badge badge-info" title="LangGraph 状态机就绪">
+                  ● 可行动
+                </span>
+              )}
             </div>
             {(state.scene?.location || state.scene?.time || state.scene?.mood) && (
               <div className="scene-meta" style={{ marginTop: 3 }}>
@@ -338,6 +355,36 @@ export default function TabletopPage() {
           </div>
         </div>
 
+        {/* 终局门禁横幅 */}
+        {isEndedLocked && (
+          <div className="pending-banner" style={{ borderColor: 'rgba(239,68,68,0.45)' }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ fontSize: 13 }}>
+                <strong style={{ color: '#fca5a5' }}>🏁 终局门禁已触发：</strong>
+                <span>{state.ended_reason || '主角已阵亡或战役已进入终局阶段'}</span>
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={isStreaming || messages.length === 0}
+                  onClick={undo}
+                >
+                  ↶ 撤销至上一回合
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={isStreaming}
+                  onClick={() => runAction({ type: 'reopen' })}
+                >
+                  🔓 解除终局锁（后日谈）
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 待检定横幅 */}
         {pendingChecks.length > 0 && (
           <div className="pending-banner">
@@ -389,7 +436,7 @@ export default function TabletopPage() {
                   key={idx}
                   type="button"
                   className="chip"
-                  disabled={isStreaming || pendingChecks.length > 0}
+                  disabled={isStreaming || isActionGateLocked}
                   onClick={() => runAction({ type: 'say', text: act })}
                 >
                   ✦ {act}
@@ -402,20 +449,22 @@ export default function TabletopPage() {
             <textarea
               className="composer-textarea"
               placeholder={
-                pendingChecks.length > 0
-                  ? '当前有待完成的检定，请先在上方点击掷骰...'
-                  : `以「${state.persona.name}」的视角描述你的行动或对话（Enter 发送，Shift+Enter 换行）`
+                isEndedLocked
+                  ? '战役终局门禁已锁定，可点击上方「撤销」或「解除终局锁」...'
+                  : isRollLocked
+                    ? '待检定门禁锁定中：请先在上方点击 🎲 掷骰完成检定...'
+                    : `以「${state.persona.name}」的视角描述你的行动或对话（Enter 发送，Shift+Enter 换行）`
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={isStreaming}
+              disabled={isStreaming || isActionGateLocked}
             />
             <button
               type="button"
               className="btn btn-primary"
               style={{ height: 44, padding: '0 20px' }}
-              disabled={isStreaming || !input.trim()}
+              disabled={isStreaming || isActionGateLocked || !input.trim()}
               onClick={handleSend}
             >
               {isStreaming ? <span className="spinner" /> : '发送'}
@@ -427,7 +476,7 @@ export default function TabletopPage() {
               <button
                 type="button"
                 className="btn btn-xs"
-                disabled={isStreaming}
+                disabled={isStreaming || isActionGateLocked}
                 onClick={() => runAction({ type: 'continue' })}
                 title="让 DM 继续推进剧情"
               >
@@ -436,7 +485,7 @@ export default function TabletopPage() {
               <button
                 type="button"
                 className="btn btn-xs"
-                disabled={isStreaming || messages.length === 0}
+                disabled={isStreaming || isActionGateLocked || messages.length === 0}
                 onClick={() => runAction({ type: 'regenerate' })}
                 title="重新生成最后一条回复"
               >

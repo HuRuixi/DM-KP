@@ -8,6 +8,7 @@
 from .models import (
     CampaignPrep,
     CharacterCard,
+    CharacterKind,
     CharacterSheet,
     ChatMessage,
     CheckRequest,
@@ -16,6 +17,7 @@ from .models import (
     Resource,
     SceneInfo,
     SessionPatch,
+    SessionPhase,
     SessionState,
     SheetChange,
     StatePatch,
@@ -37,8 +39,25 @@ from .rules import (
 from .fake_llm import FakeLLMClient
 from .cards import CardStore, import_card, parse_card_json
 from .card_smith import forge_card
+from .characters import (
+    CharacterImportResult,
+    CharacterLibrary,
+    character_from_persona,
+    character_from_story_character,
+    character_from_wiki_page,
+    character_to_persona,
+    character_to_story_character,
+    character_to_wiki_page,
+    extract_png_chara_json,
+    import_characters_from_bytes,
+    import_characters_unified,
+    normalize_character,
+    parse_markdown_character,
+    parse_st_dice_character,
+)
 from .dm_agent import DMAgent, StreamMarkerFilter, split_dm_output
 from .character_agent import CharacterAgent
+from .graph import build_trpg_turn_graph, get_trpg_graph_spec, run_trpg_turn, sync_session_phase
 from .modules import ModuleDef, list_modules, load_module, module_summary
 from .preset_wikis import (
     PresetWikiDef,
@@ -55,6 +74,7 @@ from .store import TRPGStore
 __all__ = [
     "CampaignPrep",
     "CharacterCard",
+    "CharacterKind",
     "CharacterSheet",
     "ChatMessage",
     "CheckRequest",
@@ -63,6 +83,7 @@ __all__ = [
     "Resource",
     "SceneInfo",
     "SessionPatch",
+    "SessionPhase",
     "SessionState",
     "SheetChange",
     "StatePatch",
@@ -81,6 +102,24 @@ __all__ = [
     "import_card",
     "parse_card_json",
     "forge_card",
+    "CharacterLibrary",
+    "CharacterImportResult",
+    "normalize_character",
+    "character_to_persona",
+    "character_from_persona",
+    "character_to_story_character",
+    "character_from_story_character",
+    "character_to_wiki_page",
+    "character_from_wiki_page",
+    "extract_png_chara_json",
+    "parse_st_dice_character",
+    "parse_markdown_character",
+    "import_characters_unified",
+    "import_characters_from_bytes",
+    "build_trpg_turn_graph",
+    "run_trpg_turn",
+    "get_trpg_graph_spec",
+    "sync_session_phase",
     "DMAgent",
     "StreamMarkerFilter",
     "split_dm_output",

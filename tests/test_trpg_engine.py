@@ -1068,6 +1068,316 @@ def test_campaign_prep_outline_and_wiki_lookup():
     print("✅ DM 开团前隐式备团（大纲 + 基础 Wiki 查阅 + 脱敏）测试通过")
 
 
+# -------------------- LangGraph 状态图门禁与统一角色库测试 --------------------
+
+
+def _build_minimal_st_png(card_payload: dict, keyword: str = "chara") -> bytes:
+    """用标准库构造最小合法 PNG 二进制流并写入 SillyTavern tEXt Base64 角色卡块。"""
+    import base64
+    import struct
+    import zlib
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I4s", len(data), ctype) + data + struct.pack(">I", crc)
+
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    b64 = base64.b64encode(json.dumps(card_payload, ensure_ascii=False).encode("utf-8"))
+    text_chunk = _chunk(b"tEXt", keyword.encode("latin1") + b"\x00" + b64)
+    idat = _chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+    iend = _chunk(b"IEND", b"")
+    return sig + ihdr + text_chunk + idat + iend
+
+
+def test_langgraph_spec_and_mermaid():
+    from trpg import get_trpg_graph_spec
+
+    spec = get_trpg_graph_spec()
+    assert spec["engine"] == "langgraph"
+    assert spec["phases"] == ["idle", "awaiting_roll", "ended"]
+    gate_nodes = {g["node"] for g in spec["gates"]}
+    assert gate_nodes == {
+        "entry_gate",
+        "check_dispatch_gate",
+        "pc_vital_gate",
+        "companion_schedule_gate",
+    }
+    assert gate_nodes <= set(spec["nodes"])
+    assert any(e["conditional"] for e in spec["edges"])
+    for node_name in gate_nodes:
+        assert node_name in spec["mermaid"]
+    print("✅ LangGraph 状态图拓扑导出与 Mermaid 可视化测试通过")
+
+
+def test_langgraph_pending_check_and_duplicate_start_gates():
+    fake = FakeLLMClient(check_every=1, chunk_size=8)
+    state = _coc_state(auto_roll=False)
+    session = TRPGSession(state, fake, rng=random.Random(101))
+
+    # 空检定门禁：无待检定时 roll 被拦截
+    ev_empty_roll = _collect_play(session, {"type": "roll"})
+    assert any(e["type"] == "gate_blocked" and e["code"] == "no_pending_checks" for e in ev_empty_roll)
+
+    # 玩家行动触发待检定 -> check_dispatch_gate 挂起回合且锁定 awaiting_roll
+    ev_say = _collect_play(session, {"type": "say", "text": "我撬开灯塔底层的锈锁。"})
+    assert any(e["type"] == "check_required" for e in ev_say)
+    assert state.phase == "awaiting_roll"
+    assert len(state.pending_checks) == 1
+    assert "check_dispatch_gate" in state.last_graph_trace
+    assert "companions_act" not in state.last_graph_trace
+    assert state.round == 0
+
+    # 待检定挂起门禁：未掷骰前严禁 say / continue / speak / regenerate，且绝不调用 LLM
+    calls_before = len(fake.calls)
+    for blocked_act in (
+        {"type": "say", "text": "试图绕过检定继续走"},
+        {"type": "continue"},
+        {"type": "speak", "character": "沈阿棠"},
+        {"type": "regenerate"},
+    ):
+        ev_blk = _collect_play(session, blocked_act)
+        assert any(
+            e["type"] == "gate_blocked" and e["code"] == "pending_checks_locked" for e in ev_blk
+        ), f"动作 {blocked_act} 应被待检定门禁拦截"
+    assert len(fake.calls) == calls_before, "门禁拦截后不应触发任何 LLM 调用"
+    assert state.round == 0
+
+    # 传入不存在的 check_id 也应被空检定门禁拒绝
+    ev_bad_id = _collect_play(session, {"type": "roll", "check_ids": ["non_existent_id"]})
+    assert any(e["type"] == "gate_blocked" and e["code"] == "no_pending_checks" for e in ev_bad_id)
+
+    # 正常 roll 结算 -> 解锁回 idle 并完成后续演绎与回合递增
+    ev_roll = _collect_play(session, {"type": "roll"})
+    assert any(e["type"] == "check_result" for e in ev_roll)
+    assert state.pending_checks == []
+    assert state.phase == "idle"
+    assert state.round == 1
+
+    # 重复开团门禁：已有消息/回合的会话拒绝重复 start
+    ev_dup_start = _collect_play(session, {"type": "start"})
+    assert any(e["type"] == "gate_blocked" and e["code"] == "already_started" for e in ev_dup_start)
+    print("✅ LangGraph 待检定挂起门禁、空检定门禁与重复开团门禁测试通过")
+
+
+def test_langgraph_pc_vital_ended_gate_reopen_and_undo():
+    class _LethalDMClient(FakeLLMClient):
+        def chat_completion_stream(self, messages, temperature=0.7, max_tokens=None):
+            sys_prompt = messages[0]["content"] if messages else ""
+            if "扮演" in sys_prompt and "仅输出该角色" in sys_prompt:
+                yield "沈阿棠惊呼一声。"
+                return
+            yield "不可名状的低语击碎了你的理智。\n<<<STATE>>>\n"
+            yield json.dumps(
+                {
+                    "state_changes": [{"target": "周明远", "field": "status", "value": "永久疯狂"}],
+                    "sheet_changes": [{"actor": "周明远", "stat": "SAN", "op": "set", "value": "0"}],
+                    "check_requests": [],
+                    "suggested_actions": [],
+                },
+                ensure_ascii=False,
+            )
+
+    state = _coc_state(auto_roll=False)
+    session = TRPGSession(state, _LethalDMClient(), rng=random.Random(202))
+
+    ev_lethal = _collect_play(session, {"type": "say", "text": "我直视祭坛中央的裂隙。"})
+    assert state.phase == "ended"
+    assert "永久疯狂" in state.ended_reason
+    assert "pc_vital_gate" in state.last_graph_trace
+    # 触发主角终局门禁时应跳过同伴常规闲聊
+    assert "companions_act" not in state.last_graph_trace
+    assert any(
+        e["type"] == "message" and "终局通告" in e["message"]["content"] for e in ev_lethal
+    )
+
+    # 终局门禁：phase == 'ended' 时拦截后续常规行动
+    ev_blocked = _collect_play(session, {"type": "say", "text": "我还想继续调查"})
+    assert any(e["type"] == "gate_blocked" and e["code"] == "session_ended" for e in ev_blocked)
+
+    # reopen 显式解除终局锁定
+    ev_reopen = _collect_play(session, {"type": "reopen"})
+    assert state.phase == "idle"
+    assert state.ended_reason == ""
+    assert any(
+        e["type"] == "message" and "解除终局门禁" in e["message"]["content"] for e in ev_reopen
+    )
+
+    # 再次触发终局并测试 undo_last_turn 可回退终局 phase
+    _collect_play(session, {"type": "say", "text": "再次直视深渊。"})
+    assert state.phase == "ended"
+    assert session.undo_last_turn() is True
+    assert state.phase == "idle"
+    print("✅ LangGraph 主角终局门禁、reopen 解锁与撤销回退测试通过")
+
+
+def test_unified_character_library_and_multi_format_importers():
+    from trpg import (
+        CardStore,
+        CharacterLibrary,
+        character_from_persona,
+        character_from_story_character,
+        character_from_wiki_page,
+        character_to_persona,
+        character_to_story_character,
+        character_to_wiki_page,
+        import_characters_from_bytes,
+        import_characters_unified,
+    )
+    from writing_assistant import WikiPage, WorldWiki
+
+    tmp_root = Path(tempfile.mkdtemp(prefix="trpg_charlib_"))
+    try:
+        lib = CharacterLibrary(tmp_root)
+        legacy_store = CardStore(tmp_root)
+
+        # 1. SillyTavern V2 JSON 导入
+        st_v2 = {
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "艾琳娜",
+                "description": "流浪占星师",
+                "personality": "神秘温和",
+                "first_mes": "星辰今晚有些躁动。",
+                "tags": ["占星", "法师"],
+                "extensions": {"talkativeness": 0.8},
+            },
+        }
+        r_st = import_characters_unified(json.dumps(st_v2, ensure_ascii=False))
+        assert r_st.detected_format == "sillytavern"
+        assert len(r_st.characters) == 1 and r_st.characters[0].name == "艾琳娜"
+        lib.save(r_st.characters[0])
+        # 与旧 CardStore 100% 互通
+        assert legacy_store.load("艾琳娜") is not None
+
+        # 2. SillyTavern PNG 图片嵌入块导入
+        png_bytes = _build_minimal_st_png(
+            {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "渡鸦",
+                    "description": "夜之城情报贩子",
+                    "personality": "机警多疑",
+                    "first_mes": "想要情报？先亮出你的诚意。",
+                },
+            }
+        )
+        r_png = import_characters_from_bytes(png_bytes, filename="raven.png", ruleset_hint="cpred")
+        assert r_png.detected_format == "sillytavern_png"
+        assert r_png.characters[0].name == "渡鸦"
+        assert r_png.characters[0].source_format == "sillytavern_png"
+        lib.save(r_png.characters[0])
+
+        # 3. 骰娘 .st 录卡属性串（自动识别 CoC7）
+        r_dice = import_characters_unified(
+            ".st 顾清河 STR50 CON55 SIZ60 DEX65 POW70 HP11/11 SAN70/99 侦查75 图书馆使用70"
+        )
+        assert r_dice.detected_format == "st_dice"
+        c_dice = r_dice.characters[0]
+        assert c_dice.name == "顾清河" and c_dice.ruleset == "coc7" and c_dice.kind == "pc"
+        assert c_dice.sheet is not None
+        assert c_dice.sheet.attributes["STR"] == 50 and c_dice.sheet.skills["侦查"] == 75
+        assert c_dice.sheet.resources["SAN"].current == 70
+        lib.save(c_dice)
+
+        # 4. 结构化 Markdown 混排 .st（自动识别 cpred 并建表）
+        md_text = (
+            "# 零点\n"
+            "- 定位：同伴\n"
+            "- 性格：嘴毒心细\n"
+            "- 阵营：来生酒吧, 自由黑客\n"
+            "- 标签：黑客, 赛博\n"
+            ".st INT8 TECH8 EMP6 HP40/40 电子安防6\n"
+            "潜伏在沃森区旧网边缘的窜网使。"
+        )
+        r_md = import_characters_unified(md_text)
+        assert r_md.detected_format == "markdown"
+        c_md = r_md.characters[0]
+        assert c_md.name == "零点" and c_md.kind == "companion" and c_md.ruleset == "cpred"
+        assert c_md.sheet is not None and c_md.sheet.attributes["TECH"] == 8
+        assert c_md.sheet.resources["HUM"].current == 60
+        assert "来生酒吧" in c_md.affiliations
+        lib.save(c_md)
+
+        # 5. 世界 Wiki 可逆 Markdown 批量提取「角色」页（忽略非角色页）
+        wiki = WorldWiki(title="测试设定维基")
+        wiki.upsert_page(
+            WikiPage(
+                title="老铁叔",
+                category="角色",
+                infobox={"species": "人类", "status": "存活", "affiliations": ["海伍德帮"]},
+                content="海伍德街头老牌中间人。",
+            )
+        )
+        wiki.upsert_page(WikiPage(title="霓虹港", category="地点", content="港口工业区。"))
+        r_wiki = import_characters_unified(wiki.to_markdown_editable())
+        assert r_wiki.detected_format == "wiki_markdown"
+        assert len(r_wiki.characters) == 1 and r_wiki.characters[0].name == "老铁叔"
+        lib.save(r_wiki.characters[0])
+
+        # 6. 批量 JSON（混合纯 CharacterSheet 与写作引擎 StoryCharacter）
+        batch_payload = {
+            "characters": [
+                {
+                    "name": "索林",
+                    "ruleset": "dnd5e",
+                    "attributes": {"STR": 16, "DEX": 12, "CON": 14, "INT": 10, "WIS": 12, "CHA": 8},
+                    "resources": {"HP": 13},
+                    "derived": {"AC": 16},
+                },
+                {
+                    "name": "白鸦夫人",
+                    "species": "半精灵",
+                    "status": "存活",
+                    "abilities": ["幻术", "读心"],
+                    "goals": ["夺回秘典"],
+                    "description": "隐居高塔的秘术学者。",
+                },
+            ]
+        }
+        r_batch = import_characters_unified(json.dumps(batch_payload, ensure_ascii=False))
+        assert r_batch.detected_format == "batch_json" and len(r_batch.characters) == 2
+        for c in r_batch.characters:
+            lib.save(c)
+
+        # 7. LLM 设定直出锻造 + 自动建表（FakeLLMClient 离线）
+        r_forge = import_characters_unified(
+            "一位背负银剑的落魄骑士，沉默寡言但重诺。",
+            format_hint="forge",
+            ruleset_hint="dnd5e",
+            kind_hint="pc",
+            client=FakeLLMClient(),
+            generate_sheet=True,
+        )
+        assert r_forge.detected_format == "forge"
+        assert r_forge.characters[0].sheet is not None
+        assert r_forge.characters[0].sheet.ruleset == "dnd5e"
+
+        # 8. 统一检索过滤与跨模块互转校验
+        assert len(lib.list_all(kind="pc", ruleset="coc7")) == 1
+        assert len(lib.list_all(kind="companion", ruleset="cpred")) == 2
+        assert len(lib.list_all(query="窜网使")) == 1
+        assert len(lib.list_all(tag="黑客")) == 1
+
+        p_view = character_to_persona(c_dice)
+        assert p_view.name == "顾清河" and p_view.sheet is not None
+        assert character_from_persona(p_view).name == "顾清河"
+
+        wp_view = character_to_wiki_page(c_md)
+        assert wp_view.category == "角色" and "来生酒吧" in wp_view.infobox.get("affiliations", [])
+        assert character_from_wiki_page(wp_view).name == "零点"
+
+        sc_view = character_to_story_character(lib.get("白鸦夫人"))
+        assert sc_view.species == "半精灵" and "幻术" in sc_view.abilities
+        assert character_from_story_character(sc_view).name == "白鸦夫人"
+
+        assert lib.delete("老铁叔") is True
+        assert lib.get("老铁叔") is None
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+    print("✅ 统一角色库 CRUD、旧卡库互通与 7 种角色导入格式测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -1109,4 +1419,8 @@ if __name__ == "__main__":
     test_cpred_module_loading_and_no_secrets_leak()
     test_preset_wikis_loading_and_merge()
     test_campaign_prep_outline_and_wiki_lookup()
-    print("\n🎉 TRPG 新引擎测试全部通过（40/40）")
+    test_langgraph_spec_and_mermaid()
+    test_langgraph_pending_check_and_duplicate_start_gates()
+    test_langgraph_pc_vital_ended_gate_reopen_and_undo()
+    test_unified_character_library_and_multi_format_importers()
+    print("\n🎉 TRPG 新引擎测试全部通过（44/44）")

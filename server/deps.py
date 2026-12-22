@@ -18,7 +18,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from trpg import CardStore, SessionState, TRPGStore
+from trpg import CardStore, CharacterLibrary, SessionState, TRPGStore
 from writing_assistant import DeepSeekClient, WorkStore, WorldWikiAgent
 
 
@@ -69,6 +69,11 @@ def get_trpg_store() -> TRPGStore:
 def get_card_store() -> CardStore:
     """构造指向当前数据目录的 CardStore。"""
     return CardStore(get_trpg_dir() / "cards")
+
+
+def get_character_library() -> CharacterLibrary:
+    """构造统一角色库（与 CardStore 共享底层目录，保证 100% 双向互通）。"""
+    return CharacterLibrary(get_trpg_dir() / "cards")
 
 
 def get_work_store() -> WorkStore:

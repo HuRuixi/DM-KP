@@ -44,6 +44,8 @@ CheckKind = Literal["skill", "attribute", "save", "attack", "sanity", "luck", "d
 CheckDifficulty = Literal["regular", "hard", "extreme"]
 CheckAdvantage = Literal["none", "advantage", "disadvantage", "bonus", "penalty"]
 CheckOutcome = Literal["critical", "extreme", "hard", "success", "failure", "fumble"]
+SessionPhase = Literal["idle", "awaiting_roll", "ended"]
+CharacterKind = Literal["pc", "companion", "npc", "any"]
 
 
 class CheckRequest(BaseModel):
@@ -93,11 +95,20 @@ class SceneInfo(BaseModel):
 
 # -------------------- 角色卡、人设与消息 --------------------
 class CharacterCard(BaseModel):
-    """角色卡：制造一个角色 Agent 所需的全部人设素材。"""
+    """角色卡：制造一个角色 Agent 所需的全部人设素材（同时兼容统一角色库元数据）。"""
 
+    id: str = Field(default="", description="角色库唯一 ID（留空时按角色名派生）")
     name: str = Field(..., description="角色名")
+    kind: CharacterKind = Field(default="any", description="角色定位：pc / companion / npc / any")
+    ruleset: str = Field(default="", description="关联规则集 ID（留空则自动跟随 sheet 或通用）")
+    aliases: List[str] = Field(default_factory=list, description="别名/称号")
+    species: str = Field(default="人类", description="种族/身份类别")
+    status: str = Field(default="存活", description="生命状态：存活/死亡/失踪/未知")
     description: str = Field(default="", description="角色核心定义（外貌/背景/设定）")
     personality: str = Field(default="", description="性格一句话摘要")
+    abilities: List[str] = Field(default_factory=list, description="能力/专长摘要")
+    goals: List[str] = Field(default_factory=list, description="角色动机与目标")
+    affiliations: List[str] = Field(default_factory=list, description="所属组织/阵营/关系")
     first_mes: str = Field(default="", description="开场白（作为会话中该角色首条消息）")
     mes_example: str = Field(default="", description="示例对话（<START> 分隔，{{char}}/{{user}} 宏）")
     system_prompt: str = Field(default="", description="角色级主提示词（留空用默认扮演指令）")
@@ -105,7 +116,9 @@ class CharacterCard(BaseModel):
     talkativeness: float = Field(default=0.5, ge=0.0, le=1.0, description="发言积极性（natural 调度掷骰阈值）")
     depth_prompt: str = Field(default="", description="角色注：注入到对话历史末尾前的提醒")
     tags: List[str] = Field(default_factory=list, description="标签（管理用）")
-    sheet: Optional[CharacterSheet] = Field(default=None, description="可选角色表（AI 同伴战斗/检定用）")
+    sheet: Optional[CharacterSheet] = Field(default=None, description="可选角色表（PC/同伴战斗与检定用）")
+    source_format: str = Field(default="manual", description="导入来源格式标记")
+    updated_at: str = Field(default="", description="最近更新时间 ISO 字符串")
 
 
 class Persona(BaseModel):
@@ -196,6 +209,13 @@ class SessionState(BaseModel):
         default_factory=list, description="备团阶段选定重点查阅的基础 Wiki 页面标题"
     )
     prep_done: bool = Field(default=False, description="是否已完成开团前隐式备团")
+    phase: SessionPhase = Field(
+        default="idle", description="LangGraph 交互门禁阶段：idle / awaiting_roll / ended"
+    )
+    ended_reason: str = Field(default="", description="战役终局原因说明（仅 phase=='ended' 时非空）")
+    last_graph_trace: List[str] = Field(
+        default_factory=list, description="最近一次回合流经的 LangGraph 节点轨迹"
+    )
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")
     auto_roll: bool = Field(default=False, description="是否自动代掷玩家检定")

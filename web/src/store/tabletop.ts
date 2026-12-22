@@ -153,8 +153,13 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
         }
         case 'check_required':
           set((s) => ({
-            state: s.state ? { ...s.state, pending_checks: ev.checks } : s.state,
+            state: s.state
+              ? { ...s.state, pending_checks: ev.checks, phase: 'awaiting_roll' }
+              : s.state,
           }))
+          break
+        case 'gate_blocked':
+          set({ error: ev.message })
           break
         case 'progress':
           set({ progressText: ev.text })

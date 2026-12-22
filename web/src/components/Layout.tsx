@@ -70,7 +70,7 @@ export function Layout({ children, tabletop = false }: LayoutProps) {
               开团
             </NavLink>
             <NavLink to="/cards" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
-              角色卡
+              角色库
             </NavLink>
             <NavLink to="/studio" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
               工坊

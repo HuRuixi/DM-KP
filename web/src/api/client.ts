@@ -20,6 +20,7 @@ import type {
   SessionSummary,
   TurnAction,
   UndoResponse,
+  UnifiedCharacterImportResponse,
   WikiExportResponse,
   WikiMaintainResponse,
   WikiPage,
@@ -188,6 +189,93 @@ export const forgeCardFromText = (text: string) =>
   request<CharacterCard>('/api/cards/forge', {
     method: 'POST',
     body: JSON.stringify({ text }),
+  })
+
+/* ---------- 统一角色库与多格式角色导入 ---------- */
+
+export const listCharacters = (params?: {
+  kind?: string
+  ruleset?: string
+  q?: string
+  tag?: string
+}) => {
+  const sp = new URLSearchParams()
+  if (params?.kind && params.kind !== 'all') sp.set('kind', params.kind)
+  if (params?.ruleset && params.ruleset !== 'all') sp.set('ruleset', params.ruleset)
+  if (params?.q) sp.set('q', params.q)
+  if (params?.tag) sp.set('tag', params.tag)
+  const qs = sp.toString()
+  return request<CharacterCard[]>(qs ? `/api/characters?${qs}` : '/api/characters')
+}
+
+export const saveCharacter = (charIdOrName: string, card: CharacterCard) =>
+  request<CharacterCard>(`/api/characters/${encodeURIComponent(charIdOrName)}`, {
+    method: 'PUT',
+    body: JSON.stringify(card),
+  })
+
+export const deleteCharacter = (charIdOrName: string) =>
+  request<{ ok: boolean }>(`/api/characters/${encodeURIComponent(charIdOrName)}`, {
+    method: 'DELETE',
+  })
+
+export const importCharactersUnified = (body: {
+  content: string
+  format?: string
+  ruleset?: string
+  kind?: string
+  save?: boolean
+  use_llm?: boolean
+  generate_sheet?: boolean
+}) =>
+  request<UnifiedCharacterImportResponse>('/api/characters/import', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export async function importCharactersFile(params: {
+  file: File
+  format?: string
+  ruleset?: string
+  kind?: string
+  save?: boolean
+  use_llm?: boolean
+  generate_sheet?: boolean
+}): Promise<UnifiedCharacterImportResponse> {
+  const form = new FormData()
+  form.append('file', params.file)
+  form.append('format', params.format ?? 'auto')
+  form.append('ruleset', params.ruleset ?? '')
+  form.append('kind', params.kind ?? '')
+  form.append('save', String(params.save ?? true))
+  form.append('use_llm', String(params.use_llm ?? false))
+  form.append('generate_sheet', String(params.generate_sheet ?? false))
+
+  const resp = await fetch('/api/characters/import-file', {
+    method: 'POST',
+    body: form,
+  })
+  if (!resp.ok) {
+    let message = `文件导入失败 (${resp.status})`
+    try {
+      const data = await resp.json()
+      if (typeof data?.detail === 'string') message = data.detail
+    } catch {
+      // ignore
+    }
+    throw new ApiError(resp.status, message)
+  }
+  return (await resp.json()) as UnifiedCharacterImportResponse
+}
+
+export const importCharactersFromSource = (body: {
+  source_type: 'module' | 'session' | 'work'
+  source_id: string
+  save?: boolean
+}) =>
+  request<UnifiedCharacterImportResponse>('/api/characters/import-from-source', {
+    method: 'POST',
+    body: JSON.stringify(body),
   })
 
 export const listPresetWikis = (ruleset?: string) =>

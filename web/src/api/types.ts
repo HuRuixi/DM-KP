@@ -51,10 +51,22 @@ export interface Persona {
   sheet?: CharacterSheet | null
 }
 
+export type CharacterKind = 'pc' | 'companion' | 'npc' | 'any'
+export type SessionPhase = 'idle' | 'awaiting_roll' | 'ended'
+
 export interface CharacterCard {
+  id?: string
   name: string
+  kind?: CharacterKind
+  ruleset?: string
+  aliases?: string[]
+  species?: string
+  status?: string
   description: string
   personality: string
+  abilities?: string[]
+  goals?: string[]
+  affiliations?: string[]
   first_mes: string
   mes_example: string
   system_prompt: string
@@ -63,6 +75,8 @@ export interface CharacterCard {
   depth_prompt: string
   tags: string[]
   sheet?: CharacterSheet | null
+  source_format?: string
+  updated_at?: string
 }
 
 export interface CheckRequest {
@@ -126,6 +140,10 @@ export interface PublicSessionState {
   pending_wiki_notes: string[]
   summary: string
   summary_upto: number
+  prep_done?: boolean
+  phase?: SessionPhase
+  ended_reason?: string
+  last_graph_trace?: string[]
   scene: SceneInfo
   pending_checks: CheckRequest[]
   auto_roll: boolean
@@ -196,6 +214,8 @@ export interface CreateSessionRequest {
   scenario: string
   secrets?: string
   persona: Persona
+  persona_character_id?: string
+  save_persona_to_library?: boolean
   companions?: (string | CharacterCard)[]
   speaker_strategy?: SpeakerStrategy
   auto_roll?: boolean
@@ -224,12 +244,13 @@ export interface SessionPatchRequest {
 }
 
 export type TurnAction =
-  | { type: 'start' }
+  | { type: 'start'; force?: boolean }
   | { type: 'say'; text: string }
   | { type: 'continue' }
   | { type: 'roll'; check_ids?: string[] }
   | { type: 'regenerate' }
   | { type: 'speak'; character: string }
+  | { type: 'reopen' }
 
 export type SSEEvent =
   | { type: 'message_start'; id: string; name: string; kind: MessageKind }
@@ -237,11 +258,20 @@ export type SSEEvent =
   | { type: 'message'; message: ChatMessage }
   | { type: 'check_result'; result: CheckResult }
   | { type: 'check_required'; checks: CheckRequest[] }
+  | { type: 'gate_blocked'; code: string; action: string; phase: SessionPhase; message: string }
   | { type: 'progress'; text: string }
   | { type: 'state'; state: PublicSessionState }
   | { type: 'wiki_updated'; changed: number; deleted: number }
   | { type: 'error'; message: string }
   | { type: 'done' }
+
+export interface UnifiedCharacterImportResponse {
+  imported: CharacterCard[]
+  count: number
+  detected_format: string
+  warnings: string[]
+  saved: boolean
+}
 
 export interface UndoResponse {
   ok: boolean

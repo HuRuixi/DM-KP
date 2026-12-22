@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .deps import REPO_ROOT
-from .routers import cards, rulesets, sessions, studio, system
+from .routers import cards, characters, rulesets, sessions, studio, system
 
 # -------------------- 应用构造 --------------------
 
@@ -36,6 +36,7 @@ def create_app() -> FastAPI:
     app.include_router(rulesets.router)
     app.include_router(sessions.router)
     app.include_router(cards.router)
+    app.include_router(characters.router)
     app.include_router(studio.router)
 
     # 托管前端构建产物（web/dist 存在时启用）

@@ -4,8 +4,8 @@
 
 ## 0. 总体目标与环境
 
-- **栈**：FastAPI 后端（复用 `src/trpg` + `src/writing_assistant`）+ Vite + React 18 + TypeScript SPA 前端（SSE 流式叙事）。
-- **规则集**：规则轻量通用核心 + 可插拔规则集，内置 **CoC 7e（KP）**、**D&D 5e-lite（DM）**、**freeform（自由跑团）**。
+- **栈**：FastAPI 后端（复用 `src/trpg` + `src/writing_assistant`，由 **LangGraph `StateGraph`** 编排跑团交互流程与四重门禁）+ Vite + React 18 + TypeScript SPA 前端（SSE 流式叙事）。
+- **规则集**：规则轻量通用核心 + 可插拔规则集，内置 **CoC 7e（KP）**、**D&D 5e-lite（DM）**、**赛博朋克 RED 精简（GM）**、**freeform（自由跑团）**。
 - **单人模式**：1 位人类玩家角色（PC）+ LLM DM/KP + 可选 AI 同伴 NPC（复用 `CharacterAgent`）。
 - **写作工坊（Studio）**：原写作助理能力整合至 `/studio/*` 与 `/api/studio/*`。
 - **原 Streamlit 入口**：`app.py`、`trpg_app.py` 保留不动；保持 `trpg_app.py` 与新引擎兼容可导入/运行。
@@ -31,7 +31,10 @@
   - `conditions: List[str] = []`
   - `notes: str = ""`
 - `Persona` 新增：`sheet: Optional[CharacterSheet] = None`
-- `CharacterCard` 新增：`sheet: Optional[CharacterSheet] = None`（AI 同伴角色卡可选带表）
+- `CharacterKind = Literal["pc", "companion", "npc", "any"]`
+- `CharacterCard`（同时作为**统一角色库**数据模型，100% 兼容原 `/api/cards`）：
+  - 新增统一角色元数据（均有默认值）：`id: str = ""`, `kind: CharacterKind = "companion"`, `ruleset: str = ""`, `aliases: List[str] = []`, `species: str = "人类"`, `status: str = "存活"`, `abilities: List[str] = []`, `goals: List[str] = []`, `affiliations: List[str] = []`, `source_format: str = "manual"`, `updated_at: str = ""`
+  - `sheet: Optional[CharacterSheet] = None`（主角 / 同伴 / NPC 均可带规则集角色表）
 - `CheckRequest`:
   - `id: str`（短 uuid 默认工厂）
   - `actor: str`
@@ -72,6 +75,10 @@
   - `pending_checks: List[CheckRequest] = []`
   - `auto_roll: bool = False`
   - `suggested_actions: List[str] = []`
+  - `phase: Literal["idle", "awaiting_roll", "ended"] = "idle"`（LangGraph 阶段锁门禁状态）
+  - `ended_reason: str = ""`（触发终局门禁的原因说明）
+  - `last_graph_trace: List[str] = []`（最近一次回合经过的 LangGraph 节点轨迹）
+  - `dm_outline: str = ""`（开团前隐式备团大纲，**严禁下发给前端**）
   - `turn_snapshots: List[Dict[str, Any]] = []`（最近 ≤10 条 `{ "message_count": int, "state_json": str }`，供撤销，**严禁下发给前端**）
 
 ---
@@ -126,20 +133,20 @@
 
 ---
 
-## 4. 会话引擎（`src/trpg/session.py`）与模组（`src/trpg/modules.py`）
+## 4. LangGraph 状态图与门禁路由（`src/trpg/graph.py` + `src/trpg/session.py`）与模组（`src/trpg/modules.py`）
 
-### 4.1 `TRPGSession.play(action: dict) -> Iterator[dict]`
-`action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak", "text"?: str, "character"?: str, "check_ids"?: List[str] }`
+### 4.1 `TRPGSession.play(action: dict) -> Iterator[dict]`（LangGraph 驱动）
+`action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen", "text"?: str, "character"?: str, "check_ids"?: List[str], "force"?: bool }`
 
+- `TRPGSession` 在初始化时编译 `build_trpg_turn_graph(session)`（17 个显式节点），通过 `get_stream_writer()` + `stream(..., stream_mode="custom")` 实时流式发射 SSE 事件。
+- **四重门禁节点（Gates）与条件路由（Routers）**：
+  1. `entry_gate` + `route_after_entry_gate`（入口合法性与阶段锁门禁）：校验动作类型；**终局门禁**（`phase == "ended"` 时禁止推进，仅允许外部 `undo` 或 `reopen`）；**待检定挂起门禁**（`pending_checks` 非空时拒绝 `say`/`continue`/`speak`/`regenerate`，强制先 `roll`）；**空检定门禁**（无匹配待检定时拒绝 `roll`）；**重复开团门禁**（`round > 0` 或已有消息时拒绝重复 `start`，除非 `force=True`）；非空输入与主角/同伴生死门禁。拦截时发射 `gate_blocked` + `error` 事件并直达 `finalize`。
+  2. `check_dispatch_gate` + `route_after_check_dispatch`（检定分流与挂起门禁）：NPC/同伴检定或 `auto_roll=True` 立即结算并路由至 `dm_followup`（最多 1 次后续演绎）；玩家手动检定写入 `pending_checks`、锁定 `phase="awaiting_roll"`、发射 `check_required` 并直接路由至 `finalize` 挂起本回合；无检定则放行至 `pc_vital_gate`。
+  3. `pc_vital_gate` + `route_after_vital_gate`（主角生死与心智终局门禁）：检测扮演模式下主角是否陷入 `死亡` / `永久疯狂` / `赛博精神病`；若触发则锁定 `phase="ended"`、发出系统终局通告并跳过同伴闲聊；`start` 开场完毕也在此直接路由至 `finalize`（保持 `round == 0`）。
+  4. `companion_schedule_gate` + `route_after_companion_gate`（同伴调度门禁）：按发言策略筛选并剔除静音/死亡同伴，无可用同伴时跳过 `companions_act` 直达 `end_round`。
 - 现有方法 `user_say` / `dm_continue` / `character_speak` / `regenerate_last` 保留为消费 `play()` 并返回新增 `ChatMessage` 列表的薄封装（确保旧测试全部通过）。
-- `say` 流程：保存撤销快照 → 记录玩家消息 → 流式 DM → 应用补丁（`state_changes`、经规则集应用的 `sheet_changes`、`scene`、`suggested_actions`、`wiki_notes`）→ 若有 `check_requests`：
-  - NPC/同伴检定，或 `auto_roll=True` 时：立即结算，发射 `check_result`，追加 `kind="system"` 且 `meta={"check": result}` 的消息，然后触发**最多 1 次** DM 后续演绎 pass；
-  - 玩家检定且 `auto_roll=False` 时：写入 `state.pending_checks`，发射 `check_required`，**暂停本回合**（不触发同伴发言、不递增回合数）。
-- `roll` 流程：按 `check_ids`（缺省全部 `pending_checks`）结算检定 → 从 `pending_checks` 移除 → 发射 `check_result` 与系统消息 → 若全部待检定已清空，触发 1 次 DM 后续演绎 → 同伴发言 → `_end_round`。
-- 同伴发言：按既有调度策略（`natural`/`list`/`pooled`）流式输出并防串戏截断；`status` 或 `conditions` 含 `死亡` 的角色自动跳过。
-- `_end_round`：回合数 +1；每 `wiki_maintain_interval` 回合执行 wiki 增量维护；未摘要历史超过约 6000 字时调用一次 LLM 将旧消息折叠进 `state.summary` 并前移 `summary_upto`（`_history_text` 仅渲染 `summary_upto` 之后的消息）。
-- `start` 流程：若启用 `seed_wiki` 且 `wiki_agent` 可用则生成初始 wiki（发射 `progress`）→ 输出同伴 `first_mes` → 流式生成 DM 开场。
-- `undo_last_turn()`：恢复 `turn_snapshots` 末尾快照并弹出。
+- `_end_round`：回合数 +1；每 `wiki_maintain_interval` 回合执行 wiki 增量维护；未摘要历史超过约 6000 字时调用一次 LLM 将旧消息折叠进 `state.summary` 并前移 `summary_upto`。
+- `undo_last_turn()`：恢复 `turn_snapshots` 末尾快照并同步对齐 `phase` 门禁状态。
 
 ### 4.2 原创模组（`src/trpg/modules.py` + `data/modules/*.json`）
 - 存放在 `data/modules/`（**纳入 git**，不在被忽略的 `data/trpg/` 下）。
@@ -164,6 +171,7 @@
 | `progress` | `{ "type": "progress", "text": str }` |
 | `state` | `{ "type": "state", "state": PublicSessionState }`（**剥离 `secrets` 与 `turn_snapshots`**） |
 | `wiki_updated` | `{ "type": "wiki_updated", "changed": int, "deleted": int }` |
+| `gate_blocked` | `{ "type": "gate_blocked", "code": str, "action": str, "phase": str, "message": str }` |
 | `error` | `{ "type": "error", "message": str }` |
 | `done` | `{ "type": "done" }` |
 
@@ -177,6 +185,7 @@
 
 ### 6.1 平台基础（`api` worker）
 - `GET /api/health` → `{ ok, llm_configured, model, fake }`
+- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, nodes, edges, gates, mermaid }`（LangGraph 状态图拓扑、门禁规则与 Mermaid 定义）
 - `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
 - `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
 - `GET /api/rulesets` → `[{ id, name, gm_title, description }]`
@@ -184,8 +193,9 @@
 - `GET /api/modules` → 模组摘要列表
 - `GET /api/modules/{id}` → 模组详情（注意：前端展示时不要剧透 `secrets`）
 - `GET /api/sessions` → 会话列表
-- `POST /api/sessions` body `{ title, ruleset, module_id?, scenario, secrets?, persona, companions?, speaker_strategy?, auto_roll?, seed_wiki?, import_work_id? }` → `{ state, session_id }`（快速返回；重活在 `turn` action `start` 内流式执行）
-  - `companions` 支持角色卡名称字符串列表或内联 `CharacterCard` 对象列表。
+- `POST /api/sessions` body `{ title, ruleset, module_id?, scenario, secrets?, persona, persona_character_id?, save_persona_to_library?, companions?, speaker_strategy?, auto_roll?, seed_wiki?, preset_wiki_id?, import_work_id? }` → `{ state, session_id }`（快速返回；重活在 `turn` action `start` 内流式执行）
+  - `companions` 支持统一角色库 ID/名称字符串列表或内联 `CharacterCard` 对象列表。
+- `POST /api/sessions/{id}/characters/import` body `{ character_id?, content?, format?, role: "companion"\|"pc"\|"wiki_only", sync_wiki? }` → 向进行中会话导入主角/同伴并可选同步写入会话 Wiki。
 - `GET /api/sessions/{id}` → `{ state, messages }`（`state` 已剥离 `secrets` 和 `turn_snapshots`）
 - `PATCH /api/sessions/{id}` body 可更新 `title / speaker_strategy / auto_roll / muted / wiki_maintain_interval / persona / scene`
 - `DELETE /api/sessions/{id}` → `{ ok: true }`
@@ -196,10 +206,14 @@
 - `PUT /api/sessions/{id}/wiki/pages/{page_id}` body = WikiPage 更新字段
 - `POST /api/sessions/{id}/wiki/maintain` → `{ changed, deleted, version }`
 - `POST /api/sessions/{id}/wiki/export-to-work` body `{ work_id?, title? }` → `{ work_id, title }`
-- `GET /api/cards` → 角色卡列表（摘要或全量）
-- `GET /api/cards/{name}` / `PUT /api/cards/{name}` / `DELETE /api/cards/{name}`
-- `POST /api/cards/import` body `{ text }` → `CharacterCard`（复用 `import_card`）
-- `POST /api/cards/forge` body `{ text }` → `CharacterCard`（复用 `forge_card`）
+- **统一角色库与多格式角色导入（`server/routers/characters.py`，前缀 `/api/characters`，与 `/api/cards` 共享底层存储双向兼容）**：
+  - `GET /api/characters`（支持 `?kind=&ruleset=&q=&tag=` 筛选）/ `POST /api/characters`
+  - `GET /api/characters/{char_id}`（附带 `as_persona` 与 `as_wiki_page` 跨模块视图）/ `PUT /api/characters/{char_id}` / `DELETE /api/characters/{char_id}`
+  - `POST /api/characters/import`：统一多格式文本导入（自动识别 SillyTavern V1/V2/V3/Pygmalion JSON、纯 `CharacterSheet` JSON、写作引擎 `StoryCharacter` JSON、单条/批量 JSON、国内跑团骰娘 `.st`/`。st` 录卡指令串、世界 Wiki 角色页 JSON 或 `<!--wiki-->` Markdown、结构化 `# 角色名` Markdown、LLM 自由文本设定直出 `forge`，支持 `generate_sheet` 自动建表）
+  - `POST /api/characters/import-file`：Multipart 文件上传导入（支持 SillyTavern `.png` 角色卡图片提取 `tEXt`/`zTXt`/`iTXt` 中的 `chara`/`ccv3` Base64 块，以及 `.json`/`.md`/`.txt`）
+  - `POST /api/characters/import-from-source`：从内置模组（`module`）、跑团存档（`session`）或写作工坊作品 Wiki（`work`）一键提取全部角色入库
+  - `POST /api/characters/from-persona`：将玩家主角 `Persona` 快捷存入统一角色库
+- 旧兼容接口（保留）：`GET /api/cards`、`GET /api/cards/{name}` / `PUT /api/cards/{name}` / `DELETE /api/cards/{name}`、`POST /api/cards/import`、`POST /api/cards/forge`
 - 静态托管：`python -m server`（`server/__main__.py`）监听 `127.0.0.1:8765`；若 `web/dist` 存在则托管于 `/` 并带 SPA fallback。
 
 ### 6.2 写作工坊 Studio（`server/routers/studio.py`，前缀 `/api/studio`）

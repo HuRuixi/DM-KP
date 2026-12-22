@@ -4,7 +4,7 @@ import {
   createSession,
   forgeCardFromText,
   getModule,
-  listCards,
+  listCharacters,
   listModules,
   listPresetWikis,
   listRulesets,
@@ -55,6 +55,7 @@ export default function NewSessionPage() {
   const [pcName, setPcName] = useState('林墨')
   const [pcDesc, setPcDesc] = useState('')
   const [pcSheet, setPcSheet] = useState<CharacterSheet | null>(null)
+  const [savePcToLib, setSavePcToLib] = useState(false)
   const [forgeText, setForgeText] = useState('')
   const [showForge, setShowForge] = useState(false)
 
@@ -72,7 +73,7 @@ export default function NewSessionPage() {
     Promise.all([
       listRulesets().catch(() => []),
       listModules().catch(() => []),
-      listCards().catch(() => []),
+      listCharacters().catch(() => []),
       listWorksSafe(),
       listPresetWikis().catch(() => []),
     ])
@@ -188,6 +189,7 @@ export default function NewSessionPage() {
           description: pcDesc.trim(),
           sheet: pcSheet ? { ...pcSheet, name: pcName.trim() || pcSheet.name } : null,
         },
+        save_persona_to_library: savePcToLib,
         companions,
         speaker_strategy: speakerStrategy,
         auto_roll: autoRoll,
@@ -427,6 +429,37 @@ export default function NewSessionPage() {
                 </div>
               )}
 
+              {cards.length > 0 && (
+                <div className="field">
+                  <label className="field-label">📚 从统一角色库一键选用主角（可选）</label>
+                  <select
+                    className="select"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const picked = cards.find((c) => c.name === e.target.value)
+                      if (!picked) return
+                      setPcName(picked.name)
+                      setPcDesc(
+                        [picked.description, picked.personality ? `性格：${picked.personality}` : '']
+                          .filter(Boolean)
+                          .join('\n'),
+                      )
+                      if (picked.sheet) setPcSheet(picked.sheet)
+                    }}
+                  >
+                    <option value="">-- 从统一角色库载入人设与数值表 --</option>
+                    {cards
+                      .filter((c) => !c.kind || c.kind === 'pc' || c.kind === 'any')
+                      .map((c) => (
+                        <option key={c.id || c.name} value={c.name}>
+                          {c.name}
+                          {c.sheet ? `（含 ${formatRuleset(c.sheet.ruleset)} 表）` : ''}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
               <div className="field">
                 <label className="field-label">角色名 *</label>
                 <input
@@ -447,6 +480,15 @@ export default function NewSessionPage() {
                   placeholder="职业、外貌、性格、为何卷入本次事件..."
                 />
               </div>
+
+              <label className="checkbox-row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={savePcToLib}
+                  onChange={(e) => setSavePcToLib(e.target.checked)}
+                />
+                <span>💾 开团时顺手将当前主角保存到统一角色库（便于跨战役复用）</span>
+              </label>
 
               {pcSheet ? (
                 <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
