@@ -1099,9 +1099,14 @@ def test_cpred2049_variant_and_default_wiki():
     assert landing is not None
     assert landing.ruleset == "cpred2049"
     assert landing.title == "康陶利剑"
-    assert landing.persona.name == "林渡"
+    assert landing.persona.name == "101"
+    assert "外事保卫部队" in landing.persona.description
     assert landing.persona.sheet is not None
     assert landing.persona.sheet.ruleset == "cpred2049"
+    assert landing.persona.sheet.skills["长枪"] == 3
+    assert landing.persona.sheet.skills["驾驶"] == 4
+    assert landing.persona.sheet.resources["HP"].max == 45
+    assert landing.persona.sheet.inventory == ["微型冲锋枪", "短刀", "随身电子设备"]
     assert landing.companions == []
     assert "海伍德工业区" in landing.scenario and "铁壁现场服务" in landing.secrets
     landing_state = SessionState(

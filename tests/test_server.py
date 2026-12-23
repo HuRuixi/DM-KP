@@ -173,7 +173,7 @@ def test_modules_endpoints():
     d2049 = client.get("/api/modules/cpred2049_landing")
     assert d2049.status_code == 200
     detail2049 = d2049.json()
-    assert "secrets" not in detail2049 and detail2049["persona"]["name"] == "林渡"
+    assert "secrets" not in detail2049 and detail2049["persona"]["name"] == "101"
     assert detail2049["ruleset"] == "cpred2049" and "海伍德工业区" in detail2049["scenario"]
 
     mid = modules[0]["id"]
