@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   collabAppend,
   collabLanguage,
@@ -7,6 +7,10 @@ import {
   collabResearch,
   collabRevise,
   collabSimulate,
+  getWorkAdversary,
+  seedWorkAdversary,
+  updateWorkAdversary,
+  type AdversaryClockItem,
   type PlotOutline,
   type RedteamReport,
   type ResearchBrief,
@@ -34,6 +38,25 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
   const [simResult, setSimResult] = useState<SimulationResult | null>(null)
   const [simContext, setSimContext] = useState('')
   const [simDepth, setSimDepth] = useState(2)
+  const [advEnabled, setAdvEnabled] = useState(true)
+  const [advClocks, setAdvClocks] = useState<AdversaryClockItem[]>([])
+  const [syncClocks, setSyncClocks] = useState(true)
+  const [newClockName, setNewClockName] = useState('')
+  const [newClockGoal, setNewClockGoal] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    getWorkAdversary(workId)
+      .then((res) => {
+        if (!alive) return
+        setAdvEnabled(res.enabled)
+        setAdvClocks(res.clocks || [])
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [workId])
 
   const [outline, setOutline] = useState<PlotOutline | null>(null)
   const [draft, setDraft] = useState('')
@@ -73,6 +96,60 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
     onNotify('info', '已跳过联网调研，可直接进行世界推演或情节编排。')
   }
 
+  async function saveAdversary(enabled: boolean, clocks: AdversaryClockItem[]) {
+    try {
+      const res = await updateWorkAdversary(workId, { enabled, clocks })
+      setAdvEnabled(res.enabled)
+      setAdvClocks(res.clocks || [])
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '保存反派时钟失败')
+    }
+  }
+
+  async function handleSeedAdversary() {
+    setBusy(true)
+    try {
+      const res = await seedWorkAdversary(workId)
+      setAdvClocks(res.clocks || [])
+      onNotify(
+        res.added > 0 ? 'success' : 'info',
+        res.added > 0
+          ? `已从作品 Wiki / 设定锚定提取 ${res.added} 条势力时钟。`
+          : '未在 Wiki / 设定中发现新的敌对势力条目（可手动添加）。',
+      )
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '提取势力时钟失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleAddClock() {
+    const name = newClockName.trim()
+    if (!name) return
+    if (advClocks.length >= 6) {
+      onNotify('error', '单部作品最多维护 6 条耦合势力时钟。')
+      return
+    }
+    const next: AdversaryClockItem[] = [
+      ...advClocks,
+      {
+        name,
+        public_alias: '暗处暗流',
+        revealed: true,
+        goal: newClockGoal.trim() || '推进既定图谋',
+        progress: 0,
+        max_segments: 6,
+        alertness: 0.2,
+        initiative: 0.35,
+        status: 'active',
+      },
+    ]
+    setNewClockName('')
+    setNewClockGoal('')
+    await saveAdversary(advEnabled, next)
+  }
+
   async function handleSimulate() {
     setBusy(true)
     try {
@@ -80,9 +157,14 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
         research_brief: brief || undefined,
         user_background: userBackground,
         depth: simDepth,
+        adversary_enabled: advEnabled,
+        sync_clocks: syncClocks,
       })
       setSimResult(res.simulation)
       setSimContext(res.context_text)
+      if (syncClocks && res.simulation.adversary_clocks) {
+        setAdvClocks(res.simulation.adversary_clocks)
+      }
       onNotify('success', `世界推演完成：产出 ${res.simulation.beats.length} 拍轨迹（将自动注入情节编排）。`)
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : '世界推演失败')
@@ -271,9 +353,149 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
               onChange={(e) => setSimDepth(Number(e.target.value) || 2)}
             />
           </label>
+          <label className="checkbox-row" style={{ fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={advEnabled}
+              onChange={(e) => saveAdversary(e.target.checked, advClocks)}
+            />
+            <span>启用耦合反派时钟</span>
+          </label>
+          <label className="checkbox-row" style={{ fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={syncClocks}
+              onChange={(e) => setSyncClocks(e.target.checked)}
+            />
+            <span>推演后同步进度</span>
+          </label>
+          <button className="btn btn-sm" disabled={busy} onClick={handleSeedAdversary}>
+            从 Wiki/设定提取势力
+          </button>
           <button className="btn btn-sm" disabled={busy} onClick={handleSimulate}>
             运行束搜索推演
           </button>
+        </div>
+
+        {/* 耦合反派 / 势力时钟列表（作者上帝视角） */}
+        <div
+          style={{
+            padding: 10,
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-subtle)',
+          }}
+          className="stack"
+        >
+          <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+            <strong style={{ fontSize: 12.5 }}>耦合反派 / 势力时钟（Villain&apos;s Map）</strong>
+            <span className="field-hint">无活跃势力时完全静默；满格仅提示局势升级</span>
+          </div>
+          {advClocks.length === 0 ? (
+            <div className="field-hint">暂无时钟，可点击上方「从 Wiki/设定提取势力」或在下方手工添加。</div>
+          ) : (
+            <div className="stack" style={{ gap: 6 }}>
+              {advClocks.map((clk, idx) => (
+                <div
+                  key={clk.id || `${clk.name}-${idx}`}
+                  className="row-wrap"
+                  style={{
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 8px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'rgba(255,255,255,0.03)',
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ minWidth: 160 }}>
+                    <strong>{clk.name}</strong>{' '}
+                    <span className="mono badge" style={{ fontSize: 10.5 }}>
+                      {clk.progress}/{clk.max_segments}
+                    </span>{' '}
+                    <span className={`badge ${clk.status === 'climax' ? 'badge-danger' : clk.status === 'paused' ? '' : 'badge-warning'}`} style={{ fontSize: 10.5 }}>
+                      {clk.status === 'active' ? '活跃' : clk.status === 'paused' ? '暂停' : clk.status === 'climax' ? '局势升级' : '已化解'}
+                    </span>
+                    {clk.goal && (
+                      <div style={{ color: 'var(--text-secondary)', fontSize: 11.5, marginTop: 2 }}>
+                        目标：{clk.goal}
+                      </div>
+                    )}
+                  </div>
+                  <div className="row" style={{ gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => {
+                        const next = advClocks.map((c, i) =>
+                          i === idx
+                            ? { ...c, progress: Math.max(0, c.progress - 1), charge: 0, status: c.status === 'climax' ? 'active' as const : c.status }
+                            : c,
+                        )
+                        saveAdversary(advEnabled, next)
+                      }}
+                    >
+                      -1
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => {
+                        const next = advClocks.map((c, i) => {
+                          if (i !== idx) return c
+                          const p = Math.min(c.max_segments, c.progress + 1)
+                          return { ...c, progress: p, status: p >= c.max_segments ? 'climax' as const : c.status }
+                        })
+                        saveAdversary(advEnabled, next)
+                      }}
+                    >
+                      +1
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => {
+                        const next = advClocks.map((c, i) =>
+                          i === idx
+                            ? { ...c, status: c.status === 'paused' ? 'active' as const : 'paused' as const }
+                            : c,
+                        )
+                        saveAdversary(advEnabled, next)
+                      }}
+                    >
+                      {clk.status === 'paused' ? '恢复' : '暂停'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => saveAdversary(advEnabled, advClocks.filter((_, i) => i !== idx))}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="row-wrap" style={{ gap: 6 }}>
+            <input
+              className="input input-sm"
+              style={{ width: 150 }}
+              placeholder="新增势力/反派名"
+              value={newClockName}
+              onChange={(e) => setNewClockName(e.target.value)}
+            />
+            <input
+              className="input input-sm"
+              style={{ flex: 1, minWidth: 160 }}
+              placeholder="表面目标/危机方向（可选）"
+              value={newClockGoal}
+              onChange={(e) => setNewClockGoal(e.target.value)}
+            />
+            <button type="button" className="btn btn-sm" onClick={handleAddClock} disabled={!newClockName.trim()}>
+              添加时钟
+            </button>
+          </div>
         </div>
         {simContext && (
           <textarea

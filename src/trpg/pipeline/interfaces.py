@@ -17,6 +17,8 @@ from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
+from writing_assistant import AdversaryUpdate
+
 from ..models import (
     CharacterCard,
     CheckRequest,
@@ -125,7 +127,7 @@ class ContextInspectionReport(BaseModel):
 class ValidationIssue(BaseModel):
     """单条状态变更/检定校验记录。"""
 
-    category: Literal["check_request", "sheet_change", "state_change", "scene"]
+    category: Literal["check_request", "sheet_change", "state_change", "scene", "adversary_update"]
     severity: Literal["corrected", "rejected", "warning"]
     message: str
     original: Any = None
@@ -138,6 +140,7 @@ class ValidationReport(BaseModel):
     valid_checks: List[CheckRequest] = Field(default_factory=list)
     valid_sheet_changes: List[SheetChange] = Field(default_factory=list)
     valid_state_changes: List[StatePatch] = Field(default_factory=list)
+    valid_adversary_updates: List[AdversaryUpdate] = Field(default_factory=list)
     valid_scene: Optional[SceneInfo] = None
     issues: List[ValidationIssue] = Field(default_factory=list)
 
@@ -151,6 +154,7 @@ class ValidationReport(BaseModel):
             "valid_check_count": len(self.valid_checks),
             "valid_sheet_change_count": len(self.valid_sheet_changes),
             "valid_state_change_count": len(self.valid_state_changes),
+            "valid_adversary_update_count": len(self.valid_adversary_updates),
             "issues": [i.model_dump() for i in self.issues],
         }
 
@@ -295,7 +299,7 @@ class CompanionScheduler(ABC):
 
 
 class TRPGPipeline:
-    """可插拔跑团架构管道容器：聚合 8 个可独立替换升级的组件。"""
+    """可插拔跑团架构管道容器：聚合 9 个可独立替换升级的组件。"""
 
     def __init__(
         self,
@@ -308,6 +312,7 @@ class TRPGPipeline:
         context_manager: ContextManager,
         validator: StateChangeValidator,
         scheduler: CompanionScheduler,
+        adversary_engine: Any = None,
     ):
         self.input_classifier = input_classifier
         self.world_projector = world_projector
@@ -317,10 +322,16 @@ class TRPGPipeline:
         self.context_manager = context_manager
         self.validator = validator
         self.scheduler = scheduler
+        if adversary_engine is None:
+            from .adversary import DefaultAdversaryController
+
+            adversary_engine = DefaultAdversaryController()
+        self.adversary_engine = adversary_engine
 
     @classmethod
     def default(cls) -> "TRPGPipeline":
         """构造默认离线可用、零第三方新增依赖的标准架构管道。"""
+        from .adversary import DefaultAdversaryController
         from .context_manager import DefaultContextManager, DefaultWorldStateProjector
         from .input_classifier import RuleBasedInputClassifier
         from .retrievers import (
@@ -334,10 +345,12 @@ class TRPGPipeline:
         projector = DefaultWorldStateProjector()
         wiki_retriever = KeywordDynamicWikiRetriever()
         memory_retriever = KeywordLongTermMemoryRetriever()
+        adversary_ctrl = DefaultAdversaryController()
         context_manager = DefaultContextManager(
             world_projector=projector,
             wiki_retriever=wiki_retriever,
             memory_retriever=memory_retriever,
+            adversary_engine=adversary_ctrl,
         )
         return cls(
             input_classifier=RuleBasedInputClassifier(),
@@ -348,10 +361,13 @@ class TRPGPipeline:
             context_manager=context_manager,
             validator=DefaultStateChangeValidator(),
             scheduler=DefaultCompanionScheduler(),
+            adversary_engine=adversary_ctrl,
         )
 
     def describe(self) -> List[Dict[str, str]]:
         """返回各架构环节的接口基类、当前实现与后续升级方向说明。"""
+        from .adversary import AdversaryController
+
         items = [
             ("input_classifier", "玩家输入分类与 OOC 修正识别", InputClassifier, self.input_classifier),
             ("world_projector", "结构化世界状态投影", WorldStateProjector, self.world_projector),
@@ -361,6 +377,7 @@ class TRPGPipeline:
             ("context_manager", "上下文管理器与检查器", ContextManager, self.context_manager),
             ("validator", "状态变更与检定校验", StateChangeValidator, self.validator),
             ("scheduler", "同伴发言调度", CompanionScheduler, self.scheduler),
+            ("adversary_engine", "耦合反派 / 势力时钟引擎", AdversaryController, self.adversary_engine),
         ]
         return [
             {
@@ -368,7 +385,7 @@ class TRPGPipeline:
                 "name": name,
                 "interface": iface.__name__,
                 "implementation": type(impl).__name__,
-                "upgrade_hint": getattr(impl, "upgrade_hint", iface.upgrade_hint),
+                "upgrade_hint": getattr(impl, "upgrade_hint", getattr(iface, "upgrade_hint", "")),
             }
             for key, name, iface, impl in items
         ]

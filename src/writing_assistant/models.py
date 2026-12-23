@@ -177,6 +177,9 @@ class SceneBeat(BaseModel):
     state_changes: List[StateChange] = Field(default_factory=list, description="本拍导致的状态补丁")
     dramatic_score: int = Field(default=5, ge=0, le=10, description="戏剧性/推进力自评分（1-10，10 为最佳）")
     rationale: str = Field(default="", description="评分理由")
+    adversary_move: str = Field(
+        default="", description="本拍耦合触发的对立势力/反派侧幕后反制或暗流演进（无对立势力时留空）"
+    )
 
 
 class SceneBeatProposal(BaseModel):
@@ -192,6 +195,9 @@ class SimulationResult(BaseModel):
     depth: int = Field(default=0, description="实际推演步数")
     lines_explored: int = Field(default=0, description="探索过的世界线总数")
     lines_pruned: int = Field(default=0, description="被剪枝的世界线/候选总数")
+    adversary_clocks: List[dict] = Field(
+        default_factory=list, description="终选世界线结束时的反派/势力时钟快照"
+    )
 
     def to_context(self) -> str:
         """格式化为可注入 PlotAgent 的推演轨迹文本。"""
@@ -203,9 +209,10 @@ class SimulationResult(BaseModel):
                 f"{c.character} {c.change_type}={c.value}" for c in beat.state_changes
             ) or "无"
             participants = "、".join(beat.event.participants) or "未指明"
+            move_suffix = f"｜暗流/反制：{beat.adversary_move.strip()}" if beat.adversary_move.strip() else ""
             lines.append(
                 f"第{i}拍（评分 {beat.dramatic_score}/10）：{beat.event.description}"
-                f"｜参与者：{participants}｜状态变更：{changes}"
+                f"｜参与者：{participants}｜状态变更：{changes}{move_suffix}"
             )
         return "【世界推演轨迹】\n" + "\n".join(lines)
 

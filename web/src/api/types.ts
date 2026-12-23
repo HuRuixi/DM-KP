@@ -111,6 +111,31 @@ export interface MemoryEntryItem {
   created_at: string
 }
 
+export interface PublicAdversaryClock {
+  id: string
+  display_name: string
+  revealed: boolean
+  name?: string
+  goal?: string
+  progress: number
+  max_segments: number
+  alertness_level: string
+  status: 'active' | 'paused' | 'climax' | 'resolved'
+  last_public_omen?: string
+}
+
+export interface AdversaryTickItem {
+  clock_id: string
+  display_name: string
+  old_progress: number
+  new_progress: number
+  max_segments: number
+  alertness_level: string
+  crossed_milestone: boolean
+  is_climax: boolean
+  public_omen: string
+}
+
 export interface SessionInspectorResponse {
   session_id: string
   gate_mode: GateMode
@@ -118,6 +143,8 @@ export interface SessionInspectorResponse {
   graph_trace: string[]
   context_report: ContextInspectionReport
   validation_report: Partial<ValidationReport>
+  adversary_enabled?: boolean
+  adversary_clocks?: PublicAdversaryClock[]
   memory_count: number
   recent_memories: MemoryEntryItem[]
 }
@@ -215,6 +242,9 @@ export interface PublicSessionState {
   last_graph_trace?: string[]
   last_context_report?: Partial<ContextInspectionReport>
   last_validation_report?: Partial<ValidationReport>
+  adversary_enabled?: boolean
+  adversary_clocks?: PublicAdversaryClock[]
+  last_adversary_ticks?: AdversaryTickItem[]
   scene: SceneInfo
   pending_checks: CheckRequest[]
   auto_roll: boolean
@@ -290,6 +320,7 @@ export interface CreateSessionRequest {
   companions?: (string | CharacterCard)[]
   speaker_strategy?: SpeakerStrategy
   gate_mode?: GateMode
+  adversary_enabled?: boolean
   auto_roll?: boolean
   seed_wiki?: boolean
   import_work_id?: string
@@ -309,6 +340,7 @@ export interface SessionPatchRequest {
   title?: string
   speaker_strategy?: SpeakerStrategy
   gate_mode?: GateMode
+  adversary_enabled?: boolean
   auto_roll?: boolean
   muted?: string[]
   wiki_maintain_interval?: number
@@ -337,6 +369,7 @@ export type SSEEvent =
   | { type: 'gate_notice'; code: string; phase: SessionPhase; gate_mode?: GateMode; message: string }
   | { type: 'context_inspected'; report: ContextInspectionReport }
   | { type: 'validation_report'; report: ValidationReport }
+  | { type: 'adversary_tick'; ticks: AdversaryTickItem[] }
   | { type: 'progress'; text: string }
   | { type: 'state'; state: PublicSessionState }
   | { type: 'wiki_updated'; changed: number; deleted: number }

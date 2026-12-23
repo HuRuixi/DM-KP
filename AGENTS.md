@@ -50,13 +50,13 @@ cd web && npm install && npm run build                        # 构建 React/TS 
 cd web && npm run dev                                         # 前端热更新开发（代理 /api -> 127.0.0.1:8765）
 streamlit run app.py                                          # 保留的原写作助理 Streamlit GUI
 streamlit run trpg_app.py                                     # 保留的原 TRPG Streamlit GUI
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_basic.py        # 82 个基础回归测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 50 个 TRPG 引擎/规则/软硬门禁/防幻觉/动态检索/角色导入测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 11 个 FastAPI/SSE/检视器/预埋Wiki/统一角色库集成测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 10 个 Studio API 测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_basic.py        # 83 个基础回归测试（含耦合反派时钟内核与推演集成）
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 51 个 TRPG 引擎/规则/软硬门禁/防幻觉/反派时钟/动态检索/角色导入测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 12 个 FastAPI/SSE/检视器/反派时钟/预埋Wiki/统一角色库集成测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 11 个 Studio API 测试（含反派时钟与耦合推演）
 ```
 
-- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **153 个测试用例**，全部无需 API Key 或外网。
+- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **157 个测试用例**，全部无需 API Key 或外网。
 - Windows 控制台默认 GBK 编码时，测试输出中的 emoji（✅🎉）会触发 `UnicodeEncodeError`——需 `PYTHONIOENCODING=utf-8` 运行。
 - `启动跑团平台.bat` 为 Windows 一键启动脚本（自动构建缺失的 `web/dist` 并拉起 `python -m server`）。
 - `probe_issue.py` 是一次性调试探针脚本（需要 API Key），非测试。
@@ -86,7 +86,8 @@ src/writing_assistant/      # 核心包（__init__.py 汇总导出全部公开�
 ├── collaborative_agents.py # ResearchAgent/PlotAgent/LanguageAgent/RedteamAgent + CollaborativeWritingPipeline
 ├── council_agents.py       # EditorCouncilAgent：多编辑并行审阅 + 主编聚合（CouncilReport 可缓存为改写指导）
 ├── cocreation_agent.py     # CoCreationSession：共创续写会话（轮次记录、用户编辑记录、上下文构建）
-├── simulation_agent.py     # WorldSimulationAgent：束搜索世界推演 + apply_state_changes 确定性状态应用器
+├── simulation_agent.py     # WorldSimulationAgent：束搜索世界推演 + apply_state_changes + 耦合反派时钟演化
+├── adversary.py            # 共享耦合反派/势力时钟内核（AdversaryClock / CoupledMapAdversaryEngine / seed_adversary_clocks）
 ├── reference_agent.py      # ReferenceAgent：同人模式参考作品检索/提炼/格式化
 ├── style_distiller.py      # DistillationAgent + SkillStore（二重身，持久化 data/styles/<author>.json）
 ├── memory.py               # DocumentMemory：文档/选中段落/设定/KG/世界wiki/参考作品/操作历史，JSON 序列化（exclude_wiki 支持 repo 场景）
@@ -95,7 +96,7 @@ src/writing_assistant/      # 核心包（__init__.py 汇总导出全部公开�
 ├── search_tool.py          # WebSearchTool：DuckDuckGo 搜索，search_multiple 线程池并发（max_workers 上限 8）
 src/trpg/                   # TRPG 并行系统包（__init__.py 汇总导出）
 ├── models.py               # CharacterCard(统一角色)/Persona/CharacterSheet/MemoryEntry/GateMode/CheckRequest/CheckResult/SessionPatch/SessionState
-├── pipeline/               # 可插拔架构管道（interfaces / input_classifier / retrievers / context_manager / validator / scheduler）
+├── pipeline/               # 可插拔架构管道（interfaces / input_classifier / retrievers / context_manager / validator / scheduler / adversary）
 ├── graph.py                # LangGraph 跑团状态图（22 节点、软/硬门禁与 OOC 修正穿透 + Mermaid 与组件清单导出）
 ├── characters.py           # CharacterLibrary 统一角色库、跨模块互转与多格式角色导入器（ST JSON/PNG、.st 骰娘串、MD、Wiki、锻造）
 ├── dice.py                 # 骰子引擎（1d4~1d100 + 奖惩骰/留高低/表达式求值）
@@ -126,10 +127,10 @@ data/examples/              # 示例文档（sample_setting.txt/.docx）
 data/styles/                # 已蒸馏的写作风格 skill JSON（运行时产物）
 outputs/                    # 生成结果与记忆文件输出目录（运行时产物）
 tests/
-├── test_basic.py           # 基础测试脚本（82 个测试函数，无 LLM 依赖）
-├── test_trpg_engine.py     # TRPG 引擎/规则集/软硬门禁/防幻觉/动态检索/调度/统一角色导入测试（50 个）
-├── test_server.py          # FastAPI/SSE/并发锁/脱敏/检视器/统一角色库集成测试（11 个）
-└── test_studio_api.py      # 写作工坊 Studio API 测试（10 个）
+├── test_basic.py           # 基础测试脚本（83 个测试函数，含耦合反派时钟内核，无 LLM 依赖）
+├── test_trpg_engine.py     # TRPG 引擎/规则集/软硬门禁/防幻觉/反派时钟/动态检索/调度/统一角色导入测试（51 个）
+├── test_server.py          # FastAPI/SSE/并发锁/脱敏/检视器/反派时钟/统一角色库集成测试（12 个）
+└── test_studio_api.py      # 写作工坊 Studio API 测试（11 个）
 ```
 
 依赖方向（自下而上）：`models`（零依赖）→ `llm_client` / `knowledge_graph` / `search_tool` / `docx_io` → `world_wiki` / `validators` → `world_wiki_validators` / `world_wiki_agent` / `agents` / `reference_agent` / `style_distiller` / `memory` → `collaborative_agents` / `council_agents` / `cocreation_agent` / `simulation_agent` → `__init__.py` → `app.py`。

@@ -2363,6 +2363,123 @@ def test_lint_triage_empty_skips_deep():
     print("✅ lint 初筛全净跳过深查正常")
 
 
+def test_adversary_coupled_engine_and_simulation():
+    """耦合反派/势力时钟：势能累积、跨格冷却、无敌对静默、OOC 冻结、满格非终局与推演集成。"""
+    from writing_assistant import (
+        AdversaryClock,
+        AdversaryUpdate,
+        CoupledMapAdversaryEngine,
+        DocumentMemory,
+        TurnCouplingSignal,
+        WikiPage,
+        WorldWiki,
+        seed_adversary_clocks,
+    )
+
+    eng = CoupledMapAdversaryEngine()
+    # 1. 无活跃时钟时彻底静默
+    assert eng.format_prompt_context([]) == ""
+    assert eng.step_clocks([], TurnCouplingSignal()) == []
+
+    # 2. 连续势能累积 + 跨格冷却（轻度行动不会每轮跳格刷屏）
+    clk = AdversaryClock(
+        name="黑曜会",
+        public_alias="潜藏阴影",
+        revealed=False,
+        goal="夺取旧城密钥",
+        secret_agenda="SECRET_AGENDA_42",
+        progress=0,
+        max_segments=2,
+        alertness=0.2,
+        initiative=0.45,
+        public_omens=["巷口多出陌生眼线", "旧城封锁线悄然合拢"],
+    )
+    t1 = eng.step_clocks([clk], TurnCouplingSignal(hero_exposure=0.1))
+    assert t1 == [] and clk.progress == 0 and clk.charge > 0.0
+
+    # 连续推进最终跨格进入 cooldown=1
+    crossed_any = False
+    for _ in range(4):
+        ev = eng.step_clocks([clk], TurnCouplingSignal(hero_exposure=0.3))
+        if ev:
+            crossed_any = True
+            assert clk.cooldown == 1 and ev[0].public_omen == "巷口多出陌生眼线"
+            # 脱敏字典绝不含真名或幕后阴谋
+            pub = clk.to_public_dict()
+            assert "secret_agenda" not in pub and "黑曜会" not in json.dumps(pub, ensure_ascii=False)
+            assert pub["display_name"] == "潜藏阴影"
+            break
+    assert crossed_any and clk.progress == 1
+
+    # 冷却期内绝不连续跳格
+    t_cool = eng.step_clocks([clk], TurnCouplingSignal(hero_exposure=1.0, hero_setback=1.0))
+    assert t_cool == [] and clk.progress == 1
+
+    # 3. OOC 修正回合绝不自动步进，允许直接回退
+    t_corr = eng.step_clocks(
+        [clk],
+        TurnCouplingSignal(hero_exposure=1.0, hero_setback=1.0),
+        updates=[AdversaryUpdate(name="黑曜会", progress_delta=-1, alertness_delta=-0.5)],
+        is_correction=True,
+    )
+    assert t_corr == [] and clk.progress == 0 and clk.charge == 0.0
+
+    # 4. 满格切换 climax 仅触发一次，后续不再重复通知
+    clk.progress = 1
+    clk.cooldown = 0
+    clk.charge = 0.9
+    t_climax = eng.step_clocks([clk], TurnCouplingSignal(hero_exposure=0.8))
+    assert len(t_climax) == 1 and t_climax[0].is_climax is True and clk.status == "climax"
+    assert eng.step_clocks([clk], TurnCouplingSignal(hero_exposure=1.0)) == []
+
+    # 5. DocumentMemory 序列化与旧数据向后兼容
+    mem = DocumentMemory(document_text="正文", adversary_enabled=False, adversary_clocks=[clk])
+    restored = DocumentMemory.from_dict(mem.to_dict())
+    assert restored.adversary_enabled is False and len(restored.adversary_clocks) == 1
+    assert DocumentMemory.from_dict({"document_text": "旧作品"}).adversary_enabled is True
+
+    # 6. Wiki 锚定提取（绝不硬造假反派）
+    wiki = WorldWiki(title="测试")
+    wiki.upsert_page(WikiPage(title="赤潮教团", category="组织", content="暗中筹备献祭阴谋的密教。"))
+    seeded = seed_adversary_clocks(world_wiki=wiki)
+    assert len(seeded) == 1 and seeded[0].name == "赤潮教团"
+
+    # 7. WorldSimulationAgent 耦合反派时钟与 adversary_move 渲染
+    beat_with_move = SceneBeat(
+        event=Event(description="林朔潜入档案馆", participants=["林朔"]),
+        dramatic_score=7,
+        adversary_move="赤潮教团调派眼线封锁后巷",
+    )
+    assert "暗流/反制：赤潮教团调派眼线封锁后巷" in SimulationResult(beats=[beat_with_move]).to_context()
+
+    class _SimAdvClient:
+        def structured_output(self, messages, model, temperature=0.7):
+            if model is Setting:
+                return Setting(
+                    summary="测试",
+                    characters=[Character(name="林朔", goals=["调查档案"])],
+                )
+            return SceneBeatProposal(beats=[beat_with_move])
+
+        def chat_completion_json(self, messages, temperature=0.7):
+            return []
+
+        def chat_completion(self, messages, temperature=0.7):
+            return ""
+
+    sim = WorldSimulationAgent(_SimAdvClient())
+    sim_res = sim.run(
+        "测试背景",
+        depth=2,
+        branching=1,
+        beam=1,
+        adversary_clocks=[AdversaryClock(name="赤潮教团", goal="封锁档案", initiative=0.6)],
+    )
+    assert sim_res.depth == 2 and len(sim_res.adversary_clocks) == 1
+    assert sim_res.adversary_clocks[0]["charge"] > 0 or sim_res.adversary_clocks[0]["progress"] > 0
+    print("✅ 耦合反派/势力时钟内核与 WorldSimulation 集成测试通过")
+
+
 if __name__ == "__main__":
     test_imports()
     test_knowledge_graph_and_validators()
@@ -2446,4 +2563,5 @@ if __name__ == "__main__":
     test_wiki_interop_directions()
     test_setting_text_channel()
     test_wiki_format_normalization()
+    test_adversary_coupled_engine_and_simulation()
     print("\n🎉 基础测试全部通过")

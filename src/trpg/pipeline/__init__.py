@@ -1,5 +1,6 @@
 """TRPG 可插拔架构管道包。"""
 
+from .adversary import AdversaryController, DefaultAdversaryController
 from .context_manager import (
     DEFAULT_CONTEXT_BUDGET,
     DM_SYSTEM_PROMPT,
@@ -63,6 +64,8 @@ __all__ = [
     "DefaultContextManager",
     "DefaultStateChangeValidator",
     "DefaultCompanionScheduler",
+    "AdversaryController",
+    "DefaultAdversaryController",
     "extract_terms",
     "DM_SYSTEM_PROMPT",
     "STATE_MARKER",

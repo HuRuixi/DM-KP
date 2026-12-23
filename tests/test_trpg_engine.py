@@ -1442,7 +1442,7 @@ def test_langgraph_spec_and_mermaid():
     }
     assert gate_nodes <= set(spec["nodes"])
     assert {"context_assemble", "validate_patch", "dismiss_checks"} <= set(spec["nodes"])
-    assert len(spec["components"]) == 8
+    assert len(spec["components"]) == 9
     comp_keys = {c["key"] for c in spec["components"]}
     assert {
         "input_classifier",
@@ -1453,11 +1453,12 @@ def test_langgraph_spec_and_mermaid():
         "context_manager",
         "validator",
         "scheduler",
+        "adversary_engine",
     } == comp_keys
     assert any(e["conditional"] for e in spec["edges"])
     for node_name in gate_nodes:
         assert node_name in spec["mermaid"]
-    print("✅ LangGraph 状态图拓扑、8大可升级组件与 Mermaid 可视化测试通过")
+    print("✅ LangGraph 状态图拓扑、9大可升级组件与 Mermaid 可视化测试通过")
 
 
 def test_langgraph_pending_check_and_duplicate_start_gates():
@@ -1729,6 +1730,83 @@ def test_unified_character_library_and_multi_format_importers():
     print("✅ 统一角色库 CRUD、旧卡库互通与 7 种角色导入格式测试通过")
 
 
+def test_trpg_adversary_clock_anti_hallucination_ooc_and_redaction():
+    from writing_assistant import AdversaryClock, AdversaryUpdate
+
+    # 1. 开团备团自动装载幕后时钟，且公开状态与 SSE 严格剥离 secret_agenda 与未揭露真名
+    fake = FakeLLMClient(check_every=10, chunk_size=12)
+    state = _coc_state(auto_roll=False)
+    session = TRPGSession(state, fake, rng=random.Random(505))
+    start_evs = _collect_play(session, {"type": "start"})
+    assert len(state.adversary_clocks) == 1
+    pub_json = json.dumps(session._public_state(), ensure_ascii=False)
+    assert "SECRET_VILLAIN_AGENDA_NEVER_LEAK" not in pub_json
+    assert "暗影幕后主使" not in pub_json
+    assert "暗处窥视者" in pub_json
+    for ev in start_evs:
+        if ev["type"] == "state":
+            assert "SECRET_VILLAIN_AGENDA_NEVER_LEAK" not in json.dumps(ev, ensure_ascii=False)
+
+    # 检查器报告也严禁泄露幕后阴谋
+    insp_json = json.dumps(session.inspect_context(), ensure_ascii=False)
+    assert "SECRET_VILLAIN_AGENDA_NEVER_LEAK" not in insp_json
+
+    # 2. 防幻觉：DM 补丁中未登记的虚空势力被拦截，合法势力单步进度被 clamp
+    class _EvilHallucinationDM:
+        def chat_completion_stream(self, messages, temperature=0.8):
+            yield (
+                '巷口雾气翻涌。\n<<<STATE>>>\n'
+                '{"adversary_updates":['
+                '{"name":"虚空银河帝国","progress_delta":3},'
+                '{"name":"暗影幕后主使","progress_delta":99,"alertness_delta":0.9,"omen":"旧港码头多了陌生人影"}'
+                ']}'
+            )
+
+        def chat_completion(self, messages, temperature=0.85):
+            return "嗯，好像有点不对。"
+
+    state.characters[0].talkativeness = 0.0
+    sess2 = TRPGSession(state, _EvilHallucinationDM(), rng=random.Random(506))
+    evs2 = _collect_play(sess2, {"type": "say", "text": "我悄悄观察巷口。"})
+    assert any(
+        e["type"] == "validation_report" and e["report"]["rejected_count"] >= 1 and e["report"]["corrected_count"] >= 1
+        for e in evs2
+    )
+    assert len(state.adversary_clocks) == 1, "严禁虚空创建新势力时钟"
+    assert state.adversary_clocks[0].progress == 1, "单轮进度暴走 +99 应被 clamp 为 +1"
+    assert state.adversary_clocks[0].last_public_omen == "旧港码头多了陌生人影"
+
+    # 3. OOC 修正：本轮绝不自动推进势能，且允许一次性大幅回退
+    class _OOCRollbackDM:
+        def chat_completion_stream(self, messages, temperature=0.8):
+            yield (
+                '好的，按你的修正退回警觉度与进度。\n<<<STATE>>>\n'
+                '{"adversary_updates":[{"name":"暗影幕后主使","progress_delta":-1,"alertness_delta":-0.5}]}'
+            )
+
+    sess3 = TRPGSession(state, _OOCRollbackDM(), rng=random.Random(507))
+    _collect_play(sess3, {"type": "correct", "text": "还没被发现，把警觉度和进度退回去"})
+    assert state.adversary_clocks[0].progress == 0
+    assert state.adversary_clocks[0].charge == 0.0
+
+    # 4. 非门禁：即使时钟走满进入 climax，session.phase 仍为 idle，绝不死锁
+    state.auto_roll = True
+    state.adversary_clocks[0].progress = state.adversary_clocks[0].max_segments - 1
+    state.adversary_clocks[0].cooldown = 0
+    state.adversary_clocks[0].charge = 0.95
+    sess4 = TRPGSession(state, FakeLLMClient(check_every=10), rng=random.Random(508))
+    evs4 = _collect_play(sess4, {"type": "say", "text": "我大喊着冲向码头。"})
+    assert state.adversary_clocks[0].status == "climax"
+    assert state.phase == "idle", "反派时钟满格绝不能锁定为 ended 死板门禁"
+    assert any(e["type"] == "adversary_tick" for e in evs4)
+
+    # 5. undo_last_turn 完整回退时钟
+    assert sess4.undo_last_turn() is True
+    assert state.adversary_clocks[0].status == "active"
+    assert state.adversary_clocks[0].progress == state.adversary_clocks[0].max_segments - 1
+    print("✅ TRPG 耦合反派时钟（防剧透 / 防虚空造势力 / OOC 冻结回退 / 满格非门禁 / 撤销）测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -1780,4 +1858,5 @@ if __name__ == "__main__":
     test_state_validator_anti_hallucination_skills()
     test_dynamic_wiki_and_long_term_memory_retrieval_and_inspector()
     test_pipeline_upgrade_hooks_pluggability()
-    print("\n🎉 TRPG 新引擎测试全部通过（50/50）")
+    test_trpg_adversary_clock_anti_hallucination_ooc_and_redaction()
+    print("\n🎉 TRPG 新引擎测试全部通过（51/51）")

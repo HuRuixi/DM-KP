@@ -47,6 +47,7 @@ export default function TabletopPage() {
     undo,
     freeRoll,
     updateSettings,
+    controlClock,
     clearError,
     clearNotice,
     clearWikiBadge,
@@ -175,6 +176,8 @@ export default function TabletopPage() {
   const isRegularButtonLocked = isStrictGate && (isRollLocked || isEndedLocked)
   const ctxReport = inspector?.context_report ?? state.last_context_report
   const valReport = inspector?.validation_report ?? state.last_validation_report
+  const advEnabled = state.adversary_enabled !== false
+  const advClocks = inspector?.adversary_clocks ?? state.adversary_clocks ?? []
   const suggestedActions = state.suggested_actions ?? []
   const companions = state.characters ?? []
   const mutedList = state.muted ?? []
@@ -783,6 +786,124 @@ export default function TabletopPage() {
                   <option value="soft">软门禁（推荐：提醒不死锁，随时可继续/修正）</option>
                   <option value="strict">严格门禁（待检定/终局强制锁定，修正指令仍通行）</option>
                 </select>
+              </div>
+
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                  <strong style={{ fontSize: 12.5 }}>暗流与耦合势力时钟</strong>
+                  <label className="checkbox-row" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    <input
+                      type="checkbox"
+                      checked={advEnabled}
+                      onChange={(e) => updateSettings({ adversary_enabled: e.target.checked })}
+                    />
+                    <span>启用</span>
+                  </label>
+                </div>
+                {!advEnabled ? (
+                  <div className="field-hint">已关闭幕后演化（100% 静默）。</div>
+                ) : advClocks.length === 0 ? (
+                  <div className="field-hint">当前战役暂无登记的对立势力时钟。</div>
+                ) : (
+                  <div className="stack" style={{ gap: 6 }}>
+                    {advClocks.map((clk) => {
+                      const segs = Array.from({ length: clk.max_segments }, (_, i) => i < clk.progress)
+                      return (
+                        <div
+                          key={clk.id}
+                          style={{
+                            padding: '6px 8px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'rgba(255,255,255,0.03)',
+                          }}
+                          className="stack"
+                        >
+                          <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                            <strong style={{ fontSize: 12 }}>{clk.display_name}</strong>
+                            <span
+                              className={`badge ${
+                                clk.status === 'climax'
+                                  ? 'badge-danger'
+                                  : clk.status === 'paused' || clk.status === 'resolved'
+                                    ? ''
+                                    : 'badge-warning'
+                              }`}
+                              style={{ fontSize: 10 }}
+                            >
+                              {clk.status === 'active'
+                                ? `警戒:${clk.alertness_level}`
+                                : clk.status === 'paused'
+                                  ? '已暂停'
+                                  : clk.status === 'climax'
+                                    ? '局势升级'
+                                    : '已化解'}
+                            </span>
+                          </div>
+                          <div className="row" style={{ gap: 3, alignItems: 'center' }}>
+                            {segs.map((filled, idx) => (
+                              <span
+                                key={idx}
+                                style={{
+                                  width: 14,
+                                  height: 6,
+                                  borderRadius: 2,
+                                  background: filled
+                                    ? clk.status === 'climax'
+                                      ? '#ef4444'
+                                      : 'var(--accent)'
+                                    : 'rgba(255,255,255,0.12)',
+                                }}
+                              />
+                            ))}
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginLeft: 4 }}>
+                              {clk.progress}/{clk.max_segments}
+                            </span>
+                          </div>
+                          {clk.last_public_omen && (
+                            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                              征兆：{clk.last_public_omen}
+                            </div>
+                          )}
+                          <div className="row" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className="btn btn-xs"
+                              disabled={clk.progress <= 0}
+                              onClick={() => controlClock(clk.id, 'rewind')}
+                              title="手动回退 1 格"
+                            >
+                              ⏪ -1格
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-xs"
+                              onClick={() => controlClock(clk.id, clk.status === 'paused' ? 'resume' : 'pause')}
+                            >
+                              {clk.status === 'paused' ? '▶ 恢复' : '⏸ 暂停'}
+                            </button>
+                            {clk.status !== 'resolved' && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => controlClock(clk.id, 'resolve')}
+                              >
+                                ✓ 化解
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
 
               <div

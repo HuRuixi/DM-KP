@@ -135,8 +135,8 @@
 
 ## 4. 可插拔架构管道（`src/trpg/pipeline/`）、LangGraph 状态图与软/硬门禁（`src/trpg/graph.py` + `src/trpg/session.py`）
 
-### 4.1 可插拔架构管道（8 个升级槽位 ABC）
-`TRPGPipeline` 聚合以下 8 个抽象接口（均可独立替换升级）：
+### 4.1 可插拔架构管道（9 个升级槽位 ABC）
+`TRPGPipeline` 聚合以下 9 个抽象接口（均可独立替换升级）：
 - `InputClassifier`（默认 `RuleBasedInputClassifier`）：识别 `/ooc`、显式 `correct` 与自然语言规则/技能/数值修正指令，赋予最高通行权。
 - `WorldStateProjector`（默认 `DefaultWorldStateProjector`）：投影结构化世界状态视图与 PC 可用技能白名单。
 - `DynamicWikiRetriever`（默认 `KeywordDynamicWikiRetriever`）：按场景、近期消息与待检定动态召回 Wiki（含 1 跳交叉链接扩展）。
@@ -145,6 +145,7 @@
 - `ContextManager`（默认 `DefaultContextManager`）：汇聚五路输入、执行优先级预算裁剪、健康检查警告与私密段（`secrets`/`dm_outline`）脱敏。
 - `StateChangeValidator`（默认 `DefaultStateChangeValidator`）：基于规则集规范技能词表纠偏同义词、拦截虚空技能检定、禁止封闭规则集凭空创建新技能字段。
 - `CompanionScheduler`（默认 `DefaultCompanionScheduler`）：仅扫描最新玩家/DM 消息防自点名，加入连麦冷却与 OOC 静默，**彻底移除 `natural` 与单同伴 `pooled` 强制发言兜底**。
+- `AdversaryController`（默认 `DefaultAdversaryController`，复用共享内核 `src/writing_assistant/adversary.py` 的 `CoupledMapAdversaryEngine`）：**耦合反派 / 势力时钟（Villain's Map）**——势能连续累积 + 跨格冷却（防抢戏刷屏）、满格仅标记 `climax` 软升级（绝不锁门禁/判负）、锚定注册制 + 校验器拦截虚空势力与幅度 clamp、OOC 修正冻结自动步进、`to_public_dict()` 严格剥离 `secret_agenda` 与未揭露真名。
 
 ### 4.2 `TRPGSession.play(action: dict) -> Iterator[dict]`（LangGraph 22 节点驱动）
 `action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen"|"correct"|"dismiss_checks", "text"?: str, "character"?: str, "check_ids"?: List[str], "force"?: bool }`
@@ -181,6 +182,7 @@
 | `gate_notice` | `{ "type": "gate_notice", "code": str, "phase": str, "gate_mode": str, "message": str }` |
 | `context_inspected` | `{ "type": "context_inspected", "report": ContextInspectionReport }`（已脱敏） |
 | `validation_report` | `{ "type": "validation_report", "report": ValidationReport }` |
+| `adversary_tick` | `{ "type": "adversary_tick", "ticks": [PublicClockTickEvent, ...] }`（已脱敏，不含未揭露真名与幕后阴谋） |
 | `error` | `{ "type": "error", "message": str }` |
 | `done` | `{ "type": "done" }` |
 
@@ -194,8 +196,10 @@
 
 ### 6.1 平台基础（`api` worker）
 - `GET /api/health` → `{ ok, llm_configured, model, fake }`
-- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 状态图拓扑、软/硬门禁规则、8 个可升级组件清单与 Mermaid 定义）
-- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, memory_count, recent_memories }`（上下文检查器报告已严格脱敏）
+- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 状态图拓扑、软/硬门禁规则、9 个可升级组件清单与 Mermaid 定义）
+- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, adversary_enabled, adversary_clocks, memory_count, recent_memories }`（上下文检查器与暗流时钟均已严格脱敏）
+- `PATCH /api/sessions/{id}/adversary/{clock_id}` body `{ action: "pause"|"resume"|"rewind"|"advance"|"resolve", step?: int }` → 玩家直接控制幕后态势时钟，返回脱敏状态。
+- Studio 反派时钟与耦合推演：`GET /api/studio/works/{work_id}/adversary`、`PUT /api/studio/works/{work_id}/adversary`、`POST /api/studio/works/{work_id}/adversary/seed`（从 Wiki/KG 确定性锚定提取），`POST /api/studio/works/{work_id}/collab/simulate` 支持 `adversary_enabled` 与 `sync_clocks`。
 - `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
 - `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
 - `GET /api/rulesets` → `[{ id, name, gm_title, description }]`

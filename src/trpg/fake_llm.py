@@ -280,6 +280,21 @@ class FakeLLMClient:
                     "【第三幕·收束】抵达核心地点做出抉择：硬闯、谈判或智取化解危机。"
                 ),
                 key_wiki_pages=[],
+                adversary_clocks=[
+                    {
+                        "name": "暗影幕后主使",
+                        "public_alias": "暗处窥视者",
+                        "revealed": False,
+                        "goal": "封锁现场抹除线索",
+                        "secret_agenda": "SECRET_VILLAIN_AGENDA_NEVER_LEAK",
+                        "progress": 0,
+                        "max_segments": 6,
+                        "alertness": 0.2,
+                        "initiative": 0.35,
+                        "status": "active",
+                        "escalation_effect": "封锁主要出口并派出外围眼线",
+                    }
+                ],
             )
         # DM 补丁（旧接口兜底）
         if cls_name == "SessionPatch":

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import {
+  controlSessionAdversaryClock,
   getSession,
   getSessionInspector,
   patchSession,
@@ -45,6 +46,7 @@ interface TabletopStore {
   undo: () => Promise<void>
   freeRoll: (notation: string) => Promise<void>
   updateSettings: (patch: SessionPatchRequest) => Promise<void>
+  controlClock: (clockId: string, action: 'pause' | 'resume' | 'rewind' | 'advance' | 'resolve') => Promise<void>
   clearError: () => void
   clearNotice: () => void
   clearWikiBadge: () => void
@@ -204,6 +206,14 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
             }
           })
           break
+        case 'adversary_tick': {
+          const first = ev.ticks?.[0]
+          if (first) {
+            const msg = first.public_omen || `「${first.display_name}」态势推进至 ${first.new_progress}/${first.max_segments}`
+            set({ notice: `暗流涌动：${msg}` })
+          }
+          break
+        }
         case 'progress':
           set({ progressText: ev.text })
           break
@@ -281,6 +291,26 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
       set({ state: nextState })
     } catch (err) {
       set({ error: err instanceof Error ? err.message : '更新设置失败' })
+    }
+  },
+
+  controlClock: async (clockId, action) => {
+    const { sessionId } = get()
+    if (!sessionId) return
+    set({ error: null })
+    try {
+      const res = await controlSessionAdversaryClock(sessionId, clockId, { action, step: 1 })
+      set((s) => ({
+        state: res.state,
+        inspector: s.inspector
+          ? {
+              ...s.inspector,
+              adversary_clocks: res.state.adversary_clocks ?? s.inspector.adversary_clocks,
+            }
+          : s.inspector,
+      }))
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '调整态势时钟失败' })
     }
   },
 

@@ -2,6 +2,8 @@
 
 from typing import Optional
 
+from writing_assistant.adversary import find_matching_clock
+
 from ..dice import eval_value_expr, roll
 from ..models import (
     CharacterSheet,
@@ -350,7 +352,55 @@ class DefaultStateChangeValidator(StateChangeValidator):
                 )
             report.valid_state_changes.append(sp)
 
-        # -------------------- 4. 校验 scene --------------------
+        # -------------------- 4. 校验 adversary_updates（严防虚空造新反派时钟） --------------------
+        is_correction = parsed_input is not None and parsed_input.intent in ("correction", "ooc")
+        for upd in patch.adversary_updates:
+            matched = find_matching_clock(state.adversary_clocks, upd.name)
+            if matched is None:
+                report.issues.append(
+                    ValidationIssue(
+                        category="adversary_update",
+                        severity="rejected",
+                        message=f"拦截虚空势力时钟更新：「{upd.name}」未在当前会话登记。",
+                        original=upd.model_dump(),
+                    )
+                )
+                continue
+            norm_upd = upd.model_copy(update={"name": matched.name})
+            # 常规回合限制单步幅度防暴走；OOC 修正回合放宽回退范围顺从玩家纠偏
+            if is_correction:
+                p_lo, p_hi = -12, 12
+                a_lo, a_hi = -1.0, 1.0
+            else:
+                p_lo, p_hi = -2, 1
+                a_lo, a_hi = -0.3, 0.25
+            if norm_upd.progress_delta < p_lo or norm_upd.progress_delta > p_hi:
+                clamped_p = max(p_lo, min(p_hi, norm_upd.progress_delta))
+                report.issues.append(
+                    ValidationIssue(
+                        category="adversary_update",
+                        severity="corrected",
+                        message=f"势力时钟「{matched.name}」单轮进度变化 {norm_upd.progress_delta:+d} 超出安全幅度，已限制为 {clamped_p:+d}。",
+                        original=norm_upd.progress_delta,
+                        normalized=clamped_p,
+                    )
+                )
+                norm_upd.progress_delta = clamped_p
+            if norm_upd.alertness_delta < a_lo or norm_upd.alertness_delta > a_hi:
+                clamped_a = round(max(a_lo, min(a_hi, norm_upd.alertness_delta)), 3)
+                report.issues.append(
+                    ValidationIssue(
+                        category="adversary_update",
+                        severity="corrected",
+                        message=f"势力时钟「{matched.name}」单轮警觉变化 {norm_upd.alertness_delta:+.2f} 超出安全幅度，已限制为 {clamped_a:+.2f}。",
+                        original=norm_upd.alertness_delta,
+                        normalized=clamped_a,
+                    )
+                )
+                norm_upd.alertness_delta = clamped_a
+            report.valid_adversary_updates.append(norm_upd)
+
+        # -------------------- 5. 校验 scene --------------------
         if patch.scene is not None:
             loc = (patch.scene.location or "").strip()
             tm = (patch.scene.time or "").strip()

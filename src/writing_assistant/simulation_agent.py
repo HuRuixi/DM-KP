@@ -7,6 +7,14 @@
 from dataclasses import dataclass, field
 from typing import List, Optional, Set, Tuple
 
+from .adversary import (
+    AdversaryClock,
+    AdversaryDynamicsEngine,
+    ClockTickEvent,
+    CoupledMapAdversaryEngine,
+    TurnCouplingSignal,
+    seed_adversary_clocks,
+)
 from .agents import build_injection, build_knowledge_graph
 from .knowledge_graph import StoryKnowledgeGraph
 from .llm_client import DeepSeekClient
@@ -29,7 +37,8 @@ SIMULATION_SYSTEM_PROMPT = """你是一台严谨的世界推演引擎。给定�
 3. 每个候选节拍附带确定性状态补丁（state_changes）：仅声明本拍实际造成的变更（人物状态/能力/目标），无变更则留空。
 4. 为每个候选自评戏剧性分数（1-10）：冲突强度、目标推进、意外性与代价感越高分越高。
 5. 候选之间应有实质差异（不同人物主导、不同冲突方向），不要换皮重复。
-6. 事件描述限 1-2 句，聚焦动作与冲突，不写文学化细节。"""
+6. 若当前世界状态存在【幕后反派 / 势力耦合时钟】，可在候选节拍的 adversary_move 中简述对立势力针对本拍局势的幕后反制或暗流演进（限 1 句，必须锚定已存在势力/人物，严禁虚空编造新势力）；若无对立势力则留空。
+7. 事件描述限 1-2 句，聚焦动作与冲突，不写文学化细节。"""
 
 
 @dataclass
@@ -40,6 +49,8 @@ class _WorldLine:
     beats: List[SceneBeat] = field(default_factory=list)
     score: float = 0.0
     violations: Set[Tuple[str, str]] = field(default_factory=set)  # 已存在违规签名基线
+    clocks: List[AdversaryClock] = field(default_factory=list)
+    last_ticks: List[ClockTickEvent] = field(default_factory=list)
 
 
 def apply_state_changes(
@@ -76,15 +87,23 @@ class WorldSimulationAgent:
         world_wiki=None,
         validator: Optional[ValidatorPipeline] = None,
         max_chars: int = 3000,
+        adversary_engine: Optional[AdversaryDynamicsEngine] = None,
     ):
         self.client = client
         self.world_wiki = world_wiki
         # 推演校验不传 client：关键词命中即确认，避免每个候选节拍一次 LLM 确认调用
         self.validator = validator or make_validator_pipeline(world_wiki=world_wiki, client=None)
         self.max_chars = max_chars  # 构建初始 KG 的上下文窗口
+        self.adversary_engine: AdversaryDynamicsEngine = adversary_engine or CoupledMapAdversaryEngine()
 
-    def _summarize_state(self, kg: StoryKnowledgeGraph, beats: List[SceneBeat]) -> str:
-        """把世界状态与节拍历史压缩为注入 prompt 的摘要文本。"""
+    def _summarize_state(
+        self,
+        kg: StoryKnowledgeGraph,
+        beats: List[SceneBeat],
+        clocks: Optional[List[AdversaryClock]] = None,
+        last_ticks: Optional[List[ClockTickEvent]] = None,
+    ) -> str:
+        """把世界状态、反派时钟与节拍历史压缩为注入 prompt 的摘要文本。"""
         lines = []
         if kg.rules:
             lines.append("世界观规则：")
@@ -95,10 +114,17 @@ class WorldSimulationAgent:
                 goals = "、".join(c.goals) or "无明确目标"
                 abilities = "、".join(c.abilities) or "无特殊能力"
                 lines.append(f"- {c.name}（{c.species}，{c.status}）｜能力：{abilities}｜目标：{goals}")
+        if clocks:
+            adv_ctx = self.adversary_engine.format_prompt_context(
+                clocks, recent_ticks=last_ticks, god_view=True
+            )
+            if adv_ctx:
+                lines.append(adv_ctx)
         if beats:
             lines.append("已发生的节拍：")
             for i, b in enumerate(beats, 1):
-                lines.append(f"- 第{i}拍：{b.event.description}")
+                extra = f"（暗流：{b.adversary_move}）" if b.adversary_move.strip() else ""
+                lines.append(f"- 第{i}拍：{b.event.description}{extra}")
         else:
             lines.append("（尚无节拍，从当前世界状态开始推演第一拍）")
         return "\n".join(lines)
@@ -110,7 +136,9 @@ class WorldSimulationAgent:
         context_section: str,
     ) -> List[SceneBeat]:
         """对一条世界线提议 n 个候选节拍（单次 LLM 调用）。"""
-        state_summary = self._summarize_state(line.kg, line.beats)
+        state_summary = self._summarize_state(
+            line.kg, line.beats, clocks=line.clocks, last_ticks=line.last_ticks
+        )
         messages = [
             {"role": "system", "content": SIMULATION_SYSTEM_PROMPT.format(n=n)},
             {
@@ -146,6 +174,20 @@ class WorldSimulationAgent:
         severe = [v for v in new if v.severity == "严重"]
         return (not severe), new, trial
 
+    @staticmethod
+    def _signal_from_beat(beat: SceneBeat) -> TurnCouplingSignal:
+        """从候选节拍轻量提取主角->反派耦合信号。"""
+        blob = " ".join([beat.event.description, " ".join(beat.event.effects)])
+        exposure = 0.25 if any(k in blob for k in ("战斗", "追", "暴露", "响", "攻", "冲突", "炸")) else 0.1
+        setback = 0.35 if any(k in blob for k in ("伤", "败", "死", "被困", "陷阱", "失手", "失踪")) else 0.0
+        interference = 0.35 if any(k in blob for k in ("摧毁", "破坏", "揭穿", "破解", "阻断", "反制", "封印")) else 0.0
+        return TurnCouplingSignal(
+            hero_exposure=exposure,
+            hero_setback=setback,
+            hero_interference=interference,
+            time_cost=1.0,
+        )
+
     def run(
         self,
         context: str,
@@ -156,8 +198,10 @@ class WorldSimulationAgent:
         depth: int = 3,
         branching: int = 3,
         beam: int = 2,
+        adversary_clocks: Optional[List[AdversaryClock]] = None,
+        adversary_enabled: bool = True,
     ) -> SimulationResult:
-        """运行束搜索推演，返回终选世界线的节拍轨迹。
+        """运行束搜索推演，返回终选世界线的节拍轨迹（含耦合反派时钟演化）。
 
         Args:
             context: 原文上下文（用于构建初始 KG，超出 max_chars 取末尾窗口）。
@@ -168,6 +212,8 @@ class WorldSimulationAgent:
             depth: 推演步数（每步一个场景节拍）。
             branching: 每条世界线每步提议的候选数。
             beam: 束宽，每步全局保留的世界线数。
+            adversary_clocks: 可选外部传入的反派/势力时钟；留空时自动从 Wiki/KG 锚定提取。
+            adversary_enabled: 是否启用反派/势力耦合演化（默认开启；无敌对势力时静默）。
         """
         depth = max(1, depth)
         branching = max(1, branching)
@@ -177,6 +223,18 @@ class WorldSimulationAgent:
         ctx = context if len(context) <= self.max_chars else context[-self.max_chars:]
         base_kg = build_knowledge_graph(self.client, ctx, self.world_wiki)
         base_violations = self._violation_signatures(self.validator.validate(base_kg))
+
+        # 初始化耦合反派/势力时钟（锚定注册，无敌对势力时保持空列表彻底静默）
+        initial_clocks: List[AdversaryClock] = []
+        if adversary_enabled:
+            if adversary_clocks:
+                initial_clocks = [c.clone() for c in adversary_clocks]
+            else:
+                initial_clocks = seed_adversary_clocks(
+                    world_wiki=self.world_wiki,
+                    kg=base_kg,
+                    scenario=ctx,
+                )
 
         # 上下文注入段：概况 → reference → style → 调研简报 → 用户背景
         context_section = ""
@@ -191,7 +249,7 @@ class WorldSimulationAgent:
         if user_background:
             context_section += f"【用户背景说明】\n{user_background}\n\n"
 
-        lines = [_WorldLine(kg=base_kg, violations=base_violations)]
+        lines = [_WorldLine(kg=base_kg, violations=base_violations, clocks=initial_clocks)]
         explored = 1
         pruned = 0
 
@@ -213,17 +271,31 @@ class WorldSimulationAgent:
                 if not survivors and fallback is not None:
                     # 全灭回退：保留违规最少的一条，避免推演死锁
                     survivors = [(fallback[0], fallback[1], fallback[2])]
-                # 束剪枝：按戏剧性评分降序
-                survivors.sort(key=lambda x: x[0].dramatic_score, reverse=True)
+                # 束剪枝：按戏剧性评分降序（有反派反制时附微幅耦合张力加分，不篡改 beat.dramatic_score）
+                survivors.sort(
+                    key=lambda x: x[0].dramatic_score + (0.3 if x[0].adversary_move.strip() else 0.0),
+                    reverse=True,
+                )
                 pruned += max(0, len(survivors) - beam)
                 for beat, new_violations, trial_kg in survivors[:beam]:
+                    branch_clocks = [c.clone() for c in line.clocks]
+                    ticks: List[ClockTickEvent] = []
+                    tension_bonus = 0.0
+                    if adversary_enabled and branch_clocks:
+                        ticks = self.adversary_engine.step_clocks(
+                            branch_clocks, self._signal_from_beat(beat)
+                        )
+                        if beat.adversary_move.strip() or any(t.crossed_milestone for t in ticks):
+                            tension_bonus = 0.3
                     # 复用试算 KG（已含本拍事件与状态补丁），免二次克隆
                     vio_sigs = line.violations | self._violation_signatures(new_violations)
                     next_lines.append(_WorldLine(
                         kg=trial_kg,
                         beats=line.beats + [beat],
-                        score=line.score + beat.dramatic_score,
+                        score=line.score + beat.dramatic_score + tension_bonus,
                         violations=vio_sigs,
+                        clocks=branch_clocks,
+                        last_ticks=ticks,
                     ))
                     explored += 1
             if not next_lines:
@@ -239,4 +311,5 @@ class WorldSimulationAgent:
             depth=len(best.beats) if best else 0,
             lines_explored=explored,
             lines_pruned=pruned,
+            adversary_clocks=[c.model_dump() for c in best.clocks] if best else [],
         )

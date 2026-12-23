@@ -25,10 +25,12 @@ from .models import (
     StatePatch,
 )
 from .pipeline import (
+    AdversaryController,
     CompanionScheduler,
     ContextInspectionReport,
     ContextManager,
     ContextSection,
+    DefaultAdversaryController,
     DefaultCompanionScheduler,
     DefaultContextManager,
     DefaultMemoryMaintainer,
@@ -194,4 +196,6 @@ __all__ = [
     "DefaultContextManager",
     "DefaultStateChangeValidator",
     "DefaultCompanionScheduler",
+    "AdversaryController",
+    "DefaultAdversaryController",
 ]

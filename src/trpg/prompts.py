@@ -13,6 +13,7 @@ from typing import List, Optional
 from writing_assistant import WorldWiki
 
 from .models import CharacterCard, ChatMessage, SessionState
+from .pipeline.adversary import DefaultAdversaryController
 from .pipeline.context_manager import (
     DM_SYSTEM_PROMPT,
     MAX_HISTORY_CHARS,
@@ -155,6 +156,7 @@ def build_prep_messages(state: SessionState) -> List[dict]:
         "1. 结合规则集、战役背景、私密设定、出场角色与已有世界 Wiki，构思一份紧凑实用的「故事大纲」（outline，300–500字），"
         "包含：核心矛盾、三幕推进节点（开端/升级/高潮与结局条件）、关键线索链、主要 NPC/反派动机及若干自由分支应对。\n"
         "2. 从下方世界 Wiki 目录中挑选 2–5 个本次战役最需要反复查阅的基础条目（key_wiki_pages，填准确页面标题）。\n"
+        "3. 若战役背景/私密设定/Wiki 中存在明确敌对势力或持续逼近的危机，可登记 0–2 条幕后时钟（adversary_clocks，须含公开代称 public_alias、表面目标 goal、幕后阴谋 secret_agenda、max_segments=6）；无明确反派时留空 []，严禁硬造。\n"
         "注意：不要写开场旁白，只输出供你后续主持参考的幕后备团方案。"
     )
     parts = [f"【冒险标题】{state.title}", f"【规则集】{ruleset.name}（{ruleset.gm_title}）"]
@@ -187,6 +189,7 @@ def build_dm_messages(
             world_projector=DefaultWorldStateProjector(),
             wiki_retriever=KeywordDynamicWikiRetriever(),
             memory_retriever=KeywordLongTermMemoryRetriever(),
+            adversary_engine=DefaultAdversaryController(),
         )
     messages, _ = cm.build_dm_context(state, parsed_input=parsed_input)
     return messages

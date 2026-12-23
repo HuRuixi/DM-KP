@@ -63,6 +63,7 @@ class CreateSessionRequest(BaseModel):
     )
     speaker_strategy: str = Field(default="natural", description="发言调度策略")
     gate_mode: Literal["soft", "strict"] = Field(default="soft", description="门禁模式：soft（推荐）或 strict")
+    adversary_enabled: bool = Field(default=True, description="是否启用幕后反派 / 势力耦合时钟")
     auto_roll: bool = Field(default=False, description="是否自动结算玩家检定")
     seed_wiki: bool = Field(default=False, description="开团时是否生成/融合初始 wiki")
     preset_wiki_id: str = Field(default="", description="可选：开团时导入的预埋基础世界观 Wiki ID")
@@ -75,11 +76,19 @@ class PatchSessionRequest(BaseModel):
     title: Optional[str] = None
     speaker_strategy: Optional[str] = None
     gate_mode: Optional[Literal["soft", "strict"]] = None
+    adversary_enabled: Optional[bool] = None
     auto_roll: Optional[bool] = None
     muted: Optional[List[str]] = None
     wiki_maintain_interval: Optional[int] = Field(default=None, ge=1, le=50)
     persona: Optional[Persona] = None
     scene: Optional[SceneInfo] = None
+
+
+class AdversaryControlRequest(BaseModel):
+    """玩家控制单条幕后态势时钟请求体。"""
+
+    action: Literal["pause", "resume", "rewind", "advance", "resolve"]
+    step: int = Field(default=1, ge=1, le=6)
 
 
 class DiceRequest(BaseModel):
@@ -269,6 +278,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         characters=companions,
         speaker_strategy=strategy,
         gate_mode=body.gate_mode if body.gate_mode in ("soft", "strict") else "soft",
+        adversary_enabled=bool(body.adversary_enabled),
         auto_roll=body.auto_roll,
         variables=variables,
         wiki=wiki,
@@ -308,6 +318,8 @@ def patch_session(session_id: str, body: PatchSessionRequest) -> dict:
             if body.gate_mode not in ("soft", "strict"):
                 raise HTTPException(status_code=400, detail=f"不支持的门禁模式：{body.gate_mode}")
             state.gate_mode = body.gate_mode
+        if body.adversary_enabled is not None:
+            state.adversary_enabled = bool(body.adversary_enabled)
         if body.auto_roll is not None:
             state.auto_roll = body.auto_roll
         if body.muted is not None:
@@ -442,7 +454,7 @@ def run_turn(session_id: str, action: Dict[str, Any]):
 
 @router.get("/{session_id}/inspector")
 def get_session_inspector(session_id: str) -> dict:
-    """获取会话上下文检查器报告、状态变更校验报告与长期记忆摘要（严格脱敏）。"""
+    """获取会话上下文检查器报告、状态变更校验报告、暗流时钟与长期记忆摘要（严格脱敏）。"""
     state = _load_session_or_404(session_id)
     context_report = state.last_context_report
     if not context_report:
@@ -455,9 +467,52 @@ def get_session_inspector(session_id: str) -> dict:
         "graph_trace": list(state.last_graph_trace),
         "context_report": context_report,
         "validation_report": state.last_validation_report,
+        "adversary_enabled": bool(state.adversary_enabled),
+        "adversary_clocks": [c.to_public_dict() for c in (state.adversary_clocks or [])],
         "memory_count": len(state.memory_entries),
         "recent_memories": [m.model_dump() for m in state.memory_entries[-10:]],
     }
+
+
+@router.patch("/{session_id}/adversary/{clock_id}")
+def control_session_adversary_clock(
+    session_id: str,
+    clock_id: str,
+    body: AdversaryControlRequest,
+) -> dict:
+    """玩家控制单条幕后态势时钟（暂停/恢复/回退/推进/化解），返回脱敏状态。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再调整时钟。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        target = next((c for c in state.adversary_clocks if c.id == clock_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"未找到态势时钟：{clock_id}")
+        if body.action == "pause":
+            target.status = "paused"
+        elif body.action == "resume":
+            target.status = "climax" if target.progress >= target.max_segments else "active"
+        elif body.action == "rewind":
+            target.progress = max(0, target.progress - body.step)
+            target.charge = 0.0
+            if target.status == "climax" and target.progress < target.max_segments:
+                target.status = "active"
+        elif body.action == "advance":
+            target.progress = min(target.max_segments, target.progress + body.step)
+            target.charge = 0.0
+            if target.progress >= target.max_segments:
+                target.status = "climax"
+        elif body.action == "resolve":
+            target.status = "resolved"
+        store.save_session(state)
+        return {
+            "clock": target.to_public_dict(),
+            "state": strip_private_state(state),
+        }
+    finally:
+        lock.release()
 
 
 # -------------------- 撤销与自由掷骰 --------------------

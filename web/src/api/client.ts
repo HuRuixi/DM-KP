@@ -13,6 +13,7 @@ import type {
   ModuleDetail,
   ModuleSummary,
   PresetWikiSummary,
+  PublicAdversaryClock,
   RulesetInfo,
   SSEEvent,
   SessionDetailResponse,
@@ -123,6 +124,19 @@ export const undoSession = (sessionId: string) =>
 
 export const getSessionInspector = (sessionId: string) =>
   request<SessionInspectorResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/inspector`)
+
+export const controlSessionAdversaryClock = (
+  sessionId: string,
+  clockId: string,
+  body: { action: 'pause' | 'resume' | 'rewind' | 'advance' | 'resolve'; step?: number },
+) =>
+  request<{ clock: PublicAdversaryClock; state: SessionDetailResponse['state'] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/adversary/${encodeURIComponent(clockId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  )
 
 export const rollDice = (sessionId: string, notation: string) =>
   request<DiceRollResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/dice`, {

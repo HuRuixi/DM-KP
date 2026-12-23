@@ -54,6 +54,16 @@ from .collaborative_agents import (
 )
 from .council_agents import EditorCouncilAgent
 from .cocreation_agent import CoCreationSession
+from .adversary import (
+    MAX_ADVERSARY_CLOCKS,
+    AdversaryClock,
+    AdversaryDynamicsEngine,
+    AdversaryUpdate,
+    ClockTickEvent,
+    CoupledMapAdversaryEngine,
+    TurnCouplingSignal,
+    seed_adversary_clocks,
+)
 from .simulation_agent import WorldSimulationAgent, apply_state_changes
 from .world_wiki import WIKI_CATEGORIES, WikiPage, WorldWiki
 from .world_wiki_agent import LintIssue, LintReport, WikiUpdate, WorldWikiAgent
@@ -125,4 +135,12 @@ __all__ = [
     "SimulationResult",
     "WorldSimulationAgent",
     "apply_state_changes",
+    "MAX_ADVERSARY_CLOCKS",
+    "AdversaryClock",
+    "AdversaryUpdate",
+    "ClockTickEvent",
+    "TurnCouplingSignal",
+    "AdversaryDynamicsEngine",
+    "CoupledMapAdversaryEngine",
+    "seed_adversary_clocks",
 ]

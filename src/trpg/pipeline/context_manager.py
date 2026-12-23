@@ -39,9 +39,10 @@ DM_SYSTEM_PROMPT = """你是一位资深 TRPG 主持人（{gm_title}），主持
   "check_requests": [{{"actor": "角色名", "kind": "skill|attribute|save|attack|sanity|luck|damage|custom", "target": "严格使用角色表或规则集标准技能/属性名", "difficulty": "regular|hard|extreme", "dc": 12, "modifier": 0, "advantage": "none|advantage|disadvantage|bonus|penalty", "dice": "1/1d6", "reason": "检定原因"}}],
   "suggested_actions": ["行动建议1", "行动建议2", "行动建议3"],
   "scene": {{"location": "地点", "time": "时间", "mood": "氛围"}},
+  "adversary_updates": [{{"name": "仅限已登记幕后势力名", "progress_delta": 0, "alertness_delta": 0.0, "omen": "对外侧面征兆（不含剧透）", "reason": "变更原因"}}],
   "wiki_notes": "需记入世界wiki的新设定或关键事件，无则留空字符串"
 }}
-无变更的数组留空 []，无需更新的 scene 留空 {{}}。"""
+无变更的数组留空 []（严禁在 adversary_updates 中虚空编造未登记的势力），无需更新的 scene 留空 {{}}。"""
 
 
 def _format_scene_text(state: SessionState) -> str:
@@ -161,11 +162,13 @@ class DefaultContextManager(ContextManager):
         wiki_retriever: DynamicWikiRetriever,
         memory_retriever: LongTermMemoryRetriever,
         budget_chars: int = DEFAULT_CONTEXT_BUDGET,
+        adversary_engine: Any = None,
     ):
         self.world_projector = world_projector
         self.wiki_retriever = wiki_retriever
         self.memory_retriever = memory_retriever
         self.budget_chars = budget_chars
+        self.adversary_engine = adversary_engine
 
     def _build_prepared_wiki_block(
         self,
@@ -329,7 +332,7 @@ class DefaultContextManager(ContextManager):
         if state_blocks:
             _add_sec("world_state", "结构化世界状态", "\n\n".join(state_blocks), priority=90, source="world_projector")
 
-        # P85：主持人幕后私密设定与隐式大纲（发送给 LLM，但在报告中严格脱敏！）
+        # P85：主持人幕后私密设定、隐式大纲与反派耦合时钟（发送给 LLM，但在报告中严格脱敏！）
         secret_blocks: List[str] = []
         if state.dm_outline.strip():
             secret_blocks.append(
@@ -339,10 +342,14 @@ class DefaultContextManager(ContextManager):
             secret_blocks.append(
                 f"【{ruleset.gm_title} 私密设定（绝不直接向玩家剧透）】\n{state.secrets.strip()}"
             )
+        if self.adversary_engine is not None:
+            adv_ctx = self.adversary_engine.format_gm_context(state)
+            if adv_ctx:
+                secret_blocks.append(adv_ctx)
         if secret_blocks:
             _add_sec(
                 "gm_secrets",
-                "主持人幕后大纲与私密设定",
+                "主持人幕后大纲、私密设定与暗流时钟",
                 "\n\n".join(secret_blocks),
                 priority=85,
                 redacted=True,

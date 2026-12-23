@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from writing_assistant import WorldWiki
+from writing_assistant import AdversaryClock, AdversaryUpdate, WorldWiki
 
 
 def _short_id() -> str:
@@ -176,10 +176,14 @@ class SessionPatch(BaseModel):
     suggested_actions: List[str] = Field(default_factory=list, description="2-4 条玩家行动建议")
     scene: Optional[SceneInfo] = Field(default=None, description="场景信息更新")
     wiki_notes: str = Field(default="", description="需记入世界wiki的新设定/关键事件（无则留空）")
+    adversary_updates: List[AdversaryUpdate] = Field(
+        default_factory=list,
+        description="对已登记幕后势力时钟的进度/警觉度/征兆调整（严禁虚空编造未登记势力）",
+    )
 
 
 class CampaignPrep(BaseModel):
-    """DM/KP 开团前隐式备团产物：故事大纲 + 重点查阅的基础 Wiki 页。"""
+    """DM/KP 开团前隐式备团产物：故事大纲 + 重点查阅的基础 Wiki 页 + 可选幕后势力时钟。"""
 
     outline: str = Field(
         default="",
@@ -188,6 +192,10 @@ class CampaignPrep(BaseModel):
     key_wiki_pages: List[str] = Field(
         default_factory=list,
         description="本次战役需要重点查阅的基础 Wiki 页面标题列表（2-5个）",
+    )
+    adversary_clocks: List[AdversaryClock] = Field(
+        default_factory=list,
+        description="0-2 个核心敌对势力或危机幕后时钟（必须源于战役背景/私密设定/Wiki，无明确敌对势力则留空）",
     )
 
 
@@ -244,6 +252,15 @@ class SessionState(BaseModel):
     )
     last_validation_report: Dict[str, Any] = Field(
         default_factory=dict, description="最近一次状态变更校验报告"
+    )
+    adversary_enabled: bool = Field(
+        default=True, description="是否启用幕后反派 / 势力耦合时钟演化"
+    )
+    adversary_clocks: List[AdversaryClock] = Field(
+        default_factory=list, description="幕后反派 / 势力时钟列表（下发前端必须经 to_public_dict 脱敏）"
+    )
+    last_adversary_ticks: List[Dict[str, Any]] = Field(
+        default_factory=list, description="最近一轮触发的公开态势征兆列表（已脱敏）"
     )
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")

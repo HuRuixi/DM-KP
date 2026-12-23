@@ -675,6 +675,56 @@ def test_cocreation_workflow():
             cleanup()
 
 
+def test_adversary_clocks_and_coupled_simulation():
+    """测试 Studio 耦合反派/势力时钟 CRUD、Wiki 锚定提取与推演同步。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c, cleanup = make_test_env(tmp, MockStudioLLMClient())
+        try:
+            wid = c.post("/api/studio/works", json={"title": "反派时钟测试"}).json()["id"]
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={"document_text": "雨夜旧码头，赤潮教团正在密谋转移货柜。"},
+            )
+            c.put(
+                f"/api/studio/works/{wid}/wiki/markdown",
+                json={
+                    "markdown": (
+                        "<!--wiki {\"title\": \"赤潮教团\", \"category\": \"组织\", \"infobox\": {}, \"links\": []}-->\n"
+                        "# 赤潮教团\n暗中筹备献祭阴谋的地下组织。\n"
+                    )
+                },
+            )
+
+            # 1. 自动锚定提取
+            r_seed = c.post(f"/api/studio/works/{wid}/adversary/seed")
+            assert r_seed.status_code == 200, r_seed.text
+            assert r_seed.json()["added"] == 1
+            assert r_seed.json()["clocks"][0]["name"] == "赤潮教团"
+
+            # 2. 再次 seed 不重复添加
+            assert c.post(f"/api/studio/works/{wid}/adversary/seed").json()["added"] == 0
+
+            # 3. 推演并同步时钟
+            r_sim = c.post(
+                f"/api/studio/works/{wid}/collab/simulate",
+                json={"depth": 1, "branching": 2, "beam": 1, "sync_clocks": True},
+            )
+            assert r_sim.status_code == 200
+            sim_clocks = r_sim.json()["simulation"]["adversary_clocks"]
+            assert len(sim_clocks) == 1
+            assert sim_clocks[0]["charge"] > 0 or sim_clocks[0]["progress"] > 0
+
+            # 4. 手动更新并关闭开关
+            r_put = c.put(
+                f"/api/studio/works/{wid}/adversary",
+                json={"enabled": False, "clocks": sim_clocks},
+            )
+            assert r_put.status_code == 200 and r_put.json()["enabled"] is False
+            assert c.get(f"/api/studio/works/{wid}/adversary").json()["enabled"] is False
+        finally:
+            cleanup()
+
+
 def main():
     tests = [
         test_works_crud,
@@ -687,6 +737,7 @@ def main():
         test_understanding_reference_and_styles,
         test_collab_pipeline_and_simulation,
         test_cocreation_workflow,
+        test_adversary_clocks_and_coupled_simulation,
     ]
     passed = 0
     for fn in tests:

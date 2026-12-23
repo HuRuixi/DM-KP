@@ -429,6 +429,25 @@ export interface RedteamReport {
   user_feedback: string
 }
 
+export interface AdversaryClockItem {
+  id?: string
+  name: string
+  public_alias?: string
+  revealed?: boolean
+  goal?: string
+  secret_agenda?: string
+  progress: number
+  max_segments: number
+  charge?: number
+  alertness?: number
+  initiative?: number
+  cooldown?: number
+  status: 'active' | 'paused' | 'climax' | 'resolved'
+  escalation_effect?: string
+  public_omens?: string[]
+  last_public_omen?: string
+}
+
 export interface SimulationBeat {
   event: {
     description: string
@@ -439,6 +458,7 @@ export interface SimulationBeat {
   state_changes: Array<{ target: string; field: string; value: string; reason: string }>
   dramatic_score: number
   rationale: string
+  adversary_move?: string
 }
 
 export interface SimulationResult {
@@ -446,6 +466,7 @@ export interface SimulationResult {
   depth: number
   lines_explored: number
   lines_pruned: number
+  adversary_clocks?: AdversaryClockItem[]
 }
 
 export interface CollabLanguageResult {
@@ -537,6 +558,26 @@ export const deleteStyle = (author: string) =>
 
 /* -------------------- 协作流水线与世界推演 -------------------- */
 
+export const getWorkAdversary = (workId: string) =>
+  request<{ enabled: boolean; clocks: AdversaryClockItem[] }>(
+    `/api/studio/works/${enc(workId)}/adversary`,
+  )
+
+export const updateWorkAdversary = (
+  workId: string,
+  body: { enabled?: boolean; clocks?: AdversaryClockItem[] },
+) =>
+  request<{ enabled: boolean; clocks: AdversaryClockItem[] }>(
+    `/api/studio/works/${enc(workId)}/adversary`,
+    { method: 'PUT', body: JSON.stringify(body) },
+  )
+
+export const seedWorkAdversary = (workId: string) =>
+  request<{ enabled: boolean; added: number; clocks: AdversaryClockItem[] }>(
+    `/api/studio/works/${enc(workId)}/adversary/seed`,
+    { method: 'POST' },
+  )
+
 export const collabSimulate = (
   workId: string,
   body: {
@@ -546,6 +587,8 @@ export const collabSimulate = (
     depth?: number
     branching?: number
     beam?: number
+    adversary_enabled?: boolean
+    sync_clocks?: boolean
   },
 ) =>
   request<{ simulation: SimulationResult; context_text: string }>(

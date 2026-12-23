@@ -4,7 +4,13 @@ import json
 import random
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from writing_assistant import DeepSeekClient, WorldWikiAgent
+from writing_assistant import (
+    MAX_ADVERSARY_CLOCKS,
+    AdversaryClock,
+    DeepSeekClient,
+    WorldWikiAgent,
+    seed_adversary_clocks,
+)
 
 from .character_agent import CharacterAgent
 from .dm_agent import DMAgent
@@ -16,6 +22,7 @@ from .models import (
     ChatMessage,
     CheckRequest,
     CheckResult,
+    MemoryEntry,
     Persona,
     SessionPatch,
     SessionState,
@@ -95,11 +102,12 @@ class TRPGSession:
         return self._append("系统", "system", content, meta=meta)
 
     def _public_state(self) -> Dict[str, Any]:
-        """导出可安全下发给前端的会话状态（剥离 secrets、dm_outline 与 turn_snapshots）。"""
+        """导出可安全下发给前端的会话状态（剥离私密字段与未揭露的反派阴谋/真名）。"""
         data = self.state.model_dump()
         data.pop("secrets", None)
         data.pop("dm_outline", None)
         data.pop("turn_snapshots", None)
+        data["adversary_clocks"] = [c.to_public_dict() for c in self.state.adversary_clocks]
         return data
 
     def _event_state(self) -> Dict[str, Any]:
@@ -263,6 +271,7 @@ class TRPGSession:
             suggested_actions=patch.suggested_actions,
             scene=vrep.valid_scene,
             wiki_notes=patch.wiki_notes,
+            adversary_updates=vrep.valid_adversary_updates,
         )
         sys_msgs = self._apply_patch_meta(validated_patch)
         if vrep.issues:
@@ -461,15 +470,31 @@ class TRPGSession:
             messages = build_prep_messages(self.state)
             outline = ""
             key_pages: List[str] = []
+            prep_clocks: List[AdversaryClock] = []
             try:
                 prep = self.client.structured_output(messages, CampaignPrep, temperature=0.6)
                 outline = (prep.outline or "").strip()
                 key_pages = [p.strip() for p in (prep.key_wiki_pages or []) if str(p).strip()]
+                prep_clocks = [c for c in (prep.adversary_clocks or []) if c.name.strip()][:MAX_ADVERSARY_CLOCKS]
             except Exception:
                 try:
                     outline = (self.client.chat_completion(messages, temperature=0.6) or "").strip()
                 except Exception:
                     outline = ""
+
+            if self.state.adversary_enabled and not self.state.adversary_clocks:
+                if prep_clocks:
+                    self.state.adversary_clocks = [
+                        c.model_copy(update={"progress": max(0, min(c.progress, c.max_segments))})
+                        for c in prep_clocks
+                    ]
+                else:
+                    self.state.adversary_clocks = seed_adversary_clocks(
+                        world_wiki=self.state.wiki,
+                        scenario=self.state.scenario,
+                        secrets=self.state.secrets,
+                        max_clocks=2,
+                    )
 
             if self.state.wiki is not None and self.state.wiki.pages:
                 # 仅保留真实存在的页面标题，缺失时用默认概况/规则页兜底
@@ -559,6 +584,28 @@ class TRPGSession:
         self.pipeline.memory_maintainer.record_turn(
             self.state, patch=patch, parsed_input=parsed_input
         )
+        # 推进幕后反派 / 势力耦合时钟（无活跃时钟或关闭开关时 100% 静默；OOC 修正不自动步进）
+        if self.state.adversary_enabled and self.state.adversary_clocks:
+            ticks = self.pipeline.adversary_engine.step_turn(
+                self.state, patch=patch, parsed_input=parsed_input
+            )
+            milestone_ticks = [t for t in ticks if t.crossed_milestone]
+            if milestone_ticks:
+                pub_ticks = [t.to_public_dict() for t in milestone_ticks]
+                self.state.last_adversary_ticks = pub_ticks
+                for t in milestone_ticks:
+                    if t.public_omen:
+                        self.state.memory_entries.append(
+                            MemoryEntry(
+                                round_start=self.state.round,
+                                round_end=self.state.round,
+                                kind="event",
+                                content=f"[暗流] {t.public_omen}",
+                                entities=[t.display_name],
+                                importance=0.8 if t.is_climax else 0.72,
+                            )
+                        )
+                yield {"type": "adversary_tick", "ticks": pub_ticks}
         yield from self.pipeline.memory_maintainer.maintain_round(self)
 
     def _end_round(self) -> None:

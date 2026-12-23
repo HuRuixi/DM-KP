@@ -254,10 +254,11 @@ _PRIVATE_STATE_FIELDS = ("secrets", "dm_outline", "turn_snapshots")
 
 
 def strip_private_state(state: SessionState) -> Dict[str, Any]:
-    """序列化公开会话状态，严格剥离 secrets、dm_outline 与 turn_snapshots。"""
+    """序列化公开会话状态，严格剥离 secrets、dm_outline、turn_snapshots 及反派幕后阴谋。"""
     data = state.model_dump()
     for field in _PRIVATE_STATE_FIELDS:
         data.pop(field, None)
+    data["adversary_clocks"] = [c.to_public_dict() for c in (state.adversary_clocks or [])]
     data["has_wiki"] = state.wiki is not None
     data["wiki_page_count"] = len(state.wiki.pages) if state.wiki is not None else 0
     data["can_undo"] = bool(getattr(state, "turn_snapshots", []))

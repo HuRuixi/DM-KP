@@ -5,7 +5,7 @@ import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from pydantic import ValidationError
-from writing_assistant import DeepSeekClient
+from writing_assistant import AdversaryUpdate, DeepSeekClient
 
 from .models import (
     CheckRequest,
@@ -85,6 +85,9 @@ def build_session_patch(narration: str, data: Dict[str, Any]) -> SessionPatch:
     state_changes: List[StatePatch] = _parse_list_models(data.get("state_changes"), StatePatch)
     sheet_changes: List[SheetChange] = _parse_list_models(data.get("sheet_changes"), SheetChange)
     check_requests: List[CheckRequest] = _parse_list_models(data.get("check_requests"), CheckRequest)
+    adversary_updates: List[AdversaryUpdate] = _parse_list_models(
+        data.get("adversary_updates"), AdversaryUpdate
+    )
 
     raw_actions = data.get("suggested_actions")
     suggested_actions: List[str] = []
@@ -112,6 +115,7 @@ def build_session_patch(narration: str, data: Dict[str, Any]) -> SessionPatch:
         suggested_actions=suggested_actions,
         scene=scene,
         wiki_notes=wiki_notes,
+        adversary_updates=adversary_updates,
     )
 
 

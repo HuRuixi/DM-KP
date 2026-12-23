@@ -728,7 +728,7 @@ def test_langgraph_and_unified_characters_api():
     assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_cancelled_by_ooc" for e in corr_evs)
 
     # 8. 上下文检查器接口与脱敏验证 + graph components 字段
-    assert len(g_spec.get("components", [])) == 8
+    assert len(g_spec.get("components", [])) == 9
     r_insp = client.get(f"/api/sessions/{sid}/inspector")
     assert r_insp.status_code == 200, r_insp.text
     insp = r_insp.json()
@@ -743,6 +743,37 @@ def test_langgraph_and_unified_characters_api():
     assert r_dis.status_code == 200
     r_reopen = client.post(f"/api/sessions/{sid}/turn", json={"type": "reopen"})
     assert r_reopen.status_code == 200
+
+
+def test_adversary_clock_control_and_redaction_api():
+    client = _make_client()
+    sid = _create_coc_session(client)
+    r_start = client.post(f"/api/sessions/{sid}/turn", json={"type": "start"})
+    assert r_start.status_code == 200
+    assert "SECRET_VILLAIN_AGENDA_NEVER_LEAK" not in r_start.text
+    assert "暗影幕后主使" not in r_start.text
+
+    insp = client.get(f"/api/sessions/{sid}/inspector").json()
+    assert insp["adversary_enabled"] is True
+    assert len(insp["adversary_clocks"]) == 1
+    clk = insp["adversary_clocks"][0]
+    assert clk["display_name"] == "暗处窥视者"
+    assert "secret_agenda" not in clk and "name" not in clk
+    assert "SECRET_VILLAIN_AGENDA_NEVER_LEAK" not in json.dumps(insp, ensure_ascii=False)
+
+    # 玩家一键暂停 / 推进 / 回退 / 化解 / 恢复
+    cid = clk["id"]
+    r_adv = client.patch(f"/api/sessions/{sid}/adversary/{cid}", json={"action": "advance", "step": 2})
+    assert r_adv.status_code == 200 and r_adv.json()["clock"]["progress"] == 2
+    r_rew = client.patch(f"/api/sessions/{sid}/adversary/{cid}", json={"action": "rewind", "step": 1})
+    assert r_rew.status_code == 200 and r_rew.json()["clock"]["progress"] == 1
+    r_pause = client.patch(f"/api/sessions/{sid}/adversary/{cid}", json={"action": "pause"})
+    assert r_pause.status_code == 200 and r_pause.json()["clock"]["status"] == "paused"
+    r_res = client.patch(f"/api/sessions/{sid}/adversary/{cid}", json={"action": "resume"})
+    assert r_res.status_code == 200 and r_res.json()["clock"]["status"] == "active"
+    r_off = client.patch(f"/api/sessions/{sid}", json={"adversary_enabled": False})
+    assert r_off.status_code == 200 and r_off.json()["state"]["adversary_enabled"] is False
+    assert client.patch(f"/api/sessions/{sid}/adversary/missing_clk", json={"action": "pause"}).status_code == 404
 
 
 # -------------------- 入口 --------------------
@@ -760,6 +791,7 @@ if __name__ == "__main__":
         test_spa_fallback_and_api_404,
         test_preset_wikis_and_campaign_prep_api,
         test_langgraph_and_unified_characters_api,
+        test_adversary_clock_control_and_redaction_api,
     ]
     passed = 0
     try:

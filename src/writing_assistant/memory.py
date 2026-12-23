@@ -32,6 +32,8 @@ class DocumentMemory:
         world_wiki=None,
         reference_work=None,
         setting_text: str = "",
+        adversary_enabled: bool = True,
+        adversary_clocks: Optional[List[Any]] = None,
     ):
         self.document_text: str = document_text
         self.selected_text: str = selected_text
@@ -49,6 +51,8 @@ class DocumentMemory:
         self.world_wiki = world_wiki  # 世界wiki独立于文档内容持久化
         self.reference_work = reference_work  # 同人模式参考作品，独立持久化
         self.setting_text: str = setting_text  # 设定文本（与主文本严格分流，独立持久化）
+        self.adversary_enabled: bool = bool(adversary_enabled)
+        self.adversary_clocks: List[Any] = list(adversary_clocks or [])  # List[AdversaryClock]
 
     def update_document(self, text: str, filename: str = "") -> None:
         """更新文档内容。当文档变化时，清空已抽取的设定与理解（下次需要时重新抽取）。"""
@@ -178,6 +182,11 @@ class DocumentMemory:
             ),
             "reference_work": self.reference_work.model_dump() if self.reference_work else None,
             "setting_text": self.setting_text,
+            "adversary_enabled": self.adversary_enabled,
+            "adversary_clocks": [
+                c.model_dump() if hasattr(c, "model_dump") else c
+                for c in (self.adversary_clocks or [])
+            ],
         }
 
     @classmethod
@@ -223,6 +232,18 @@ class DocumentMemory:
             except Exception:
                 reference_work = None
 
+        # 耦合反派 / 势力时钟反序列化（向后兼容旧数据）
+        adversary_clocks: List[Any] = []
+        raw_clocks = data.get("adversary_clocks")
+        if isinstance(raw_clocks, list):
+            from .adversary import AdversaryClock
+            for item in raw_clocks:
+                if isinstance(item, dict) and item.get("name"):
+                    try:
+                        adversary_clocks.append(AdversaryClock(**item))
+                    except Exception:
+                        continue
+
         return cls(
             document_text=data.get("document_text", ""),
             selected_text=data.get("selected_text", ""),
@@ -235,6 +256,8 @@ class DocumentMemory:
             world_wiki=world_wiki,
             reference_work=reference_work,
             setting_text=data.get("setting_text", ""),
+            adversary_enabled=bool(data.get("adversary_enabled", True)),
+            adversary_clocks=adversary_clocks,
         )
 
     def save(self, path: Union[str, Path]) -> None:

@@ -23,6 +23,11 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from server import deps
+from writing_assistant.adversary import (
+    AdversaryClock,
+    CoupledMapAdversaryEngine,
+    seed_adversary_clocks,
+)
 from writing_assistant.agents import (
     ContinuationAgent,
     ImagePromptAgent,
@@ -928,6 +933,10 @@ def tool_setting_feedback(work_id: str, body: FeedbackToolRequest) -> Dict[str, 
     if not text:
         raise HTTPException(status_code=400, detail="设定文本为空，请先输入或保存设定文本。")
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
+    if memory.adversary_enabled and memory.adversary_clocks:
+        adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
+        if adv_ctx:
+            reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
     client = _require_llm_client()
     agent = SettingFeedbackAgent(client)
     feedback = _call_llm(
@@ -951,6 +960,10 @@ def tool_continue(work_id: str, body: ContinueToolRequest) -> Dict[str, Any]:
     if not context:
         raise HTTPException(status_code=400, detail="主文本为空，无法续写。")
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
+    if memory.adversary_enabled and memory.adversary_clocks:
+        adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
+        if adv_ctx:
+            reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
     client = _require_llm_client()
     agent = ContinuationAgent(
         client,
@@ -989,6 +1002,10 @@ def tool_optimize(work_id: str, body: OptimizeToolRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="请选择或输入需要优化的段落。")
     doc_context = memory.document_text if body.use_document_context else ""
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
+    if memory.adversary_enabled and memory.adversary_clocks:
+        adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
+        if adv_ctx:
+            reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
     client = _require_llm_client()
     optimizer = WritingOptimizer(
         client,
@@ -1034,6 +1051,10 @@ def tool_image_prompts(work_id: str, body: ImagePromptsToolRequest) -> Dict[str,
     if not text:
         raise HTTPException(status_code=400, detail="没有可用于生成图片提示词的文本。")
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
+    if memory.adversary_enabled and memory.adversary_clocks:
+        adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
+        if adv_ctx:
+            reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
     client = _require_llm_client()
     agent = ImagePromptAgent(client)
     prompts = _call_llm(
@@ -1061,6 +1082,10 @@ def tool_council(work_id: str, body: CouncilToolRequest) -> Dict[str, Any]:
     if not text:
         raise HTTPException(status_code=400, detail="没有可供集群审议的文本。")
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory, body.understanding)
+    if memory.adversary_enabled and memory.adversary_clocks:
+        adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
+        if adv_ctx:
+            reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
     client = _require_llm_client()
     agent = EditorCouncilAgent(client)
     report = _call_llm(
@@ -1265,6 +1290,11 @@ def delete_style(author: str) -> Dict[str, Any]:
 # -------------------- 三智能体协作流水线与世界推演 --------------------
 
 
+class AdversaryConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    clocks: Optional[List[AdversaryClock]] = None
+
+
 class CollabSimulateRequest(BaseModel):
     context: Optional[str] = None
     research_brief: Optional[ResearchBrief] = None
@@ -1272,6 +1302,8 @@ class CollabSimulateRequest(BaseModel):
     depth: int = Field(default=2, ge=1, le=5)
     branching: int = Field(default=3, ge=1, le=5)
     beam: int = Field(default=2, ge=1, le=4)
+    adversary_enabled: Optional[bool] = None
+    sync_clocks: bool = False
 
 
 class CollabResearchRequest(BaseModel):
@@ -1321,14 +1353,85 @@ def _collab_context(memory: DocumentMemory, override: Optional[str]) -> str:
     return ctx
 
 
+@router.get("/works/{work_id}/adversary")
+def get_work_adversary(work_id: str) -> Dict[str, Any]:
+    """获取作品的反派 / 势力耦合时钟（作者视角完整返回）。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    return {
+        "enabled": bool(memory.adversary_enabled),
+        "clocks": [c.model_dump() for c in (memory.adversary_clocks or [])],
+    }
+
+
+@router.put("/works/{work_id}/adversary")
+def update_work_adversary(work_id: str, body: AdversaryConfigRequest) -> Dict[str, Any]:
+    """更新作品的反派 / 势力时钟开关与列表（上限 6 条）。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    if body.enabled is not None:
+        memory.adversary_enabled = bool(body.enabled)
+    if body.clocks is not None:
+        if len(body.clocks) > 6:
+            raise HTTPException(status_code=400, detail="单部作品最多维护 6 条耦合势力时钟。")
+        cleaned: List[AdversaryClock] = []
+        for clk in body.clocks:
+            name = clk.name.strip()
+            if not name:
+                continue
+            cleaned.append(
+                clk.model_copy(
+                    update={
+                        "name": name,
+                        "progress": max(0, min(clk.progress, clk.max_segments)),
+                    }
+                )
+            )
+        memory.adversary_clocks = cleaned
+    memory.metadata["updated_at"] = datetime.now().isoformat()
+    store.save_work(work_id, memory)
+    return {
+        "enabled": bool(memory.adversary_enabled),
+        "clocks": [c.model_dump() for c in (memory.adversary_clocks or [])],
+    }
+
+
+@router.post("/works/{work_id}/adversary/seed")
+def seed_work_adversary(work_id: str) -> Dict[str, Any]:
+    """从作品的世界 Wiki / 知识图谱 / 设定中确定性锚定提取势力时钟（零幻觉）。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    seeded = seed_adversary_clocks(
+        world_wiki=memory.world_wiki,
+        kg=memory.knowledge_graph,
+        scenario=memory.setting_text or memory.document_text[:1500],
+    )
+    existing_names = {c.name for c in (memory.adversary_clocks or [])}
+    added = 0
+    for clk in seeded:
+        if clk.name not in existing_names and len(memory.adversary_clocks) < 6:
+            memory.adversary_clocks.append(clk)
+            existing_names.add(clk.name)
+            added += 1
+    if added:
+        memory.metadata["updated_at"] = datetime.now().isoformat()
+        store.save_work(work_id, memory)
+    return {
+        "enabled": bool(memory.adversary_enabled),
+        "added": added,
+        "clocks": [c.model_dump() for c in (memory.adversary_clocks or [])],
+    }
+
+
 @router.post("/works/{work_id}/collab/simulate")
 def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]:
-    """世界推演（WorldSimulationAgent）：束搜索生成候选节拍轨迹。"""
+    """世界推演（WorldSimulationAgent）：束搜索生成候选节拍轨迹（含耦合反派时钟）。"""
     store = get_work_store()
     _entry, memory = _load_work(store, work_id)
     ctx = _collab_context(memory, body.context)
     _understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
     client = _require_llm_client()
+    adv_on = memory.adversary_enabled if body.adversary_enabled is None else bool(body.adversary_enabled)
     agent = WorldSimulationAgent(client, world_wiki=memory.world_wiki)
     result = _call_llm(
         lambda: agent.run(
@@ -1340,8 +1443,12 @@ def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]
             depth=body.depth,
             branching=body.branching,
             beam=body.beam,
+            adversary_clocks=memory.adversary_clocks if memory.adversary_clocks else None,
+            adversary_enabled=adv_on,
         )
     )
+    if body.sync_clocks and result.adversary_clocks:
+        memory.adversary_clocks = [AdversaryClock(**c) for c in result.adversary_clocks]
     memory.record("world_simulation", input_summary=f"depth={body.depth}", output_summary=f"{len(result.beats)} 拍")
     store.save_work(work_id, memory)
     return {"simulation": result.model_dump(), "context_text": result.to_context()}
@@ -1366,6 +1473,10 @@ def collab_plot(work_id: str, body: CollabPlotRequest) -> Dict[str, Any]:
     _entry, memory = _load_work(store, work_id)
     ctx = _collab_context(memory, body.context)
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    if memory.adversary_enabled and memory.adversary_clocks:
+        adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
+        if adv_ctx:
+            reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
     if understanding:
         ctx = f"【已确认的文本理解】\n{understanding}\n\n【原文上下文】\n{ctx}"
     client = _require_llm_client()
