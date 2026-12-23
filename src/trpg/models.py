@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from writing_assistant import AdversaryClock, AdversaryUpdate, WorldWiki
+from writing_assistant import AdversaryClock, AdversaryUpdate, ObservableSnapshot, WorldWiki
 
 
 def _short_id() -> str:
@@ -261,6 +261,12 @@ class SessionState(BaseModel):
     )
     last_adversary_ticks: List[Dict[str, Any]] = Field(
         default_factory=list, description="最近一轮触发的公开态势征兆列表（已脱敏）"
+    )
+    trajectory_enabled: bool = Field(
+        default=True, description="是否启用低维可观测量延迟状态轨迹（Takens 轨迹）"
+    )
+    observable_trace: List[ObservableSnapshot] = Field(
+        default_factory=list, description="最近回合的低维状态观测序列（仅含公开状态，无剧透）"
     )
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")

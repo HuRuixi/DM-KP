@@ -299,7 +299,7 @@ class CompanionScheduler(ABC):
 
 
 class TRPGPipeline:
-    """可插拔跑团架构管道容器：聚合 9 个可独立替换升级的组件。"""
+    """可插拔跑团架构管道容器：聚合 10 个可独立替换升级的组件。"""
 
     def __init__(
         self,
@@ -313,6 +313,7 @@ class TRPGPipeline:
         validator: StateChangeValidator,
         scheduler: CompanionScheduler,
         adversary_engine: Any = None,
+        trajectory_observer: Any = None,
     ):
         self.input_classifier = input_classifier
         self.world_projector = world_projector
@@ -327,6 +328,11 @@ class TRPGPipeline:
 
             adversary_engine = DefaultAdversaryController()
         self.adversary_engine = adversary_engine
+        if trajectory_observer is None:
+            from .trajectory import DefaultTrajectoryController
+
+            trajectory_observer = DefaultTrajectoryController()
+        self.trajectory_observer = trajectory_observer
 
     @classmethod
     def default(cls) -> "TRPGPipeline":
@@ -340,17 +346,20 @@ class TRPGPipeline:
             KeywordLongTermMemoryRetriever,
         )
         from .scheduler import DefaultCompanionScheduler
+        from .trajectory import DefaultTrajectoryController
         from .validator import DefaultStateChangeValidator
 
         projector = DefaultWorldStateProjector()
         wiki_retriever = KeywordDynamicWikiRetriever()
         memory_retriever = KeywordLongTermMemoryRetriever()
         adversary_ctrl = DefaultAdversaryController()
+        trajectory_ctrl = DefaultTrajectoryController()
         context_manager = DefaultContextManager(
             world_projector=projector,
             wiki_retriever=wiki_retriever,
             memory_retriever=memory_retriever,
             adversary_engine=adversary_ctrl,
+            trajectory_observer=trajectory_ctrl,
         )
         return cls(
             input_classifier=RuleBasedInputClassifier(),
@@ -362,11 +371,13 @@ class TRPGPipeline:
             validator=DefaultStateChangeValidator(),
             scheduler=DefaultCompanionScheduler(),
             adversary_engine=adversary_ctrl,
+            trajectory_observer=trajectory_ctrl,
         )
 
     def describe(self) -> List[Dict[str, str]]:
         """返回各架构环节的接口基类、当前实现与后续升级方向说明。"""
         from .adversary import AdversaryController
+        from .trajectory import TrajectoryController
 
         items = [
             ("input_classifier", "玩家输入分类与 OOC 修正识别", InputClassifier, self.input_classifier),
@@ -378,6 +389,7 @@ class TRPGPipeline:
             ("validator", "状态变更与检定校验", StateChangeValidator, self.validator),
             ("scheduler", "同伴发言调度", CompanionScheduler, self.scheduler),
             ("adversary_engine", "耦合反派 / 势力时钟引擎", AdversaryController, self.adversary_engine),
+            ("trajectory_observer", "低维可观测量延迟状态轨迹", TrajectoryController, self.trajectory_observer),
         ]
         return [
             {

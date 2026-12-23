@@ -34,6 +34,7 @@ class DocumentMemory:
         setting_text: str = "",
         adversary_enabled: bool = True,
         adversary_clocks: Optional[List[Any]] = None,
+        trajectory_enabled: bool = True,
     ):
         self.document_text: str = document_text
         self.selected_text: str = selected_text
@@ -53,6 +54,7 @@ class DocumentMemory:
         self.setting_text: str = setting_text  # 设定文本（与主文本严格分流，独立持久化）
         self.adversary_enabled: bool = bool(adversary_enabled)
         self.adversary_clocks: List[Any] = list(adversary_clocks or [])  # List[AdversaryClock]
+        self.trajectory_enabled: bool = bool(trajectory_enabled)  # Takens 低维状态轨迹开关（实时重算，不存陈旧缓存）
 
     def update_document(self, text: str, filename: str = "") -> None:
         """更新文档内容。当文档变化时，清空已抽取的设定与理解（下次需要时重新抽取）。"""
@@ -187,6 +189,7 @@ class DocumentMemory:
                 c.model_dump() if hasattr(c, "model_dump") else c
                 for c in (self.adversary_clocks or [])
             ],
+            "trajectory_enabled": self.trajectory_enabled,
         }
 
     @classmethod
@@ -258,6 +261,7 @@ class DocumentMemory:
             setting_text=data.get("setting_text", ""),
             adversary_enabled=bool(data.get("adversary_enabled", True)),
             adversary_clocks=adversary_clocks,
+            trajectory_enabled=bool(data.get("trajectory_enabled", True)),
         )
 
     def save(self, path: Union[str, Path]) -> None:

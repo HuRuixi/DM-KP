@@ -588,6 +588,11 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         if last.kind == "dm":
             session._save_snapshot()
             session.state.messages.pop()
+            if (
+                session.state.observable_trace
+                and session.state.observable_trace[-1].step > session.state.round
+            ):
+                session.state.observable_trace.pop()
             gen = session._stream_dm_turn()
             while True:
                 try:

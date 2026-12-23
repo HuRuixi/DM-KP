@@ -36,6 +36,7 @@ from .retrievers import (
     extract_terms,
 )
 from .scheduler import DefaultCompanionScheduler
+from .trajectory import DefaultTrajectoryController, TrajectoryController
 from .validator import DefaultStateChangeValidator
 
 __all__ = [
@@ -66,6 +67,8 @@ __all__ = [
     "DefaultCompanionScheduler",
     "AdversaryController",
     "DefaultAdversaryController",
+    "TrajectoryController",
+    "DefaultTrajectoryController",
     "extract_terms",
     "DM_SYSTEM_PROMPT",
     "STATE_MARKER",

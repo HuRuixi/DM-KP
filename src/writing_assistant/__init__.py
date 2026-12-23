@@ -64,6 +64,18 @@ from .adversary import (
     TurnCouplingSignal,
     seed_adversary_clocks,
 )
+from .trajectory import (
+    ANTI_OVERCONSTRAINT_NOTE,
+    DEFAULT_DELAY_WINDOW,
+    MAX_OBSERVABLE_TRACE,
+    DeterministicTakensObserver,
+    ObservableSnapshot,
+    TrajectoryObserver,
+    build_prose_trajectory_context,
+    is_pacing_override_text,
+    score_text_signals,
+    split_narrative_segments,
+)
 from .simulation_agent import WorldSimulationAgent, apply_state_changes
 from .world_wiki import WIKI_CATEGORIES, WikiPage, WorldWiki
 from .world_wiki_agent import LintIssue, LintReport, WikiUpdate, WorldWikiAgent
@@ -143,4 +155,14 @@ __all__ = [
     "AdversaryDynamicsEngine",
     "CoupledMapAdversaryEngine",
     "seed_adversary_clocks",
+    "ANTI_OVERCONSTRAINT_NOTE",
+    "DEFAULT_DELAY_WINDOW",
+    "MAX_OBSERVABLE_TRACE",
+    "ObservableSnapshot",
+    "TrajectoryObserver",
+    "DeterministicTakensObserver",
+    "split_narrative_segments",
+    "is_pacing_override_text",
+    "score_text_signals",
+    "build_prose_trajectory_context",
 ]

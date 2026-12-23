@@ -51,6 +51,11 @@ from writing_assistant.models import (
 from writing_assistant.reference_agent import ReferenceAgent
 from writing_assistant.simulation_agent import WorldSimulationAgent
 from writing_assistant.style_distiller import DistillationAgent, SkillStore
+from writing_assistant.trajectory import (
+    DeterministicTakensObserver,
+    build_prose_trajectory_context,
+    split_narrative_segments,
+)
 from writing_assistant.work_store import WorkStore
 from writing_assistant.world_wiki import WIKI_CATEGORIES, WikiPage, WorldWiki
 from writing_assistant.world_wiki_agent import LintIssue, WorldWikiAgent
@@ -216,6 +221,7 @@ def _serialize_document(entry: Dict[str, Any], memory: DocumentMemory) -> Dict[s
         "has_reference": memory.reference_work is not None,
         "reference_title": memory.reference_work.title if memory.reference_work is not None else "",
         "active_style": str(memory.metadata.get("active_style", "") or ""),
+        "trajectory_enabled": bool(memory.trajectory_enabled),
     }
 
 
@@ -262,6 +268,7 @@ def _serialize_wiki(memory: DocumentMemory) -> Dict[str, Any]:
         "has_reference": memory.reference_work is not None,
         "reference_title": memory.reference_work.title if memory.reference_work is not None else "",
         "active_style": str(memory.metadata.get("active_style", "") or ""),
+        "trajectory_enabled": bool(memory.trajectory_enabled),
     }
 
 
@@ -964,6 +971,13 @@ def tool_continue(work_id: str, body: ContinueToolRequest) -> Dict[str, Any]:
         adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
         if adv_ctx:
             reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
+    traj_ctx = build_prose_trajectory_context(
+        context,
+        enabled=memory.trajectory_enabled,
+        override_hint=understanding,
+    )
+    if traj_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
     client = _require_llm_client()
     agent = ContinuationAgent(
         client,
@@ -1295,6 +1309,10 @@ class AdversaryConfigRequest(BaseModel):
     clocks: Optional[List[AdversaryClock]] = None
 
 
+class TrajectoryConfigRequest(BaseModel):
+    enabled: bool = True
+
+
 class CollabSimulateRequest(BaseModel):
     context: Optional[str] = None
     research_brief: Optional[ResearchBrief] = None
@@ -1303,6 +1321,7 @@ class CollabSimulateRequest(BaseModel):
     branching: int = Field(default=3, ge=1, le=5)
     beam: int = Field(default=2, ge=1, le=4)
     adversary_enabled: Optional[bool] = None
+    trajectory_enabled: Optional[bool] = None
     sync_clocks: bool = False
 
 
@@ -1351,6 +1370,50 @@ def _collab_context(memory: DocumentMemory, override: Optional[str]) -> str:
     if not ctx:
         raise HTTPException(status_code=400, detail="作品正文与设定均为空，无法启动协作流水线。")
     return ctx
+
+
+def _compute_work_trajectory(memory: DocumentMemory, source: str = "document") -> Dict[str, Any]:
+    """实时从当前正文或共创定稿计算 Takens 低维状态轨迹（零陈旧缓存）。"""
+    observer = DeterministicTakensObserver()
+    actual_source = "cocreation" if source == "cocreation" else "document"
+    if actual_source == "cocreation":
+        session = _load_cocreation(memory)
+        base_segs = split_narrative_segments(session.base_context, max_segments=2)
+        turn_segs = [t.final_text for t in session.turns if t.final_text.strip()]
+        segments = base_segs + turn_segs
+    else:
+        segments = split_narrative_segments(memory.document_text, max_segments=6)
+    snaps = observer.observe_text_segments(segments)
+    strip = observer.format_delay_strip(snaps) if memory.trajectory_enabled else ""
+    return {
+        "enabled": bool(memory.trajectory_enabled),
+        "source": actual_source,
+        "segment_count": len(segments),
+        "snapshots": [s.model_dump() for s in snaps],
+        "strip": strip,
+    }
+
+
+@router.get("/works/{work_id}/trajectory")
+def get_work_trajectory(
+    work_id: str,
+    source: Literal["document", "cocreation"] = Query(default="document"),
+) -> Dict[str, Any]:
+    """实时观测作品正文或共创定稿的低维可观测量延迟状态轨迹。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    return _compute_work_trajectory(memory, source=source)
+
+
+@router.put("/works/{work_id}/trajectory")
+def update_work_trajectory(work_id: str, body: TrajectoryConfigRequest) -> Dict[str, Any]:
+    """切换作品的低维状态轨迹开关并保存。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    memory.trajectory_enabled = bool(body.enabled)
+    memory.metadata["updated_at"] = datetime.now().isoformat()
+    store.save_work(work_id, memory)
+    return _compute_work_trajectory(memory, source="document")
 
 
 @router.get("/works/{work_id}/adversary")
@@ -1432,6 +1495,7 @@ def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]
     _understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
     client = _require_llm_client()
     adv_on = memory.adversary_enabled if body.adversary_enabled is None else bool(body.adversary_enabled)
+    traj_on = memory.trajectory_enabled if body.trajectory_enabled is None else bool(body.trajectory_enabled)
     agent = WorldSimulationAgent(client, world_wiki=memory.world_wiki)
     result = _call_llm(
         lambda: agent.run(
@@ -1445,6 +1509,7 @@ def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]
             beam=body.beam,
             adversary_clocks=memory.adversary_clocks if memory.adversary_clocks else None,
             adversary_enabled=adv_on,
+            trajectory_enabled=traj_on,
         )
     )
     if body.sync_clocks and result.adversary_clocks:
@@ -1477,6 +1542,13 @@ def collab_plot(work_id: str, body: CollabPlotRequest) -> Dict[str, Any]:
         adv_ctx = CoupledMapAdversaryEngine().format_prompt_context(memory.adversary_clocks, god_view=True)
         if adv_ctx:
             reference_ctx = f"{reference_ctx}\n\n{adv_ctx}".strip() if reference_ctx else adv_ctx
+    traj_ctx = build_prose_trajectory_context(
+        ctx,
+        enabled=memory.trajectory_enabled,
+        override_hint=body.user_background,
+    )
+    if traj_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
     if understanding:
         ctx = f"【已确认的文本理解】\n{understanding}\n\n【原文上下文】\n{ctx}"
     client = _require_llm_client()
@@ -1634,6 +1706,17 @@ def cocreation_turn(work_id: str, body: CoCreationTurnRequest) -> Dict[str, Any]
 
     ctx = session.build_context() or memory.setting_text.strip() or body.user_prompt.strip()
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    live_segments = (
+        split_narrative_segments(session.base_context, max_segments=2)
+        + [t.final_text for t in session.turns if t.final_text.strip()]
+    )
+    traj_ctx = build_prose_trajectory_context(
+        live_segments,
+        enabled=memory.trajectory_enabled,
+        override_hint=body.user_prompt.strip(),
+    )
+    if traj_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
     client = _require_llm_client()
     pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
 
@@ -1711,6 +1794,17 @@ def cocreation_regenerate_turn(
     prior.turns = list(session.turns[:-1])
     ctx = prior.build_context() or memory.setting_text.strip() or last_prompt
     understanding, reference_ctx, style_ctx = _resolve_injection_context(memory)
+    live_segments = (
+        split_narrative_segments(prior.base_context, max_segments=2)
+        + [t.final_text for t in prior.turns if t.final_text.strip()]
+    )
+    traj_ctx = build_prose_trajectory_context(
+        live_segments,
+        enabled=memory.trajectory_enabled,
+        override_hint=last_prompt,
+    )
+    if traj_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
     client = _require_llm_client()
     pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
 

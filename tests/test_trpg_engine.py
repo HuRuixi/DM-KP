@@ -1442,7 +1442,7 @@ def test_langgraph_spec_and_mermaid():
     }
     assert gate_nodes <= set(spec["nodes"])
     assert {"context_assemble", "validate_patch", "dismiss_checks"} <= set(spec["nodes"])
-    assert len(spec["components"]) == 9
+    assert len(spec["components"]) == 10
     comp_keys = {c["key"] for c in spec["components"]}
     assert {
         "input_classifier",
@@ -1454,11 +1454,12 @@ def test_langgraph_spec_and_mermaid():
         "validator",
         "scheduler",
         "adversary_engine",
+        "trajectory_observer",
     } == comp_keys
     assert any(e["conditional"] for e in spec["edges"])
     for node_name in gate_nodes:
         assert node_name in spec["mermaid"]
-    print("✅ LangGraph 状态图拓扑、9大可升级组件与 Mermaid 可视化测试通过")
+    print("✅ LangGraph 状态图拓扑、10大可升级组件与 Mermaid 可视化测试通过")
 
 
 def test_langgraph_pending_check_and_duplicate_start_gates():
@@ -1807,6 +1808,74 @@ def test_trpg_adversary_clock_anti_hallucination_ooc_and_redaction():
     print("✅ TRPG 耦合反派时钟（防剧透 / 防虚空造势力 / OOC 冻结回退 / 满格非门禁 / 撤销）测试通过")
 
 
+def test_trpg_observable_trajectory_no_overconstraint_and_ooc_override():
+    """TRPG 低维状态轨迹：零 LLM 负担、防剧透、OOC 静默纠偏、转向退让与撤销回滚。"""
+    from writing_assistant import AdversaryClock
+    from trpg.pipeline import DefaultTrajectoryController, RuleBasedInputClassifier
+
+    state = _coc_state(auto_roll=True)
+    state.secrets = "SUPER_SECRET_TRAJ_CHECK"
+    state.dm_outline = "SECRET_OUTLINE_TRAJ_CHECK"
+    state.adversary_clocks = [
+        AdversaryClock(
+            name="未揭露邪教真名",
+            public_alias="暗处人影",
+            revealed=False,
+            goal="毁灭灯塔",
+            secret_agenda="SECRET_AGENDA_TRAJ_CHECK",
+            progress=2,
+            max_segments=6,
+            alertness=0.5,
+        )
+    ]
+    state.characters[0].talkativeness = 0.0
+    sess = TRPGSession(state, FakeLLMClient(check_every=10), rng=random.Random(601))
+
+    # 1. 开团 start 不经 end_round（0 点）；第 1 次行动回合结束仅 1 个点，不提前强加趋势
+    _collect_play(sess, {"type": "start"})
+    assert len(state.observable_trace) == 0
+    _collect_play(sess, {"type": "say", "text": "清晨我在旅馆休息喝茶，观察窗外微风。"})
+    assert len(state.observable_trace) == 1
+    ctrl = DefaultTrajectoryController()
+    assert ctrl.format_dm_context(state) == ""
+
+    # 2. 第 2 次行动回合结束后形成延迟趋势，注入优先级为 62，且绝不含私密/反派真名/检定触发词
+    _collect_play(sess, {"type": "say", "text": "我拔出匕首冲向旧仓库，警报骤响，危机逼近！"})
+    assert len(state.observable_trace) == 2
+    msgs, report = sess._assemble_dm_context()
+    traj_secs = [s for s in report.sections if s.key == "observable_trajectory"]
+    assert len(traj_secs) == 1 and traj_secs[0].priority == 62
+    sys_prompt = msgs[0]["content"]
+    assert "压力s:" in sys_prompt and "⇢" in sys_prompt
+    for secret in ("未揭露邪教真名", "SECRET_AGENDA_TRAJ_CHECK"):
+        assert secret not in json.dumps([s.model_dump() for s in state.observable_trace], ensure_ascii=False)
+    for forbidden in ("→ 成功", "→ 失败", "→ 大成功", "→ 大失败", "检定结果"):
+        assert forbidden not in traj_secs[0].content
+
+    # 3. 玩家自然语言节奏修正 -> 识别为 correction，当轮彻底静默不注入旧惯性，且原地回调最新快照
+    classifier = RuleBasedInputClassifier()
+    parsed = classifier.classify("气氛太紧了，现在其实很安全，大家在休息", state)
+    assert parsed.intent == "correction"
+    assert ctrl.format_dm_context(state, parsed_input=parsed) == ""
+    _collect_play(sess, {"type": "say", "text": "气氛太紧了，现在其实很安全，大家在休息"})
+    assert len(state.observable_trace) == 2, "OOC 修正不应追加虚假推进步"
+    assert state.observable_trace[-1].note == "玩家修正"
+    assert state.observable_trace[-1].tension_s <= 0.25
+
+    # 4. 开关关闭时 100% 静默
+    state.trajectory_enabled = False
+    assert ctrl.format_dm_context(state) == ""
+    state.trajectory_enabled = True
+
+    # 5. undo_last_turn 完整回滚轨迹
+    prev_len = len(state.observable_trace)
+    _collect_play(sess, {"type": "say", "text": "我决定继续深入地下室调查。"})
+    assert len(state.observable_trace) == prev_len + 1
+    assert sess.undo_last_turn() is True
+    assert len(state.observable_trace) == prev_len
+    print("✅ TRPG 低维状态延迟轨迹（防过度约束 / 防剧透 / OOC 静默纠偏 / 撤销）测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -1859,4 +1928,5 @@ if __name__ == "__main__":
     test_dynamic_wiki_and_long_term_memory_retrieval_and_inspector()
     test_pipeline_upgrade_hooks_pluggability()
     test_trpg_adversary_clock_anti_hallucination_ooc_and_redaction()
-    print("\n🎉 TRPG 新引擎测试全部通过（51/51）")
+    test_trpg_observable_trajectory_no_overconstraint_and_ooc_override()
+    print("\n🎉 TRPG 新引擎测试全部通过（52/52）")

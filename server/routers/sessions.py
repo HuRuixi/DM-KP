@@ -20,6 +20,7 @@ from trpg import (
     import_characters_unified,
     roll,
 )
+from trpg.pipeline import DefaultTrajectoryController
 from trpg.rules import RULESETS
 from writing_assistant import WikiPage, WorldWiki
 
@@ -64,6 +65,7 @@ class CreateSessionRequest(BaseModel):
     speaker_strategy: str = Field(default="natural", description="发言调度策略")
     gate_mode: Literal["soft", "strict"] = Field(default="soft", description="门禁模式：soft（推荐）或 strict")
     adversary_enabled: bool = Field(default=True, description="是否启用幕后反派 / 势力耦合时钟")
+    trajectory_enabled: bool = Field(default=True, description="是否启用低维可观测量延迟状态轨迹")
     auto_roll: bool = Field(default=False, description="是否自动结算玩家检定")
     seed_wiki: bool = Field(default=False, description="开团时是否生成/融合初始 wiki")
     preset_wiki_id: str = Field(default="", description="可选：开团时导入的预埋基础世界观 Wiki ID")
@@ -77,6 +79,7 @@ class PatchSessionRequest(BaseModel):
     speaker_strategy: Optional[str] = None
     gate_mode: Optional[Literal["soft", "strict"]] = None
     adversary_enabled: Optional[bool] = None
+    trajectory_enabled: Optional[bool] = None
     auto_roll: Optional[bool] = None
     muted: Optional[List[str]] = None
     wiki_maintain_interval: Optional[int] = Field(default=None, ge=1, le=50)
@@ -279,6 +282,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         speaker_strategy=strategy,
         gate_mode=body.gate_mode if body.gate_mode in ("soft", "strict") else "soft",
         adversary_enabled=bool(body.adversary_enabled),
+        trajectory_enabled=bool(body.trajectory_enabled),
         auto_roll=body.auto_roll,
         variables=variables,
         wiki=wiki,
@@ -320,6 +324,8 @@ def patch_session(session_id: str, body: PatchSessionRequest) -> dict:
             state.gate_mode = body.gate_mode
         if body.adversary_enabled is not None:
             state.adversary_enabled = bool(body.adversary_enabled)
+        if body.trajectory_enabled is not None:
+            state.trajectory_enabled = bool(body.trajectory_enabled)
         if body.auto_roll is not None:
             state.auto_roll = body.auto_roll
         if body.muted is not None:
@@ -469,9 +475,31 @@ def get_session_inspector(session_id: str) -> dict:
         "validation_report": state.last_validation_report,
         "adversary_enabled": bool(state.adversary_enabled),
         "adversary_clocks": [c.to_public_dict() for c in (state.adversary_clocks or [])],
+        "trajectory_enabled": bool(state.trajectory_enabled),
+        "observable_trace": [s.model_dump() for s in (state.observable_trace or [])[-8:]],
+        "trajectory_strip": DefaultTrajectoryController().format_dm_context(state),
         "memory_count": len(state.memory_entries),
         "recent_memories": [m.model_dump() for m in state.memory_entries[-10:]],
     }
+
+
+@router.post("/{session_id}/trajectory/reset")
+def reset_session_trajectory(session_id: str) -> dict:
+    """一键清空会话的低维状态延迟轨迹，立即消除历史节奏惯性。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再重置轨迹。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        state.observable_trace = []
+        store.save_session(state)
+        return {
+            "ok": True,
+            "state": strip_private_state(state),
+        }
+    finally:
+        lock.release()
 
 
 @router.patch("/{session_id}/adversary/{clock_id}")

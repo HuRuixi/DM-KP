@@ -197,9 +197,11 @@
 ### 6.1 平台基础（`api` worker）
 - `GET /api/health` → `{ ok, llm_configured, model, fake }`
 - `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 状态图拓扑、软/硬门禁规则、9 个可升级组件清单与 Mermaid 定义）
-- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, adversary_enabled, adversary_clocks, memory_count, recent_memories }`（上下文检查器与暗流时钟均已严格脱敏）
+- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, adversary_enabled, adversary_clocks, trajectory_enabled, observable_trace, trajectory_strip, memory_count, recent_memories }`（上下文检查器与暗流时钟均已严格脱敏）
 - `PATCH /api/sessions/{id}/adversary/{clock_id}` body `{ action: "pause"|"resume"|"rewind"|"advance"|"resolve", step?: int }` → 玩家直接控制幕后态势时钟，返回脱敏状态。
-- Studio 反派时钟与耦合推演：`GET /api/studio/works/{work_id}/adversary`、`PUT /api/studio/works/{work_id}/adversary`、`POST /api/studio/works/{work_id}/adversary/seed`（从 Wiki/KG 确定性锚定提取），`POST /api/studio/works/{work_id}/collab/simulate` 支持 `adversary_enabled` 与 `sync_clocks`。
+- `POST /api/sessions/{id}/trajectory/reset` → 一键清空会话的低维状态延迟轨迹（Takens 轨迹），消除历史节奏惯性。
+- Studio 反派时钟与耦合推演：`GET /api/studio/works/{work_id}/adversary`、`PUT /api/studio/works/{work_id}/adversary`、`POST /api/studio/works/{work_id}/adversary/seed`（从 Wiki/KG 确定性锚定提取），`POST /api/studio/works/{work_id}/collab/simulate` 支持 `adversary_enabled`、`trajectory_enabled` 与 `sync_clocks`。
+- Studio 低维状态延迟轨迹：`GET /api/studio/works/{work_id}/trajectory?source=document|cocreation`（实时从当前正文/共创定稿重算，无陈旧缓存）与 `PUT /api/studio/works/{work_id}/trajectory`（开关切换）。
 - `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
 - `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
 - `GET /api/rulesets` → `[{ id, name, gm_title, description }]`

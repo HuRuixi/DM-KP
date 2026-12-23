@@ -198,6 +198,9 @@ class SimulationResult(BaseModel):
     adversary_clocks: List[dict] = Field(
         default_factory=list, description="终选世界线结束时的反派/势力时钟快照"
     )
+    observable_trajectory: str = Field(
+        default="", description="终选世界线的低维状态延迟轨迹观测摘要"
+    )
 
     def to_context(self) -> str:
         """格式化为可注入 PlotAgent 的推演轨迹文本。"""
@@ -214,7 +217,10 @@ class SimulationResult(BaseModel):
                 f"第{i}拍（评分 {beat.dramatic_score}/10）：{beat.event.description}"
                 f"｜参与者：{participants}｜状态变更：{changes}{move_suffix}"
             )
-        return "【世界推演轨迹】\n" + "\n".join(lines)
+        text = "【世界推演轨迹】\n" + "\n".join(lines)
+        if self.observable_trajectory.strip():
+            text += f"\n\n{self.observable_trajectory.strip()}"
+        return text
 
 
 class CoCreationTurn(BaseModel):

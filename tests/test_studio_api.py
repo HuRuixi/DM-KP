@@ -725,6 +725,65 @@ def test_adversary_clocks_and_coupled_simulation():
             cleanup()
 
 
+def test_studio_trajectory_live_sync_and_toggle():
+    """测试写作工坊低维状态轨迹：实时重算（修改正文/编辑共创即同步）与开关切换。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c, cleanup = make_test_env(tmp, MockStudioLLMClient())
+        try:
+            wid = c.post("/api/studio/works", json={"title": "轨迹测试"}).json()["id"]
+            # 单段静默
+            c.put(f"/api/studio/works/{wid}/document", json={"document_text": "清晨港口微风平静。"})
+            t1 = c.get(f"/api/studio/works/{wid}/trajectory").json()
+            assert t1["enabled"] is True and t1["strip"] == ""
+
+            # 写入多段紧张冲突正文 -> 实时生成轨迹
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={
+                    "document_text": (
+                        "清晨在港口茶馆休息，阳光温和。\n\n"
+                        "警报骤响！黑影持枪包围出口，危机致命！"
+                    )
+                },
+            )
+            t2 = c.get(f"/api/studio/works/{wid}/trajectory").json()
+            assert len(t2["snapshots"]) == 2 and "压力s:" in t2["strip"]
+            high_s = t2["snapshots"][-1]["tension_s"]
+
+            # 编辑最后一段为安全休整 -> 立即同步回落
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={
+                    "document_text": (
+                        "清晨在港口茶馆休息，阳光温和。\n\n"
+                        "大家在旅馆安心休息喝茶，危机完全散去。"
+                    )
+                },
+            )
+            t3 = c.get(f"/api/studio/works/{wid}/trajectory").json()
+            assert t3["snapshots"][-1]["tension_s"] < high_s
+
+            # 切换开关关闭 -> strip 静默
+            t_off = c.put(f"/api/studio/works/{wid}/trajectory", json={"enabled": False}).json()
+            assert t_off["enabled"] is False and t_off["strip"] == ""
+            assert c.get(f"/api/studio/works/{wid}/document").json()["trajectory_enabled"] is False
+
+            # 共创编辑同步
+            c.put(f"/api/studio/works/{wid}/trajectory", json={"enabled": True})
+            r_turn = c.post(f"/api/studio/works/{wid}/cocreation/turn", json={"user_prompt": "继续推进"})
+            assert r_turn.status_code == 200
+            r_edit = c.put(
+                f"/api/studio/works/{wid}/cocreation/turns/1",
+                json={"edited_text": "警报炸响！枪声撕裂黑夜，致命包围！"},
+            )
+            assert r_edit.status_code == 200
+            t_co = c.get(f"/api/studio/works/{wid}/trajectory?source=cocreation").json()
+            assert t_co["source"] == "cocreation" and len(t_co["snapshots"]) >= 2
+            assert t_co["snapshots"][-1]["tension_s"] > 0.45
+        finally:
+            cleanup()
+
+
 def main():
     tests = [
         test_works_crud,
@@ -738,6 +797,7 @@ def main():
         test_collab_pipeline_and_simulation,
         test_cocreation_workflow,
         test_adversary_clocks_and_coupled_simulation,
+        test_studio_trajectory_live_sync_and_toggle,
     ]
     passed = 0
     for fn in tests:

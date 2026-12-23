@@ -606,6 +606,10 @@ class TRPGSession:
                             )
                         )
                 yield {"type": "adversary_tick", "ticks": pub_ticks}
+        # 记录或按 OOC 修正原地调整低维可观测量延迟状态轨迹（零 LLM 调用，无剧透）
+        self.pipeline.trajectory_observer.record_turn(
+            self.state, patch=patch, parsed_input=parsed_input
+        )
         yield from self.pipeline.memory_maintainer.maintain_round(self)
 
     def _end_round(self) -> None:

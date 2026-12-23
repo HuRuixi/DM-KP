@@ -62,6 +62,7 @@ export interface WorkDocument {
   has_reference?: boolean
   reference_title?: string
   active_style?: string
+  trajectory_enabled?: boolean
 }
 
 export interface SnapshotItem {
@@ -106,6 +107,7 @@ export interface StudioWiki {
   has_reference?: boolean
   reference_title?: string
   active_style?: string
+  trajectory_enabled?: boolean
 }
 
 export interface LintIssue {
@@ -662,6 +664,39 @@ export const collabAppend = (workId: string, text: string) =>
   request<WorkDocument>(`/api/studio/works/${enc(workId)}/collab/append`, {
     method: 'POST',
     body: JSON.stringify({ text }),
+  })
+
+/* -------------------- 低维状态延迟轨迹（Takens 观测） -------------------- */
+
+export interface ObservableSnapshot {
+  step: number
+  tension_s: number
+  involvement_x: number
+  location: string
+  mood: string
+  note?: string
+}
+
+export interface StudioTrajectoryState {
+  enabled: boolean
+  source: 'document' | 'cocreation'
+  segment_count: number
+  snapshots: ObservableSnapshot[]
+  strip: string
+}
+
+export const getWorkTrajectory = (
+  workId: string,
+  source: 'document' | 'cocreation' = 'document',
+) =>
+  request<StudioTrajectoryState>(
+    `/api/studio/works/${enc(workId)}/trajectory?source=${source}`,
+  )
+
+export const updateWorkTrajectory = (workId: string, enabled: boolean) =>
+  request<StudioTrajectoryState>(`/api/studio/works/${enc(workId)}/trajectory`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled }),
   })
 
 /* -------------------- 共创续写 -------------------- */

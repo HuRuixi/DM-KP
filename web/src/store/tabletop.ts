@@ -4,6 +4,7 @@ import {
   getSession,
   getSessionInspector,
   patchSession,
+  resetSessionTrajectory,
   rollDice,
   streamTurn,
   undoSession,
@@ -47,6 +48,7 @@ interface TabletopStore {
   freeRoll: (notation: string) => Promise<void>
   updateSettings: (patch: SessionPatchRequest) => Promise<void>
   controlClock: (clockId: string, action: 'pause' | 'resume' | 'rewind' | 'advance' | 'resolve') => Promise<void>
+  resetTrajectory: () => Promise<void>
   clearError: () => void
   clearNotice: () => void
   clearWikiBadge: () => void
@@ -311,6 +313,28 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
       }))
     } catch (err) {
       set({ error: err instanceof Error ? err.message : '调整态势时钟失败' })
+    }
+  },
+
+  resetTrajectory: async () => {
+    const { sessionId } = get()
+    if (!sessionId) return
+    set({ error: null })
+    try {
+      const res = await resetSessionTrajectory(sessionId)
+      set((s) => ({
+        state: res.state,
+        notice: '已重置低维状态延迟轨迹，历史节奏惯性已清空。',
+        inspector: s.inspector
+          ? {
+              ...s.inspector,
+              observable_trace: [],
+              trajectory_strip: '',
+            }
+          : s.inspector,
+      }))
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '重置状态轨迹失败' })
     }
   },
 

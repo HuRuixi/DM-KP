@@ -728,7 +728,7 @@ def test_langgraph_and_unified_characters_api():
     assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_cancelled_by_ooc" for e in corr_evs)
 
     # 8. 上下文检查器接口与脱敏验证 + graph components 字段
-    assert len(g_spec.get("components", [])) == 9
+    assert len(g_spec.get("components", [])) == 10
     r_insp = client.get(f"/api/sessions/{sid}/inspector")
     assert r_insp.status_code == 200, r_insp.text
     insp = r_insp.json()
@@ -776,6 +776,31 @@ def test_adversary_clock_control_and_redaction_api():
     assert client.patch(f"/api/sessions/{sid}/adversary/missing_clk", json={"action": "pause"}).status_code == 404
 
 
+def test_session_trajectory_inspector_and_reset_api():
+    client = _make_client()
+    sid = _create_coc_session(client)
+    assert client.patch(f"/api/sessions/{sid}", json={"auto_roll": True}).status_code == 200
+    assert client.post(f"/api/sessions/{sid}/turn", json={"type": "start"}).status_code == 200
+    assert client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "清晨我在港口旅馆喝茶休息。"}).status_code == 200
+    assert client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "我冲向港口旧仓库，危机逼近！"}).status_code == 200
+
+    insp = client.get(f"/api/sessions/{sid}/inspector").json()
+    assert insp["trajectory_enabled"] is True
+    assert len(insp["observable_trace"]) >= 2
+    assert "压力s:" in insp["trajectory_strip"]
+
+    # 关闭开关
+    r_off = client.patch(f"/api/sessions/{sid}", json={"trajectory_enabled": False})
+    assert r_off.status_code == 200 and r_off.json()["state"]["trajectory_enabled"] is False
+    assert client.get(f"/api/sessions/{sid}/inspector").json()["trajectory_strip"] == ""
+
+    # 一键重置清空轨迹
+    r_rst = client.post(f"/api/sessions/{sid}/trajectory/reset")
+    assert r_rst.status_code == 200 and r_rst.json()["ok"] is True
+    assert r_rst.json()["state"]["observable_trace"] == []
+    assert client.get(f"/api/sessions/{sid}/inspector").json()["observable_trace"] == []
+
+
 # -------------------- 入口 --------------------
 
 if __name__ == "__main__":
@@ -792,6 +817,7 @@ if __name__ == "__main__":
         test_preset_wikis_and_campaign_prep_api,
         test_langgraph_and_unified_characters_api,
         test_adversary_clock_control_and_redaction_api,
+        test_session_trajectory_inspector_and_reset_api,
     ]
     passed = 0
     try:

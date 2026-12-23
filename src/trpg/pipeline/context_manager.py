@@ -163,12 +163,14 @@ class DefaultContextManager(ContextManager):
         memory_retriever: LongTermMemoryRetriever,
         budget_chars: int = DEFAULT_CONTEXT_BUDGET,
         adversary_engine: Any = None,
+        trajectory_observer: Any = None,
     ):
         self.world_projector = world_projector
         self.wiki_retriever = wiki_retriever
         self.memory_retriever = memory_retriever
         self.budget_chars = budget_chars
         self.adversary_engine = adversary_engine
+        self.trajectory_observer = trajectory_observer
 
     def _build_prepared_wiki_block(
         self,
@@ -404,6 +406,18 @@ class DefaultContextManager(ContextManager):
                 source="memory_retriever",
             )
 
+        # P62：低维可观测量延迟状态轨迹（仅作惯性观测，OOC/转向自动静默，低于世界状态与修正指令）
+        if self.trajectory_observer is not None:
+            traj_ctx = self.trajectory_observer.format_dm_context(state, parsed_input=parsed_input)
+            if traj_ctx:
+                _add_sec(
+                    "observable_trajectory",
+                    "低维状态延迟轨迹",
+                    traj_ctx,
+                    priority=62,
+                    source="trajectory_observer",
+                )
+
         # P60：战役背景与出场角色速览
         bg_blocks: List[str] = []
         if state.scenario.strip():
@@ -465,6 +479,7 @@ class DefaultContextManager(ContextManager):
             "wiki_prepared",
             "campaign_bg",
             "long_term_memory",
+            "observable_trajectory",
             "gm_secrets",
             "world_state",
             "ooc_correction",

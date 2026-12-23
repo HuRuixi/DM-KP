@@ -2480,6 +2480,93 @@ def test_adversary_coupled_engine_and_simulation():
     print("✅ 耦合反派/势力时钟内核与 WorldSimulation 集成测试通过")
 
 
+def test_takens_observable_trajectory_and_live_edit_sync():
+    """Takens 低维状态延迟轨迹：静默阈值、爬坡与休整回落、实时编辑同步、转向退让与防误触。"""
+    from writing_assistant import (
+        ANTI_OVERCONSTRAINT_NOTE,
+        DeterministicTakensObserver,
+        DocumentMemory,
+        build_prose_trajectory_context,
+        is_pacing_override_text,
+        split_narrative_segments,
+    )
+
+    obs = DeterministicTakensObserver()
+
+    # 1. 不足 2 段时必须 100% 静默
+    one_seg = obs.observe_text_segments(["清晨的港口微风平静。"])
+    assert len(one_seg) == 1
+    assert obs.format_delay_strip(one_seg) == ""
+    assert build_prose_trajectory_context("只有一段文本。") == ""
+
+    # 2. 紧张度从平静 -> 悬疑 -> 危机自然爬坡，且不含 FakeLLMClient 检定误触字符串
+    escalating = (
+        "清晨在港口茶馆休息，阳光温和而安静。\n\n"
+        "夜色降临，我们在旧仓库暗中观察阴影。\n\n"
+        "警报骤响！黑影持枪包围出口，致命的危机逼近！"
+    )
+    segs_esc = split_narrative_segments(escalating)
+    snaps_esc = obs.observe_text_segments(segs_esc)
+    assert len(snaps_esc) == 3
+    assert snaps_esc[-1].tension_s > snaps_esc[0].tension_s
+    strip_esc = obs.format_delay_strip(snaps_esc)
+    assert "压力s:" in strip_esc and "⇢" in strip_esc
+    assert ANTI_OVERCONSTRAINT_NOTE in strip_esc
+    for forbidden in ("→ 成功", "→ 失败", "→ 大成功", "→ 大失败", "检定结果"):
+        assert forbidden not in strip_esc, f"时序条不应含检定触发词：{forbidden}"
+
+    # 3. 实时编辑同步：把最后一段改为安全休整后重算，压力 s 立即回落，绝无陈旧缓存
+    edited = (
+        "清晨在港口茶馆休息，阳光温和而安静。\n\n"
+        "警报骤响！黑影持枪包围出口，致命的危机逼近！\n\n"
+        "大家撤离后在安全旅馆休息喝茶，微风平静，紧张感完全散去。"
+    )
+    snaps_ed = obs.observe_text_segments(split_narrative_segments(edited))
+    assert snaps_ed[-1].tension_s < snaps_ed[1].tension_s
+    assert "张力回落" in obs.format_delay_strip(snaps_ed)
+
+    # 4. 作者显式要求放缓节奏或开关关闭时，自动退让返回空串
+    assert is_pacing_override_text("本轮放缓节奏，转入日常休整") is True
+    assert is_pacing_override_text("继续探索旧仓库") is False
+    assert build_prose_trajectory_context(escalating, override_hint="放缓节奏，不要冲突") == ""
+    assert build_prose_trajectory_context(escalating, enabled=False) == ""
+
+    # 5. DocumentMemory 序列化往返与旧存档向后兼容
+    mem = DocumentMemory(document_text="正文", trajectory_enabled=False)
+    restored = DocumentMemory.from_dict(mem.to_dict())
+    assert restored.trajectory_enabled is False
+    assert DocumentMemory.from_dict({"document_text": "旧作品"}).trajectory_enabled is True
+
+    # 6. WorldSimulationAgent 轨迹集成（保留原参数顺序）
+    beat1 = SceneBeat(event=Event(description="林朔调查旧仓库", location="旧仓库", participants=["林朔"]), dramatic_score=5)
+    beat2 = SceneBeat(event=Event(description="警报响起，黑影袭击林朔！", location="旧仓库", participants=["林朔"]), dramatic_score=8)
+
+    class _SimTrajClient:
+        def __init__(self):
+            self.step = 0
+
+        def structured_output(self, messages, model, temperature=0.7):
+            if model is Setting:
+                return Setting(summary="测试", characters=[Character(name="林朔", goals=["调查"])])
+            self.step += 1
+            return SceneBeatProposal(beats=[beat1 if self.step == 1 else beat2])
+
+        def chat_completion_json(self, messages, temperature=0.7):
+            return []
+
+        def chat_completion(self, messages, temperature=0.7):
+            return ""
+
+    sim = WorldSimulationAgent(_SimTrajClient())
+    sim_res = sim.run("清晨在港口喝茶，气氛平静。\n\n傍晚他决定前往旧仓库。", depth=2, branching=1, beam=1, trajectory_enabled=True)
+    assert sim_res.depth == 2
+    assert "压力s:" in sim_res.observable_trajectory
+    assert "压力s:" in sim_res.to_context()
+    sim_off = sim.run("清晨在港口喝茶，气氛平静。\n\n傍晚他决定前往旧仓库。", depth=2, branching=1, beam=1, trajectory_enabled=False)
+    assert sim_off.observable_trajectory == ""
+    print("✅ Takens 低维状态延迟轨迹、实时编辑同步与反过度约束测试通过")
+
+
 if __name__ == "__main__":
     test_imports()
     test_knowledge_graph_and_validators()
@@ -2564,4 +2651,5 @@ if __name__ == "__main__":
     test_setting_text_channel()
     test_wiki_format_normalization()
     test_adversary_coupled_engine_and_simulation()
+    test_takens_observable_trajectory_and_live_edit_sync()
     print("\n🎉 基础测试全部通过")

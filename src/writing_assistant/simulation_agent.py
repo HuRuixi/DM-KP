@@ -26,6 +26,13 @@ from .models import (
     StateChange,
     Violation,
 )
+from .trajectory import (
+    DeterministicTakensObserver,
+    ObservableSnapshot,
+    TrajectoryObserver,
+    is_pacing_override_text,
+    split_narrative_segments,
+)
 from .validators import ValidatorPipeline, make_validator_pipeline
 
 
@@ -51,6 +58,7 @@ class _WorldLine:
     violations: Set[Tuple[str, str]] = field(default_factory=set)  # 已存在违规签名基线
     clocks: List[AdversaryClock] = field(default_factory=list)
     last_ticks: List[ClockTickEvent] = field(default_factory=list)
+    snapshots: List[ObservableSnapshot] = field(default_factory=list)
 
 
 def apply_state_changes(
@@ -88,6 +96,7 @@ class WorldSimulationAgent:
         validator: Optional[ValidatorPipeline] = None,
         max_chars: int = 3000,
         adversary_engine: Optional[AdversaryDynamicsEngine] = None,
+        trajectory_observer: Optional[TrajectoryObserver] = None,
     ):
         self.client = client
         self.world_wiki = world_wiki
@@ -95,6 +104,7 @@ class WorldSimulationAgent:
         self.validator = validator or make_validator_pipeline(world_wiki=world_wiki, client=None)
         self.max_chars = max_chars  # 构建初始 KG 的上下文窗口
         self.adversary_engine: AdversaryDynamicsEngine = adversary_engine or CoupledMapAdversaryEngine()
+        self.trajectory_observer: TrajectoryObserver = trajectory_observer or DeterministicTakensObserver()
 
     def _summarize_state(
         self,
@@ -102,6 +112,8 @@ class WorldSimulationAgent:
         beats: List[SceneBeat],
         clocks: Optional[List[AdversaryClock]] = None,
         last_ticks: Optional[List[ClockTickEvent]] = None,
+        snapshots: Optional[List[ObservableSnapshot]] = None,
+        trajectory_enabled: bool = True,
     ) -> str:
         """把世界状态、反派时钟与节拍历史压缩为注入 prompt 的摘要文本。"""
         lines = []
@@ -127,6 +139,10 @@ class WorldSimulationAgent:
                 lines.append(f"- 第{i}拍：{b.event.description}{extra}")
         else:
             lines.append("（尚无节拍，从当前世界状态开始推演第一拍）")
+        if trajectory_enabled and snapshots and len(snapshots) >= 2:
+            strip = self.trajectory_observer.format_delay_strip(snapshots)
+            if strip:
+                lines.append(strip)
         return "\n".join(lines)
 
     def _propose(
@@ -134,10 +150,16 @@ class WorldSimulationAgent:
         line: _WorldLine,
         n: int,
         context_section: str,
+        trajectory_enabled: bool = True,
     ) -> List[SceneBeat]:
         """对一条世界线提议 n 个候选节拍（单次 LLM 调用）。"""
         state_summary = self._summarize_state(
-            line.kg, line.beats, clocks=line.clocks, last_ticks=line.last_ticks
+            line.kg,
+            line.beats,
+            clocks=line.clocks,
+            last_ticks=line.last_ticks,
+            snapshots=line.snapshots,
+            trajectory_enabled=trajectory_enabled,
         )
         messages = [
             {"role": "system", "content": SIMULATION_SYSTEM_PROMPT.format(n=n)},
@@ -200,6 +222,7 @@ class WorldSimulationAgent:
         beam: int = 2,
         adversary_clocks: Optional[List[AdversaryClock]] = None,
         adversary_enabled: bool = True,
+        trajectory_enabled: bool = True,
     ) -> SimulationResult:
         """运行束搜索推演，返回终选世界线的节拍轨迹（含耦合反派时钟演化）。
 
@@ -249,14 +272,21 @@ class WorldSimulationAgent:
         if user_background:
             context_section += f"【用户背景说明】\n{user_background}\n\n"
 
-        lines = [_WorldLine(kg=base_kg, violations=base_violations, clocks=initial_clocks)]
+        initial_snaps: List[ObservableSnapshot] = []
+        use_trajectory = bool(trajectory_enabled) and not is_pacing_override_text(user_background)
+        if use_trajectory:
+            initial_snaps = self.trajectory_observer.observe_text_segments(
+                split_narrative_segments(ctx)
+            )
+
+        lines = [_WorldLine(kg=base_kg, violations=base_violations, clocks=initial_clocks, snapshots=initial_snaps)]
         explored = 1
         pruned = 0
 
         for _step in range(depth):
             next_lines: List[_WorldLine] = []
             for line in lines:
-                candidates = self._propose(line, branching, context_section)
+                candidates = self._propose(line, branching, context_section, trajectory_enabled=use_trajectory)
                 survivors: List[Tuple[SceneBeat, List[Violation], StoryKnowledgeGraph]] = []
                 fallback: Optional[Tuple[SceneBeat, List[Violation], StoryKnowledgeGraph, int]] = None
                 for beat in candidates:
@@ -287,6 +317,15 @@ class WorldSimulationAgent:
                         )
                         if beat.adversary_move.strip() or any(t.crossed_milestone for t in ticks):
                             tension_bonus = 0.3
+                    next_snaps = list(line.snapshots)
+                    if use_trajectory:
+                        prev_snap = next_snaps[-1] if next_snaps else None
+                        next_step = (prev_snap.step + 1) if prev_snap is not None else 1
+                        next_snaps.append(
+                            self.trajectory_observer.observe_beat(
+                                prev_snap, beat, step=next_step, active_clocks=branch_clocks
+                            )
+                        )
                     # 复用试算 KG（已含本拍事件与状态补丁），免二次克隆
                     vio_sigs = line.violations | self._violation_signatures(new_violations)
                     next_lines.append(_WorldLine(
@@ -296,6 +335,7 @@ class WorldSimulationAgent:
                         violations=vio_sigs,
                         clocks=branch_clocks,
                         last_ticks=ticks,
+                        snapshots=next_snaps,
                     ))
                     explored += 1
             if not next_lines:
@@ -306,10 +346,16 @@ class WorldSimulationAgent:
             lines = next_lines[:beam]
 
         best = max(lines, key=lambda l: l.score) if lines else None
+        obs_strip = (
+            self.trajectory_observer.format_delay_strip(best.snapshots)
+            if (best and use_trajectory)
+            else ""
+        )
         return SimulationResult(
             beats=best.beats if best else [],
             depth=len(best.beats) if best else 0,
             lines_explored=explored,
             lines_pruned=pruned,
             adversary_clocks=[c.model_dump() for c in best.clocks] if best else [],
+            observable_trajectory=obs_strip,
         )

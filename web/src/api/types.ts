@@ -136,6 +136,15 @@ export interface AdversaryTickItem {
   public_omen: string
 }
 
+export interface ObservableSnapshot {
+  step: number
+  tension_s: number
+  involvement_x: number
+  location: string
+  mood: string
+  note?: string
+}
+
 export interface SessionInspectorResponse {
   session_id: string
   gate_mode: GateMode
@@ -145,6 +154,9 @@ export interface SessionInspectorResponse {
   validation_report: Partial<ValidationReport>
   adversary_enabled?: boolean
   adversary_clocks?: PublicAdversaryClock[]
+  trajectory_enabled?: boolean
+  observable_trace?: ObservableSnapshot[]
+  trajectory_strip?: string
   memory_count: number
   recent_memories: MemoryEntryItem[]
 }
@@ -245,6 +257,8 @@ export interface PublicSessionState {
   adversary_enabled?: boolean
   adversary_clocks?: PublicAdversaryClock[]
   last_adversary_ticks?: AdversaryTickItem[]
+  trajectory_enabled?: boolean
+  observable_trace?: ObservableSnapshot[]
   scene: SceneInfo
   pending_checks: CheckRequest[]
   auto_roll: boolean
@@ -321,6 +335,7 @@ export interface CreateSessionRequest {
   speaker_strategy?: SpeakerStrategy
   gate_mode?: GateMode
   adversary_enabled?: boolean
+  trajectory_enabled?: boolean
   auto_roll?: boolean
   seed_wiki?: boolean
   import_work_id?: string
@@ -341,6 +356,7 @@ export interface SessionPatchRequest {
   speaker_strategy?: SpeakerStrategy
   gate_mode?: GateMode
   adversary_enabled?: boolean
+  trajectory_enabled?: boolean
   auto_roll?: boolean
   muted?: string[]
   wiki_maintain_interval?: number

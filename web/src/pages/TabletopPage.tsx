@@ -48,6 +48,7 @@ export default function TabletopPage() {
     freeRoll,
     updateSettings,
     controlClock,
+    resetTrajectory,
     clearError,
     clearNotice,
     clearWikiBadge,
@@ -178,6 +179,8 @@ export default function TabletopPage() {
   const valReport = inspector?.validation_report ?? state.last_validation_report
   const advEnabled = state.adversary_enabled !== false
   const advClocks = inspector?.adversary_clocks ?? state.adversary_clocks ?? []
+  const trajEnabled = state.trajectory_enabled !== false
+  const trajTrace = inspector?.observable_trace ?? state.observable_trace ?? []
   const suggestedActions = state.suggested_actions ?? []
   const companions = state.characters ?? []
   const mutedList = state.muted ?? []
@@ -902,6 +905,85 @@ export default function TabletopPage() {
                         </div>
                       )
                     })}
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                  <strong style={{ fontSize: 12.5 }}>低维状态时序条（Takens 轨迹）</strong>
+                  <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                    <label className="checkbox-row" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={trajEnabled}
+                        onChange={(e) => updateSettings({ trajectory_enabled: e.target.checked })}
+                      />
+                      <span>启用</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      disabled={trajTrace.length === 0}
+                      onClick={() => resetTrajectory()}
+                      title="清空历史节奏惯性"
+                    >
+                      ↺ 重置
+                    </button>
+                  </div>
+                </div>
+                {!trajEnabled ? (
+                  <div className="field-hint">已关闭状态轨迹参考（100% 静默）。</div>
+                ) : trajTrace.length === 0 ? (
+                  <div className="field-hint">回合推进 ≥ 2 轮后自动生成延迟状态轨迹（当前无惯性约束）。</div>
+                ) : (
+                  <div className="stack" style={{ gap: 6 }}>
+                    <div className="row-wrap" style={{ gap: 4 }}>
+                      {trajTrace.slice(-5).map((pt) => {
+                        const color =
+                          pt.tension_s >= 0.72
+                            ? '#ef4444'
+                            : pt.tension_s >= 0.5
+                              ? '#f59e0b'
+                              : '#10b981'
+                        return (
+                          <div
+                            key={`${pt.step}-${pt.mood}`}
+                            style={{
+                              padding: '4px 6px',
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'rgba(255,255,255,0.03)',
+                              borderLeft: `2px solid ${color}`,
+                              fontSize: 11,
+                              minWidth: 74,
+                            }}
+                          >
+                            <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+                              #{pt.step} s:{pt.tension_s.toFixed(2)} x:{pt.involvement_x.toFixed(2)}
+                            </div>
+                            <div style={{ color: 'var(--text-secondary)', fontSize: 10.5 }}>
+                              {pt.mood}
+                              {pt.location ? ` · ${pt.location}` : ''}
+                              {pt.note ? ` (${pt.note})` : ''}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    {trajTrace.length < 2 && (
+                      <div className="field-hint">再推进 1 轮后将形成延迟趋势（当前仅记录起点）。</div>
+                    )}
+                    <div className="field-hint" style={{ fontSize: 10.5 }}>
+                      仅作惯性观测，玩家行动、休整转换与场外修正随时覆盖。
+                    </div>
                   </div>
                 )}
               </div>

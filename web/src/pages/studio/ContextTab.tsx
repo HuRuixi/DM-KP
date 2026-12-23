@@ -6,11 +6,14 @@ import {
   extractReference,
   generateUnderstanding,
   getReference,
+  getWorkTrajectory,
   listStyles,
   retrieveReference,
   saveUnderstanding,
   setActiveStyle,
+  updateWorkTrajectory,
   type ReferenceWork,
+  type StudioTrajectoryState,
   type WorkDocument,
   type WritingStyleSkill,
 } from '../../api/studio'
@@ -41,15 +44,23 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
   const [distillSource, setDistillSource] = useState<'document' | 'custom'>('document')
   const [distillText, setDistillText] = useState('')
 
+  // 低维状态延迟轨迹（Takens 观测）
+  const [trajectory, setTrajectory] = useState<StudioTrajectoryState | null>(null)
+
   useEffect(() => {
     setUnderstanding(doc.understanding || '')
   }, [doc.understanding, workId])
 
   const loadContextData = useCallback(async () => {
     try {
-      const [refRes, styleRes] = await Promise.all([getReference(workId), listStyles()])
+      const [refRes, styleRes, trajRes] = await Promise.all([
+        getReference(workId),
+        listStyles(),
+        getWorkTrajectory(workId, 'document'),
+      ])
       setRefWork(refRes.reference)
       setStyles(styleRes.styles)
+      setTrajectory(trajRes)
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : '加载上下文配置失败')
     }
@@ -58,6 +69,39 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
   useEffect(() => {
     void loadContextData()
   }, [loadContextData])
+
+  useEffect(() => {
+    getWorkTrajectory(workId, 'document')
+      .then((res) => setTrajectory(res))
+      .catch(() => undefined)
+  }, [workId, doc.updated_at])
+
+  async function handleRefreshTrajectory() {
+    setBusy(true)
+    try {
+      const res = await getWorkTrajectory(workId, 'document')
+      setTrajectory(res)
+      onNotify('info', '已从当前正文重新观测状态轨迹。')
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '刷新状态轨迹失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleTrajectory(enabled: boolean) {
+    setBusy(true)
+    try {
+      const res = await updateWorkTrajectory(workId, enabled)
+      setTrajectory(res)
+      await onRefreshDoc()
+      onNotify('info', enabled ? '已开启低维状态轨迹参考。' : '已关闭低维状态轨迹参考（100% 静默）。')
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '更新轨迹开关失败')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function handleGenerateUnderstanding() {
     setBusy(true)
@@ -220,6 +264,91 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
           onChange={(e) => setUnderstanding(e.target.value)}
           placeholder="点击「生成理解概括」，或直接手动填写对故事基调、人物关系与写作约束的要点……"
         />
+      </div>
+
+      {/* 1.5 低维状态延迟轨迹（Takens 观测） */}
+      <div className="card stack">
+        <div className="panel-title">
+          <span>叙事惯性与低维状态轨迹 // TAKENS DELAY STRIP</span>
+          <div className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <label className="checkbox-row" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={trajectory?.enabled ?? (doc.trajectory_enabled !== false)}
+                disabled={busy}
+                onChange={(e) => handleToggleTrajectory(e.target.checked)}
+              />
+              <span>启用状态轨迹参考</span>
+            </label>
+            <button
+              className="btn btn-ghost btn-xs"
+              disabled={busy}
+              onClick={handleRefreshTrajectory}
+            >
+              🔄 重新观测正文
+            </button>
+          </div>
+        </div>
+        <div className="field-hint">
+          实时由当前正文 / 共创定稿确定性计算（零 LLM 负担，无陈旧缓存）——修改或删减正文后轨迹立即同步更新，绝不残留旧惯性；作者明确转向或休整提示优先覆盖。
+        </div>
+        {trajectory && !trajectory.enabled ? (
+          <div className="field-hint">已关闭状态轨迹参考（100% 静默）。</div>
+        ) : !trajectory || trajectory.snapshots.length < 2 ? (
+          <div className="field-hint">
+            正文满 2 个自然段后自动激活轨迹观测（当前 {trajectory?.snapshots.length ?? 0} 段，保持静默）。
+          </div>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            <div className="row-wrap" style={{ gap: 6 }}>
+              {trajectory.snapshots.slice(-6).map((pt) => {
+                const color =
+                  pt.tension_s >= 0.72
+                    ? '#ef4444'
+                    : pt.tension_s >= 0.5
+                      ? '#f59e0b'
+                      : '#10b981'
+                return (
+                  <div
+                    key={pt.step}
+                    style={{
+                      padding: '5px 8px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--bg-elevated)',
+                      borderLeft: `2px solid ${color}`,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+                      #{pt.step} · s:{pt.tension_s.toFixed(2)} · x:{pt.involvement_x.toFixed(2)}
+                    </div>
+                    <div style={{ color: 'var(--text-secondary)' }}>
+                      {pt.mood}
+                      {pt.location ? ` · ${pt.location}` : ''}
+                      {pt.note ? `（${pt.note}）` : ''}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            {trajectory.strip && (
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: '8px 10px',
+                  fontSize: 11.5,
+                  background: 'rgba(255,255,255,0.03)',
+                  borderRadius: 'var(--radius-sm)',
+                  whiteSpace: 'pre-wrap',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {trajectory.strip}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 2. 同人模式 Reference */}

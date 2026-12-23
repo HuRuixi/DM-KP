@@ -138,6 +138,12 @@ export const controlSessionAdversaryClock = (
     },
   )
 
+export const resetSessionTrajectory = (sessionId: string) =>
+  request<{ ok: boolean; state: SessionDetailResponse['state'] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/trajectory/reset`,
+    { method: 'POST' },
+  )
+
 export const rollDice = (sessionId: string, notation: string) =>
   request<DiceRollResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/dice`, {
     method: 'POST',
