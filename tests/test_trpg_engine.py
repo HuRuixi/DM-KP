@@ -669,7 +669,8 @@ def test_modules_loading_and_secrets_redaction():
         if full.id in ("coc7_fog_lighthouse", "dnd5e_ember_crypt", "cpred_neon_debt"):
             assert len(full.companions) >= 1
     landing = load_module("cpred2049_landing")
-    assert landing is not None and landing.companions == [], "开放世界开局不预装同伴，等人自然遇见"
+    assert landing is not None and len(landing.companions) == 1
+    assert landing.companions[0].name == "凯拉·沃斯"
     assert load_module("does_not_exist") is None
     print("✅ 原创模组加载与摘要脱敏测试通过")
 
@@ -1107,8 +1108,13 @@ def test_cpred2049_variant_and_default_wiki():
     assert landing.persona.sheet.skills["驾驶"] == 4
     assert landing.persona.sheet.resources["HP"].max == 45
     assert landing.persona.sheet.inventory == ["微型冲锋枪", "短刀", "随身电子设备"]
-    assert landing.companions == []
-    assert "海伍德工业区" in landing.scenario and "铁壁现场服务" in landing.secrets
+    assert len(landing.companions) == 1
+    kira = landing.companions[0]
+    assert kira.name == "凯拉·沃斯" and kira.ruleset == "cpred2049"
+    assert kira.sheet is not None and kira.sheet.ruleset == "cpred2049"
+    assert "NCPD" in kira.description and kira.sheet.skills["自动射击"] == 4
+    assert "固定新手开场" in landing.secrets and "旧汽修厂" in landing.secrets
+    assert "海伍德工业区" in landing.scenario and "军科系本地工业服务承包商" in landing.secrets
     landing_state = SessionState(
         title=landing.title,
         ruleset=landing.ruleset,
@@ -1116,12 +1122,17 @@ def test_cpred2049_variant_and_default_wiki():
         scenario=landing.scenario,
         secrets=landing.secrets,
         persona=landing.persona,
+        characters=landing.companions,
     )
     landing_events = list(TRPGSession(landing_state, FakeLLMClient()).play({"type": "start"}))
     assert landing_state.prep_done is True
     assert landing_state.preset_wiki_id == "cpred_shenlong_2049"
     assert landing_state.wiki is not None and len(landing_state.wiki.pages) == 134
     assert any(ev["type"] == "wiki_updated" for ev in landing_events)
+    assert any(
+        ev["type"] == "message" and ev["message"]["name"] == "凯拉·沃斯"
+        for ev in landing_events
+    )
     print("✅ 赛博朋克 RED（2049）变体与默认预埋 Wiki 测试通过")
 
 

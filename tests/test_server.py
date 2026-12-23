@@ -175,6 +175,8 @@ def test_modules_endpoints():
     detail2049 = d2049.json()
     assert "secrets" not in detail2049 and detail2049["persona"]["name"] == "101"
     assert detail2049["ruleset"] == "cpred2049" and "海伍德工业区" in detail2049["scenario"]
+    assert len(detail2049["companions"]) == 1
+    assert detail2049["companions"][0]["name"] == "凯拉·沃斯"
 
     mid = modules[0]["id"]
     d = client.get(f"/api/modules/{mid}")
