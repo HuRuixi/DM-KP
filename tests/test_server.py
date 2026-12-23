@@ -168,15 +168,15 @@ def test_modules_endpoints():
         assert "secrets" not in m, "模组摘要不应包含 secrets"
         assert "id" in m and "title" in m and "ruleset" in m
     by_id = {m["id"]: m for m in modules}
-    assert "cpred2049_landing" in by_id
-    assert by_id["cpred2049_landing"]["ruleset"] == "cpred2049"
-    d2049 = client.get("/api/modules/cpred2049_landing")
+    assert "cpred2049_101_v01" in by_id
+    assert by_id["cpred2049_101_v01"]["ruleset"] == "cpred2049"
+    d2049 = client.get("/api/modules/cpred2049_101_v01")
     assert d2049.status_code == 200
     detail2049 = d2049.json()
     assert "secrets" not in detail2049 and detail2049["persona"]["name"] == "101"
     assert detail2049["ruleset"] == "cpred2049" and "海伍德工业区" in detail2049["scenario"]
     assert len(detail2049["companions"]) == 1
-    assert detail2049["companions"][0]["name"] == "凯拉·沃斯"
+    assert detail2049["companions"][0]["name"] == "凯瑟琳·沃德"
 
     mid = modules[0]["id"]
     d = client.get(f"/api/modules/{mid}")

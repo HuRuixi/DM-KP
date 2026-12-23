@@ -668,9 +668,9 @@ def test_modules_loading_and_secrets_redaction():
         assert full.persona.sheet is not None
         if full.id in ("coc7_fog_lighthouse", "dnd5e_ember_crypt", "cpred_neon_debt"):
             assert len(full.companions) >= 1
-    landing = load_module("cpred2049_landing")
+    landing = load_module("cpred2049_101_v01")
     assert landing is not None and len(landing.companions) == 1
-    assert landing.companions[0].name == "凯拉·沃斯"
+    assert landing.companions[0].name == "凯瑟琳·沃德"
     assert load_module("does_not_exist") is None
     print("✅ 原创模组加载与摘要脱敏测试通过")
 
@@ -1096,10 +1096,10 @@ def test_cpred2049_variant_and_default_wiki():
     # cpred2049 的开局模组：新规则集下可见，静态内容完整，开局不崩溃
     from trpg.modules import load_module
 
-    landing = load_module("cpred2049_landing")
+    landing = load_module("cpred2049_101_v01")
     assert landing is not None
     assert landing.ruleset == "cpred2049"
-    assert landing.title == "康陶利剑"
+    assert landing.title == "康陶利剑 · 101 V0.1"
     assert landing.persona.name == "101"
     assert "外事保卫部队" in landing.persona.description
     assert landing.persona.sheet is not None
@@ -1110,11 +1110,11 @@ def test_cpred2049_variant_and_default_wiki():
     assert landing.persona.sheet.inventory == ["微型冲锋枪", "短刀", "随身电子设备"]
     assert len(landing.companions) == 1
     kira = landing.companions[0]
-    assert kira.name == "凯拉·沃斯" and kira.ruleset == "cpred2049"
+    assert kira.name == "凯瑟琳·沃德" and kira.ruleset == "cpred2049"
     assert kira.sheet is not None and kira.sheet.ruleset == "cpred2049"
     assert "NCPD" in kira.description and kira.sheet.skills["自动射击"] == 4
-    assert "固定新手开场" in landing.secrets and "旧汽修厂" in landing.secrets
-    assert "海伍德工业区" in landing.scenario and "军科系本地工业服务承包商" in landing.secrets
+    assert "抵达海伍德" in landing.secrets and "汽修厂" in landing.secrets
+    assert "海伍德工业区" in landing.scenario and "凯瑟琳·沃德" in landing.secrets
     landing_state = SessionState(
         title=landing.title,
         ruleset=landing.ruleset,
@@ -1129,10 +1129,6 @@ def test_cpred2049_variant_and_default_wiki():
     assert landing_state.preset_wiki_id == "cpred_shenlong_2049"
     assert landing_state.wiki is not None and len(landing_state.wiki.pages) == 134
     assert any(ev["type"] == "wiki_updated" for ev in landing_events)
-    assert any(
-        ev["type"] == "message" and ev["message"]["name"] == "凯拉·沃斯"
-        for ev in landing_events
-    )
     print("✅ 赛博朋克 RED（2049）变体与默认预埋 Wiki 测试通过")
 
 

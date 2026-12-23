@@ -15,7 +15,7 @@
 - **LangGraph 显式状态图、门禁与条件路由**：交互回合由编译后的 LangGraph `StateGraph`（17 节点）驱动，内置四重门禁（`entry_gate` 阶段锁/待检定挂起拦截/重复开团拦截/生死校验、`check_dispatch_gate` 玩家手动掷骰挂起 vs 自动/NPC 立即结算分流、`pc_vital_gate` 主角死亡/永久疯狂/赛博精神病终局锁定与 `reopen` 解锁、`companion_schedule_gate` 静音与阵亡同伴过滤），并提供 `GET /api/trpg/graph` 导出拓扑与 Mermaid 图；同时支持开团种子 Wiki、撤销上一步（快照上限 10）、滚动剧情摘要（超过 ~6000 字自动折叠）。
 - **统一角色库与多格式角色导入（`/characters` & `/api/characters`）**：打通跑团主角（PC `Persona`）、AI 同伴 / NPC（`CharacterCard`）、规则集数值表（`CharacterSheet`）与写作工坊/Wiki 角色（`StoryCharacter` / `WikiPage`），与旧 `/api/cards` 100% 共享存储；支持自动识别导入 **SillyTavern `.png` 角色卡图片**（`tEXt`/`zTXt`/`iTXt` 嵌入块）、**SillyTavern V1/V2/V3/Pygmalion JSON**、**骰娘 `.st` / `。st` 录卡属性串**（自动识别 CoC7/D&D5e/Cyberpunk RED 并建表）、**结构化 Markdown**、**世界 Wiki 角色页批量提取**、**单条/批量 JSON**、**跨模块一键提取**（模组/跑团存档/工坊作品）及 **LLM 自由设定直出锻造**。
 - **预埋基础世界观 Wiki & 隐式备团**：`data/preset_wikis/` 内置 CoC 7e、D&D 5e、Cyberpunk RED 与《赛博朋克：潜龙腾渊》2049 四套基础世界观 Wiki，开放玩家在开团向导或主桌 Wiki 抽屉一键导入/合并；开团前 DM/KP 会自动暗中备团，隐式生成幕后故事大纲（`dm_outline`，严禁下发前端）并挑选重点查阅的基础 Wiki 条目注入每轮叙事。
-- **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）、《余烬地窖》（D&D 5e-lite 地城）、《霓虹旧债》（Cyberpunk RED 街头任务）与《康陶利剑》（赛博朋克 RED 2049 开放世界外勤开局），KP/DM/GM 私密信息 `secrets` 仅注入模型，永不下发前端。
+- **原创开团模组**：`data/modules/` 内置《雾灯旧档》（CoC 7e 调查）、《余烬地窖》（D&D 5e-lite 地城）、《霓虹旧债》（Cyberpunk RED 街头任务）与《康陶利剑 · 101 V0.1》（赛博朋克 RED 2049 开放世界外勤开局），KP/DM/GM 私密信息 `secrets` 仅注入模型，永不下发前端。
 - **世界 Wiki 抽屉**：跑团过程中自动/手动增量维护，支持浏览、编辑、沉淀导出回作品库（`WorkStore`）。
 
 ### 🛠️ 写作工坊 Studio（`/studio/*`）
