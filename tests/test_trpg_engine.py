@@ -765,6 +765,242 @@ def test_trpg_app_compiles():
     print("✅ trpg_app.py 编译兼容性检查通过")
 
 
+# -------------------- 新架构专项测试：调度 / 软门禁 / OOC修正 / 防幻觉 / 动态检索 / 可插拔 --------------------
+
+
+def test_single_companion_no_forced_speech_and_cooldown():
+    from trpg import DefaultCompanionScheduler, RuleBasedInputClassifier
+
+    scheduler = DefaultCompanionScheduler()
+    classifier = RuleBasedInputClassifier()
+    solo_state = SessionState(
+        title="单同伴测试",
+        ruleset="coc7",
+        speaker_strategy="natural",
+        persona=Persona(name="林默"),
+        characters=[CharacterCard(name="沈阿棠", talkativeness=0.0, aliases=["阿棠"])],
+    )
+    # 1. 同伴自己的上一条消息包含名字，不应触发“自点名”
+    solo_state.messages.append(ChatMessage(name="沈阿棠", kind="character", content="沈阿棠自己叹了口气。"))
+    solo_state.messages.append(ChatMessage(name="林默", kind="user", content="我独自检查桌面。"))
+    assert scheduler.select_speakers(solo_state, random.Random(1)) == []
+
+    # 2. 玩家显式点名别名 → 必发言（即使 talkativeness=0）
+    solo_state.messages.append(ChatMessage(name="林默", kind="user", content="阿棠，你怎么看？"))
+    picked = scheduler.select_speakers(solo_state, random.Random(1))
+    assert [c.name for c in picked] == ["沈阿棠"]
+
+    # 3. pooled 策略下仅剩 1 名同伴且未点名/低积极性 → 同样允许静默
+    solo_state.speaker_strategy = "pooled"
+    solo_state.messages.append(ChatMessage(name="林默", kind="user", content="继续前进。"))
+    assert scheduler.select_speakers(solo_state, random.Random(1)) == []
+
+    # 4. OOC 修正期间即使高积极性也不打岔
+    solo_state.speaker_strategy = "natural"
+    solo_state.characters[0].talkativeness = 1.0
+    parsed_ooc = classifier.classify("/ooc 改用侦查检定", solo_state)
+    assert scheduler.select_speakers(solo_state, random.Random(1), parsed_input=parsed_ooc) == []
+    print("✅ 单同伴无强制兜底、防自点名与 OOC 静默测试通过")
+
+
+def test_soft_gates_and_ooc_correction_directives():
+    fake = FakeLLMClient(check_every=1, chunk_size=12)
+    state = _coc_state(auto_roll=False)
+    assert state.gate_mode == "soft", "新会话默认应为软门禁模式"
+    session = TRPGSession(state, fake, rng=random.Random(303))
+
+    # 1. 软门禁：待检定挂起时直接说新话，不报错死锁，自动发出 gate_notice 并放行
+    ev1 = _collect_play(session, {"type": "say", "text": "我调查地窖暗门。"})
+    assert any(e["type"] == "check_required" for e in ev1)
+    assert state.phase == "awaiting_roll"
+
+    ev2 = _collect_play(session, {"type": "say", "text": "算了，我转身离开地窖。"})
+    assert not any(e["type"] == "gate_blocked" for e in ev2)
+    assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_bypassed" for e in ev2)
+
+    # 2. dismiss_checks 随时取消待检定
+    state.pending_checks = [CheckRequest(actor="周明远", kind="skill", target="侦查", difficulty="regular")]
+    state.phase = "awaiting_roll"
+    ev_dis = _collect_play(session, {"type": "dismiss_checks"})
+    assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_dismissed" for e in ev_dis)
+    assert state.pending_checks == [] and state.phase == "idle"
+
+    # 3. 严格门禁下，OOC/自然语言修正指令依然享有最高通行权（可穿透 awaiting_roll 与 ended）
+    state.gate_mode = "strict"
+    state.pending_checks = [CheckRequest(actor="周明远", kind="skill", target="不存在的技能")]
+    state.phase = "awaiting_roll"
+    ev_corr = _collect_play(session, {"type": "say", "text": "我没有这个技能，请改用侦查重新裁定。"})
+    assert not any(e["type"] == "gate_blocked" for e in ev_corr)
+    assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_cancelled_by_ooc" for e in ev_corr)
+    assert any(e["type"] == "message" and e["message"].get("meta", {}).get("ooc") for e in ev_corr)
+
+    # 4. 终局严格锁定下，显式 correct 动作同样穿透并记录 correction 记忆
+    state.phase = "ended"
+    state.ended_reason = "误判死亡"
+    ev_re = _collect_play(session, {"type": "correct", "text": "刚才算错伤害了，我没死"})
+    assert not any(e["type"] == "gate_blocked" for e in ev_re)
+    assert any(e["type"] == "gate_notice" and e["code"] == "session_reopened_by_ooc" for e in ev_re)
+    assert state.phase != "ended"
+    assert any(m.kind == "correction" for m in state.memory_entries)
+    print("✅ 软门禁提醒放行、dismiss_checks 与 OOC 修正穿透测试通过")
+
+
+def test_state_validator_anti_hallucination_skills():
+    from trpg import DefaultStateChangeValidator, SessionPatch
+
+    validator = DefaultStateChangeValidator()
+
+    # 1. Cyberpunk RED：同义词纠偏 + 虚空技能拦截 + 禁止凭空新增技能键
+    cp_rs = get_ruleset("cpred")
+    cp_state = SessionState(
+        title="校验测试",
+        ruleset="cpred",
+        persona=Persona(name="陈烬", sheet=cp_rs.default_sheet("陈烬")),
+    )
+    cp_patch = SessionPatch(
+        narration="测试",
+        check_requests=[
+            CheckRequest(actor="陈烬", kind="skill", target="黑客入侵", dc=15),
+            CheckRequest(actor="陈烬", kind="skill", target="御剑飞行量子炼丹", dc=15),
+        ],
+        sheet_changes=[
+            SheetChange(actor="陈烬", stat="不存在的宇宙技能", op="add", value="5"),
+            SheetChange(actor="陈烬", stat="HP", op="add", value="-3"),
+        ],
+    )
+    vrep = validator.validate_patch(cp_state, cp_patch)
+    assert len(vrep.valid_checks) == 1
+    assert vrep.valid_checks[0].target == "电子安防", "同义词黑客入侵应纠偏为电子安防"
+    assert any(i.severity == "rejected" and "御剑飞行量子炼丹" in i.message for i in vrep.issues)
+    assert len(vrep.valid_sheet_changes) == 1 and vrep.valid_sheet_changes[0].stat == "HP"
+    assert "不存在的宇宙技能" not in cp_state.persona.sheet.skills
+
+    # 2. D&D5e 与 CoC7：apply_change 同样拒绝凭空创建新技能
+    dnd_rs = get_ruleset("dnd5e")
+    dnd_sheet = dnd_rs.default_sheet("艾琳")
+    assert dnd_rs.apply_change(dnd_sheet, SheetChange(actor="艾琳", stat="虚空剑法", op="set", value="99")) == ""
+    assert "虚空剑法" not in dnd_sheet.skills
+    assert "技能：" in dnd_rs.sheet_summary(dnd_sheet), "D&D5e 摘要必须展示技能列表"
+    assert "已训技能：" in cp_rs.sheet_summary(cp_state.persona.sheet), "CPRED 摘要必须展示已训技能"
+
+    # 3. 完整回合验证：幻觉技能不会进入 pending_checks
+    class _HallucinationLLM:
+        def chat_completion_stream(self, messages, temperature=0.8):
+            yield (
+                '你试图感应虚空。\n<<<STATE>>>\n'
+                '{"check_requests":[{"actor":"陈烬","kind":"skill","target":"御剑飞仙","dc":15}],'
+                '"sheet_changes":[{"actor":"陈烬","stat":"仙术值","op":"set","value":"10"}]}'
+            )
+
+    sess = TRPGSession(cp_state, _HallucinationLLM(), rng=random.Random(404))
+    evs = _collect_play(sess, {"type": "say", "text": "我尝试感应气流。"})
+    assert cp_state.pending_checks == [], "虚空技能检定应被拦截，绝不能进入 pending_checks"
+    assert "仙术值" not in cp_state.persona.sheet.skills
+    assert any(e["type"] == "validation_report" and e["report"]["rejected_count"] >= 2 for e in evs)
+    print("✅ 状态变更校验器防幻觉（同义词纠偏 / 虚空技能拦截 / 禁建新技能）测试通过")
+
+
+def test_dynamic_wiki_and_long_term_memory_retrieval_and_inspector():
+    from trpg import (
+        DefaultContextManager,
+        DefaultWorldStateProjector,
+        KeywordDynamicWikiRetriever,
+        KeywordLongTermMemoryRetriever,
+        MemoryEntry,
+    )
+    from writing_assistant import WikiPage, WorldWiki
+
+    wiki = WorldWiki(title="动态检索测试维基")
+    wiki.upsert_page(
+        WikiPage(
+            title="铁锚酒吧",
+            category="地点",
+            infobox={"region": "海港下城"},
+            content="海港下城最鱼龙混杂的旧酒馆，地下室暗藏走私密道。",
+            links=["独眼老周"],
+        )
+    )
+    wiki.upsert_page(
+        WikiPage(
+            title="独眼老周",
+            category="角色",
+            infobox={"affiliations": ["海港黑帮"]},
+            content="铁锚酒吧的酒保，知晓黑市暗号与走私船时刻表。",
+        )
+    )
+    wiki.upsert_page(
+        WikiPage(
+            title="远山冰原",
+            category="地点",
+            content="终年积雪的荒凉北方冰原，与海港无关。",
+        )
+    )
+
+    rs = get_ruleset("coc7")
+    state = SessionState(
+        title="海港迷雾",
+        ruleset="coc7",
+        secrets="绝密幕后黑手_XYZ_999",
+        dm_outline="第一幕秘密大纲_OUTLINE_888",
+        persona=Persona(name="周明远", description="记者", sheet=rs.default_sheet("周明远")),
+        wiki=wiki,
+        summary_upto=1,
+        messages=[
+            ChatMessage(name="DM", kind="dm", content="你在旧档案里记住了神秘黄铜钥匙与海港暗号。"),
+            ChatMessage(name="周明远", kind="user", content="我去铁锚酒吧打听黄铜钥匙的消息。"),
+        ],
+        memory_entries=[
+            MemoryEntry(
+                round_start=1,
+                round_end=1,
+                kind="clue",
+                content="黑市接头人曾提起黄铜钥匙可以打开铁锚酒吧地下室。",
+                entities=["铁锚酒吧", "黄铜钥匙"],
+                importance=0.9,
+            )
+        ],
+    )
+    # 故意制造 status 与 conditions 冲突以检验健康检查警告
+    state.variables["status"] = {"周明远": "死亡"}
+
+    cm = DefaultContextManager(
+        world_projector=DefaultWorldStateProjector(),
+        wiki_retriever=KeywordDynamicWikiRetriever(),
+        memory_retriever=KeywordLongTermMemoryRetriever(),
+        budget_chars=1800,
+    )
+    messages, report = cm.build_dm_context(state)
+    sys_text = messages[0]["content"]
+    assert "铁锚酒吧" in sys_text and "独眼老周" in sys_text, "动态 Wiki 应召回命中页并 1 跳扩展关联页"
+    assert "黄铜钥匙" in sys_text, "长期记忆应召回相关线索条目或折叠旧历史"
+    assert "绝密幕后黑手_XYZ_999" in sys_text, "发给 LLM 的原文必须保留私密设定"
+
+    # 检查器报告必须严格脱敏且检出状态不一致与预算裁剪警告
+    report_json = json.dumps(report.to_public_dict(), ensure_ascii=False)
+    assert "绝密幕后黑手_XYZ_999" not in report_json
+    assert "第一幕秘密大纲_OUTLINE_888" not in report_json
+    assert any("状态不一致" in w for w in report.warnings)
+    assert any(sec.redacted and "已脱敏" in sec.content for sec in report.sections)
+    print("✅ 动态 Wiki 检索（含 1 跳扩展）、长期记忆检索与上下文检查器脱敏测试通过")
+
+
+def test_pipeline_upgrade_hooks_pluggability():
+    from trpg import CompanionScheduler, TRPGPipeline
+
+    class _CustomSilentScheduler(CompanionScheduler):
+        def select_speakers(self, state, rng, parsed_input=None):
+            return []
+
+    pipe = TRPGPipeline.default()
+    pipe.scheduler = _CustomSilentScheduler()
+    state = _coc_state()
+    session = TRPGSession(state, FakeLLMClient(check_every=10), pipeline=pipe)
+    evs = _collect_play(session, {"type": "say", "text": "沈阿棠，快说话！"})
+    assert not any(e["type"] == "message" and e["message"]["kind"] == "character" for e in evs)
+    assert any(c["implementation"] == "_CustomSilentScheduler" for c in pipe.describe())
+    print("✅ 可插拔管道升级接口替换测试通过")
+
+
 # -------------------- Cyberpunk RED (lite) 测试 --------------------
 
 
@@ -1196,6 +1432,7 @@ def test_langgraph_spec_and_mermaid():
     spec = get_trpg_graph_spec()
     assert spec["engine"] == "langgraph"
     assert spec["phases"] == ["idle", "awaiting_roll", "ended"]
+    assert spec["gate_modes"] == ["soft", "strict"]
     gate_nodes = {g["node"] for g in spec["gates"]}
     assert gate_nodes == {
         "entry_gate",
@@ -1204,15 +1441,29 @@ def test_langgraph_spec_and_mermaid():
         "companion_schedule_gate",
     }
     assert gate_nodes <= set(spec["nodes"])
+    assert {"context_assemble", "validate_patch", "dismiss_checks"} <= set(spec["nodes"])
+    assert len(spec["components"]) == 8
+    comp_keys = {c["key"] for c in spec["components"]}
+    assert {
+        "input_classifier",
+        "world_projector",
+        "wiki_retriever",
+        "memory_retriever",
+        "memory_maintainer",
+        "context_manager",
+        "validator",
+        "scheduler",
+    } == comp_keys
     assert any(e["conditional"] for e in spec["edges"])
     for node_name in gate_nodes:
         assert node_name in spec["mermaid"]
-    print("✅ LangGraph 状态图拓扑导出与 Mermaid 可视化测试通过")
+    print("✅ LangGraph 状态图拓扑、8大可升级组件与 Mermaid 可视化测试通过")
 
 
 def test_langgraph_pending_check_and_duplicate_start_gates():
     fake = FakeLLMClient(check_every=1, chunk_size=8)
     state = _coc_state(auto_roll=False)
+    state.gate_mode = "strict"
     session = TRPGSession(state, fake, rng=random.Random(101))
 
     # 空检定门禁：无待检定时 roll 被拦截
@@ -1228,18 +1479,17 @@ def test_langgraph_pending_check_and_duplicate_start_gates():
     assert "companions_act" not in state.last_graph_trace
     assert state.round == 0
 
-    # 待检定挂起门禁：未掷骰前严禁 say / continue / speak / regenerate，且绝不调用 LLM
+    # 严格待检定挂起门禁：未掷骰前严禁 say / continue / speak，且绝不调用 LLM
     calls_before = len(fake.calls)
     for blocked_act in (
         {"type": "say", "text": "试图绕过检定继续走"},
         {"type": "continue"},
         {"type": "speak", "character": "沈阿棠"},
-        {"type": "regenerate"},
     ):
         ev_blk = _collect_play(session, blocked_act)
         assert any(
             e["type"] == "gate_blocked" and e["code"] == "pending_checks_locked" for e in ev_blk
-        ), f"动作 {blocked_act} 应被待检定门禁拦截"
+        ), f"动作 {blocked_act} 应被严格待检定门禁拦截"
     assert len(fake.calls) == calls_before, "门禁拦截后不应触发任何 LLM 调用"
     assert state.round == 0
 
@@ -1279,6 +1529,7 @@ def test_langgraph_pc_vital_ended_gate_reopen_and_undo():
             )
 
     state = _coc_state(auto_roll=False)
+    state.gate_mode = "strict"
     session = TRPGSession(state, _LethalDMClient(), rng=random.Random(202))
 
     ev_lethal = _collect_play(session, {"type": "say", "text": "我直视祭坛中央的裂隙。"})
@@ -1524,4 +1775,9 @@ if __name__ == "__main__":
     test_langgraph_pending_check_and_duplicate_start_gates()
     test_langgraph_pc_vital_ended_gate_reopen_and_undo()
     test_unified_character_library_and_multi_format_importers()
-    print("\n🎉 TRPG 新引擎测试全部通过（45/45）")
+    test_single_companion_no_forced_speech_and_cooldown()
+    test_soft_gates_and_ooc_correction_directives()
+    test_state_validator_anti_hallucination_skills()
+    test_dynamic_wiki_and_long_term_memory_retrieval_and_inspector()
+    test_pipeline_upgrade_hooks_pluggability()
+    print("\n🎉 TRPG 新引擎测试全部通过（50/50）")

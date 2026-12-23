@@ -1,0 +1,71 @@
+"""TRPG 可插拔架构管道包。"""
+
+from .context_manager import (
+    DEFAULT_CONTEXT_BUDGET,
+    DM_SYSTEM_PROMPT,
+    MAX_HISTORY_CHARS,
+    STATE_MARKER,
+    DefaultContextManager,
+    DefaultWorldStateProjector,
+)
+from .input_classifier import RuleBasedInputClassifier
+from .interfaces import (
+    CompanionScheduler,
+    ContextInspectionReport,
+    ContextManager,
+    ContextSection,
+    DynamicWikiRetriever,
+    InputClassifier,
+    LongTermMemoryRetriever,
+    MemoryMaintainer,
+    ParsedPlayerInput,
+    RetrievedMemory,
+    RetrievedWikiSnippet,
+    StateChangeValidator,
+    StructuredWorldView,
+    TRPGPipeline,
+    ValidationIssue,
+    ValidationReport,
+    WorldStateProjector,
+)
+from .retrievers import (
+    DefaultMemoryMaintainer,
+    KeywordDynamicWikiRetriever,
+    KeywordLongTermMemoryRetriever,
+    extract_terms,
+)
+from .scheduler import DefaultCompanionScheduler
+from .validator import DefaultStateChangeValidator
+
+__all__ = [
+    "TRPGPipeline",
+    "InputClassifier",
+    "WorldStateProjector",
+    "DynamicWikiRetriever",
+    "LongTermMemoryRetriever",
+    "MemoryMaintainer",
+    "ContextManager",
+    "StateChangeValidator",
+    "CompanionScheduler",
+    "ParsedPlayerInput",
+    "StructuredWorldView",
+    "RetrievedWikiSnippet",
+    "RetrievedMemory",
+    "ContextSection",
+    "ContextInspectionReport",
+    "ValidationIssue",
+    "ValidationReport",
+    "RuleBasedInputClassifier",
+    "DefaultWorldStateProjector",
+    "KeywordDynamicWikiRetriever",
+    "KeywordLongTermMemoryRetriever",
+    "DefaultMemoryMaintainer",
+    "DefaultContextManager",
+    "DefaultStateChangeValidator",
+    "DefaultCompanionScheduler",
+    "extract_terms",
+    "DM_SYSTEM_PROMPT",
+    "STATE_MARKER",
+    "MAX_HISTORY_CHARS",
+    "DEFAULT_CONTEXT_BUDGET",
+]

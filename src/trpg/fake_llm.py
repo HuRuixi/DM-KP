@@ -89,7 +89,7 @@ class FakeLLMClient:
 
         # 判断是否刚收到检定结果（后续演绎）
         recent_tail = user_text[-350:]
-        after_check = any(tag in recent_tail for tag in ("【系统】", "检定结果", "→ 成功", "→ 失败", "→ 大成功", "→ 大失败"))
+        after_check = any(tag in recent_tail for tag in ("检定结果", "理智检定", "→ 成功", "→ 失败", "→ 大成功", "→ 大失败"))
 
         if after_check:
             narration = (

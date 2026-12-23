@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import {
   getSession,
+  getSessionInspector,
   patchSession,
   rollDice,
   streamTurn,
@@ -12,6 +13,7 @@ import type {
   MessageKind,
   PublicSessionState,
   SSEEvent,
+  SessionInspectorResponse,
   SessionPatchRequest,
   TurnAction,
 } from '../api/types'
@@ -32,15 +34,19 @@ interface TabletopStore {
   isStreaming: boolean
   progressText: string
   error: string | null
+  notice: string | null
   wikiBadge: string | null
   lastRollId: string | null
+  inspector: SessionInspectorResponse | null
 
   loadSession: (sessionId: string) => Promise<void>
+  loadInspector: () => Promise<void>
   runAction: (action: TurnAction) => Promise<void>
   undo: () => Promise<void>
   freeRoll: (notation: string) => Promise<void>
   updateSettings: (patch: SessionPatchRequest) => Promise<void>
   clearError: () => void
+  clearNotice: () => void
   clearWikiBadge: () => void
 }
 
@@ -55,8 +61,10 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
   isStreaming: false,
   progressText: '',
   error: null,
+  notice: null,
   wikiBadge: null,
   lastRollId: null,
+  inspector: null,
 
   loadSession: async (sessionId: string) => {
     if (activeController) {
@@ -70,7 +78,9 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
       streaming: [],
       progressText: '',
       error: null,
+      notice: null,
       wikiBadge: null,
+      inspector: null,
     })
     try {
       const data = await getSession(sessionId)
@@ -87,6 +97,17 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
     }
   },
 
+  loadInspector: async () => {
+    const { sessionId } = get()
+    if (!sessionId) return
+    try {
+      const data = await getSessionInspector(sessionId)
+      set({ inspector: data })
+    } catch {
+      // 忽略检视面板后台加载错误，保留已有报告
+    }
+  },
+
   runAction: async (action: TurnAction) => {
     const { sessionId, isStreaming } = get()
     if (!sessionId || isStreaming) return
@@ -99,6 +120,7 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
       streaming: [],
       progressText: '',
       error: null,
+      notice: null,
     })
 
     const handleEvent = (ev: SSEEvent) => {
@@ -160,6 +182,27 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
           break
         case 'gate_blocked':
           set({ error: ev.message })
+          break
+        case 'gate_notice':
+          set({ notice: ev.message })
+          break
+        case 'context_inspected':
+          set((s) => ({
+            state: s.state ? { ...s.state, last_context_report: ev.report } : s.state,
+          }))
+          break
+        case 'validation_report':
+          set((s) => {
+            const parts: string[] = []
+            if (ev.report.corrected_count > 0) parts.push(`纠偏 ${ev.report.corrected_count} 项`)
+            if (ev.report.rejected_count > 0) parts.push(`拦截 ${ev.report.rejected_count} 项`)
+            if (ev.report.warning_count > 0) parts.push(`提醒 ${ev.report.warning_count} 项`)
+            const tip = parts.length > 0 ? `状态校验：${parts.join(' / ')}（详情见右侧「检视」面板）` : s.notice
+            return {
+              notice: tip,
+              state: s.state ? { ...s.state, last_validation_report: ev.report } : s.state,
+            }
+          })
           break
         case 'progress':
           set({ progressText: ev.text })
@@ -242,5 +285,6 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
   },
 
   clearError: () => set({ error: null }),
+  clearNotice: () => set({ notice: null }),
   clearWikiBadge: () => set({ wikiBadge: null }),
 }))

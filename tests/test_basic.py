@@ -1967,12 +1967,19 @@ def test_trpg_scheduler():
     speakers = [c.name for c in session._schedule()]
     assert "苏晚" in speakers and len(speakers) <= 3
 
-    # natural：无人点名且积极性全 0 → 兜底恰好 1 人
+    # natural：无人点名且积极性全 0 → 无强制兜底，自然静默返回空列表
     state2 = _trpg_state()
     state2.characters[0].talkativeness = 0.0
     state2.messages.append(ChatMessage(name="玩家", kind="user", content="前进吧"))
     session2 = TRPGSession(state2, client=None, rng=__import__("random").Random(1))
-    assert len(session2._schedule()) == 1
+    assert session2._schedule() == [], "无人点名且积极性全 0 时不应强制兜底发言"
+
+    # 单同伴未点名且积极性为 0 → 同样静默不刷屏
+    state_solo = _trpg_state(muted=["苏晚", "老猫"])
+    state_solo.characters[0].talkativeness = 0.0
+    state_solo.messages.append(ChatMessage(name="玩家", kind="user", content="我独自观察墙角。"))
+    session_solo = TRPGSession(state_solo, client=None, rng=__import__("random").Random(1))
+    assert session_solo._schedule() == [], "单同伴未点名且低积极性时不应强制发言"
 
     # 静音排除：list 策略不含静音角色
     state3 = _trpg_state(speaker_strategy="list", muted=["老猫"])

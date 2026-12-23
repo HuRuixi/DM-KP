@@ -1,7 +1,7 @@
 """克苏鲁的呼唤 7e（精简）规则集：百分骰技能、奖惩骰、理智检定与疯狂提示。"""
 
 import random
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from ..dice import eval_value_expr, max_value_expr, roll, roll_d100_bonus_penalty
 from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
@@ -44,6 +44,51 @@ _ATTR_ALIAS: Dict[str, str] = {
     "教育": "EDU",
     "幸运": "LUCK",
     "理智": "SAN",
+}
+
+# 常用技能同义词映射（防幻觉自动纠偏）
+_COC_SKILL_ALIASES: Dict[str, str] = {
+    "观察": "侦查",
+    "调查": "侦查",
+    "搜索": "侦查",
+    "察觉": "侦查",
+    "搜查": "侦查",
+    "听觉": "聆听",
+    "倾听": "聆听",
+    "偷听": "聆听",
+    "开锁": "锁匠",
+    "撬锁": "锁匠",
+    "医术": "医学",
+    "治疗": "急救",
+    "包扎": "急救",
+    "格斗": "斗殴",
+    "肉搏": "斗殴",
+    "徒手": "斗殴",
+    "交涉": "说服",
+    "游说": "说服",
+    "劝说": "说服",
+    "谈判": "说服",
+    "骗术": "话术",
+    "欺骗": "话术",
+    "欺瞒": "话术",
+    "隐匿": "潜行",
+    "潜伏": "潜行",
+    "跟踪": "潜行",
+    "枪械": "射击",
+    "手枪": "射击",
+    "步枪": "射击",
+    "开枪": "射击",
+    "图书馆": "图书馆使用",
+    "查资料": "图书馆使用",
+    "检索": "图书馆使用",
+    "心理": "心理学",
+    "洞察": "心理学",
+    "读心": "心理学",
+    "开车": "驾驶",
+    "神秘": "神秘学",
+    "神话": "克苏鲁神话",
+    "历史学": "历史",
+    "自然": "博物学",
 }
 
 _DIFFICULTY_LABEL = {
@@ -316,8 +361,31 @@ class CoC7Ruleset(Ruleset):
                 notes.append("单次 SAN 损失≥5，触发「临时疯狂」检定/症状提示")
         return "；".join(notes)
 
+    def valid_attributes(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        base = ["STR", "CON", "SIZ", "DEX", "APP", "INT", "POW", "EDU"]
+        if sheet is not None:
+            for k in sheet.attributes:
+                if k not in base:
+                    base.append(k)
+        return base
+
+    def valid_skills(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        merged = list(_COC_BASE_SKILLS.keys())
+        if sheet is not None:
+            for k in sheet.skills:
+                if k not in merged:
+                    merged.append(k)
+        return merged
+
+    def skill_aliases(self) -> Dict[str, str]:
+        return dict(_COC_SKILL_ALIASES)
+
+    def attribute_aliases(self) -> Dict[str, str]:
+        return {k: v for k, v in _ATTR_ALIAS.items() if v not in ("LUCK", "SAN")}
+
     # -------------------- Prompt 文本 --------------------
     def prompt_rules(self) -> str:
+        skill_list = "、".join(_COC_BASE_SKILLS.keys())
         return (
             "规则集：克苏鲁的呼唤 7e（精简）。"
             "核心判定为 d100 ≤ 目标值：困难=目标//2，极难=目标//5；1 为大成功，"
@@ -325,13 +393,15 @@ class CoC7Ruleset(Ruleset):
             "当角色进行有风险的调查、说服、潜行、闪避、战斗或直面不可名状事物时，"
             "请在 check_requests 中发起检定（技能/属性/幸运/理智）；"
             "理智检定设 kind='sanity' 并给出 dice='成功损失/失败损失'（如 '1/1d6' 或 '0/1d3'）。"
+            f"\n标准技能清单：{skill_list}。"
+            "\n硬性约束：发起技能检定时 target 必须从角色表已有技能或上述标准技能中选择，严禁凭空编造不存在的技能名。"
             "不要代替玩家掷骰。"
         )
 
     def sheet_summary(self, sheet: CharacterSheet) -> str:
         res_parts = [f"{k} {v.current}/{v.max}" for k, v in sheet.resources.items()]
         attr_parts = [f"{k}:{v}" for k, v in sheet.attributes.items()]
-        top_skills = sorted(sheet.skills.items(), key=lambda kv: -kv[1])[:8]
+        top_skills = sorted(sheet.skills.items(), key=lambda kv: -kv[1])[:16]
         skill_parts = [f"{k}:{v}" for k, v in top_skills]
         lines = [f"{sheet.name}｜" + " ".join(res_parts)]
         if attr_parts:

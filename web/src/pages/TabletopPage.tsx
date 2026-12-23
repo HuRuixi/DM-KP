@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import type { ChatMessage, CheckResult, SpeakerStrategy } from '../api/types'
+import type { ChatMessage, CheckResult, GateMode, SpeakerStrategy } from '../api/types'
 import { CheckCard } from '../components/CheckCard'
 import { Markdown } from '../components/Markdown'
 import { SheetView } from '../components/SheetEditor'
@@ -37,19 +37,24 @@ export default function TabletopPage() {
     isStreaming,
     progressText,
     error,
+    notice,
     wikiBadge,
     lastRollId,
+    inspector,
     loadSession,
+    loadInspector,
     runAction,
     undo,
     freeRoll,
     updateSettings,
     clearError,
+    clearNotice,
     clearWikiBadge,
   } = useTabletopStore()
 
   const [input, setInput] = useState('')
-  const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary'>('sheet')
+  const [oocMode, setOocMode] = useState(false)
+  const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary' | 'inspector'>('sheet')
   const [wikiOpen, setWikiOpen] = useState(false)
   const [mobileSideOpen, setMobileSideOpen] = useState(false)
   const [customDice, setCustomDice] = useState('1d20+3')
@@ -88,11 +93,21 @@ export default function TabletopPage() {
     }
   }, [messages.length, streaming, isStreaming, state?.pending_checks?.length])
 
+  useEffect(() => {
+    if (sideTab === 'inspector' && state?.session_id) {
+      loadInspector()
+    }
+  }, [sideTab, state?.session_id, state?.round, messages.length, loadInspector])
+
   const handleSend = () => {
     const text = input.trim()
     if (!text || isStreaming) return
     setInput('')
-    runAction({ type: 'say', text })
+    if (oocMode) {
+      runAction({ type: 'correct', text })
+    } else {
+      runAction({ type: 'say', text })
+    }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -151,9 +166,15 @@ export default function TabletopPage() {
   const gmTitle = formatGmTitle(state.ruleset)
   const pendingChecks = state.pending_checks ?? []
   const phase = state.phase ?? (pendingChecks.length > 0 ? 'awaiting_roll' : 'idle')
+  const gateMode: GateMode = state.gate_mode ?? 'soft'
+  const isStrictGate = gateMode === 'strict'
   const isRollLocked = phase === 'awaiting_roll' || pendingChecks.length > 0
   const isEndedLocked = phase === 'ended'
-  const isActionGateLocked = isRollLocked || isEndedLocked
+  // 软门禁默认不锁死输入；即使在严格门禁下，开启 OOC/修正模式仍可随时发送纠偏指令
+  const isActionGateLocked = isStrictGate && !oocMode && (isRollLocked || isEndedLocked)
+  const isRegularButtonLocked = isStrictGate && (isRollLocked || isEndedLocked)
+  const ctxReport = inspector?.context_report ?? state.last_context_report
+  const valReport = inspector?.validation_report ?? state.last_validation_report
   const suggestedActions = state.suggested_actions ?? []
   const companions = state.characters ?? []
   const mutedList = state.muted ?? []
@@ -170,16 +191,16 @@ export default function TabletopPage() {
               <span className="badge badge-accent">{formatRuleset(state.ruleset)}</span>
               <span className="badge">第 {state.round} 回合</span>
               {isEndedLocked ? (
-                <span className="badge badge-danger" title="终局门禁已锁定">
-                  🏁 终局门禁
+                <span className="badge badge-danger" title={isStrictGate ? '严格终局门禁锁定中' : '终局提示（软门禁可随时继续或修正）'}>
+                  🏁 {isStrictGate ? '终局锁定' : '终局阶段'}
                 </span>
               ) : isRollLocked ? (
-                <span className="badge badge-warning" title="LangGraph 待检定门禁锁定中">
-                  🔒 待掷骰门禁
+                <span className="badge badge-warning" title={isStrictGate ? '严格待掷骰门禁锁定中' : '有待检定（软门禁可随时继续或修正）'}>
+                  🎲 {isStrictGate ? '待掷骰锁定' : '待检定'}
                 </span>
               ) : (
-                <span className="badge badge-info" title="LangGraph 状态机就绪">
-                  ● 可行动
+                <span className="badge badge-info" title="状态机就绪">
+                  ● {isStrictGate ? '严格门禁' : '软门禁'}
                 </span>
               )}
             </div>
@@ -211,14 +232,22 @@ export default function TabletopPage() {
           </div>
         </div>
 
-        {/* 错误与 Wiki 更新提示 */}
-        {(error || wikiBadge) && (
+        {/* 错误、软门禁/校验提示与 Wiki 更新提示 */}
+        {(error || notice || wikiBadge) && (
           <div style={{ padding: '8px 20px 0' }} className="stack">
             {error && (
               <div className="alert alert-error">
                 <span>{error}</span>
                 <button type="button" className="btn btn-ghost btn-xs" onClick={clearError}>
                   关闭
+                </button>
+              </div>
+            )}
+            {notice && (
+              <div className="alert alert-warning">
+                <span>{notice}</span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={clearNotice}>
+                  知道了
                 </button>
               </div>
             )}
@@ -302,10 +331,16 @@ export default function TabletopPage() {
               }
 
               if (msg.kind === 'user') {
+                const isOoc = Boolean(msg.meta?.ooc)
                 return (
                   <article key={key} className="msg msg-user">
                     <div className="msg-speaker">
                       {msg.timestamp && <span>{formatShortTime(msg.timestamp)}</span>}
+                      {isOoc && (
+                        <span className="badge badge-warning" style={{ padding: '0 6px', fontSize: 10 }}>
+                          🛠️ 场外修正
+                        </span>
+                      )}
                       <span className="msg-speaker-name">{msg.name || state.persona.name}</span>
                     </div>
                     <div className="msg-body">{msg.content}</div>
@@ -388,20 +423,31 @@ export default function TabletopPage() {
         {/* 待检定横幅 */}
         {pendingChecks.length > 0 && (
           <div className="pending-banner">
-            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <strong style={{ fontSize: 13, color: '#fff' }}>
-                🎲 {gmTitle} 请求检定（{pendingChecks.length} 项）— 请掷骰以继续回合
+                🎲 {gmTitle} 请求检定（{pendingChecks.length} 项）— {isStrictGate ? '请掷骰或取消检定' : '可直接掷骰，也可跳过/发送修正'}
               </strong>
-              {pendingChecks.length > 1 && (
+              <div className="row" style={{ gap: 6 }}>
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-xs"
                   disabled={isStreaming}
-                  onClick={() => runAction({ type: 'roll' })}
+                  onClick={() => runAction({ type: 'dismiss_checks' })}
+                  title="跳过/取消当前挂起的检定"
                 >
-                  🎲 全部掷骰
+                  ✕ 跳过检定
                 </button>
-              )}
+                {pendingChecks.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={isStreaming}
+                    onClick={() => runAction({ type: 'roll' })}
+                  >
+                    🎲 全部掷骰
+                  </button>
+                )}
+              </div>
             </div>
             {pendingChecks.map((req) => (
               <div key={req.id} className="pending-item">
@@ -436,7 +482,7 @@ export default function TabletopPage() {
                   key={idx}
                   type="button"
                   className="chip"
-                  disabled={isStreaming || isActionGateLocked}
+                  disabled={isStreaming || isRegularButtonLocked}
                   onClick={() => runAction({ type: 'say', text: act })}
                 >
                   ✦ {act}
@@ -449,11 +495,11 @@ export default function TabletopPage() {
             <textarea
               className="composer-textarea"
               placeholder={
-                isEndedLocked
-                  ? '战役终局门禁已锁定，可点击上方「撤销」或「解除终局锁」...'
-                  : isRollLocked
-                    ? '待检定门禁锁定中：请先在上方点击 🎲 掷骰完成检定...'
-                    : `以「${state.persona.name}」的视角描述你的行动或对话（Enter 发送，Shift+Enter 换行）`
+                oocMode
+                  ? '输入场外修正指令（如：我没有这个技能，请改用侦查 / 刚才扣血有误请恢复 3 点 HP）...'
+                  : isActionGateLocked
+                    ? '严格门禁锁定中：可掷骰/解除锁定，或点击下方「🛠️ 修正/OOC」直接发送修正指令...'
+                    : `以「${state.persona.name}」视角描述行动，或以 /ooc 开头发送场外修正（Enter 发送）`
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -467,7 +513,7 @@ export default function TabletopPage() {
               disabled={isStreaming || isActionGateLocked || !input.trim()}
               onClick={handleSend}
             >
-              {isStreaming ? <span className="spinner" /> : '发送'}
+              {isStreaming ? <span className="spinner" /> : oocMode ? '发送修正' : '发送'}
             </button>
           </div>
 
@@ -475,8 +521,16 @@ export default function TabletopPage() {
             <div className="row-wrap" style={{ gap: 6 }}>
               <button
                 type="button"
+                className={`btn btn-xs${oocMode ? ' btn-primary' : ''}`}
+                onClick={() => setOocMode((v) => !v)}
+                title="开启后将输入作为场外（OOC）规则/技能/数值修正指令直接送交主持人，不受门禁拦截且同伴不打岔"
+              >
+                {oocMode ? '🛠️ 修正模式：开' : '🛠️ 修正/OOC'}
+              </button>
+              <button
+                type="button"
                 className="btn btn-xs"
-                disabled={isStreaming || isActionGateLocked}
+                disabled={isStreaming || isRegularButtonLocked}
                 onClick={() => runAction({ type: 'continue' })}
                 title="让 DM 继续推进剧情"
               >
@@ -485,7 +539,7 @@ export default function TabletopPage() {
               <button
                 type="button"
                 className="btn btn-xs"
-                disabled={isStreaming || isActionGateLocked || messages.length === 0}
+                disabled={isStreaming || messages.length === 0}
                 onClick={() => runAction({ type: 'regenerate' })}
                 title="重新生成最后一条回复"
               >
@@ -537,6 +591,13 @@ export default function TabletopPage() {
             onClick={() => setSideTab('summary')}
           >
             摘要
+          </button>
+          <button
+            type="button"
+            className={`tab-btn${sideTab === 'inspector' ? ' active' : ''}`}
+            onClick={() => setSideTab('inspector')}
+          >
+            检视
           </button>
         </div>
 
@@ -707,6 +768,176 @@ export default function TabletopPage() {
                   {state.scenario || '无'}
                 </div>
               </div>
+            </div>
+          )}
+
+          {sideTab === 'inspector' && (
+            <div className="stack" style={{ fontSize: 12 }}>
+              <div className="field">
+                <label className="field-label">门禁策略</label>
+                <select
+                  className="select input-sm"
+                  value={gateMode}
+                  onChange={(e) => updateSettings({ gate_mode: e.target.value as GateMode })}
+                >
+                  <option value="soft">软门禁（推荐：提醒不死锁，随时可继续/修正）</option>
+                  <option value="strict">严格门禁（待检定/终局强制锁定，修正指令仍通行）</option>
+                </select>
+              </div>
+
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <strong style={{ fontSize: 12.5 }}>上下文检查器</strong>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => loadInspector()}
+                  >
+                    刷新
+                  </button>
+                </div>
+                {ctxReport && typeof ctxReport.total_chars === 'number' ? (
+                  <>
+                    <div className="row-wrap" style={{ gap: 6 }}>
+                      <span className="badge mono">
+                        {ctxReport.total_chars} / {ctxReport.budget_chars} 字
+                      </span>
+                      <span className="badge mono">≈{ctxReport.estimated_tokens} tok</span>
+                      <span className="badge">意图：{ctxReport.intent}</span>
+                    </div>
+                    {ctxReport.retrieved_wiki_titles && ctxReport.retrieved_wiki_titles.length > 0 && (
+                      <div style={{ color: 'var(--text-secondary)' }}>
+                        动态 Wiki 召回：{ctxReport.retrieved_wiki_titles.join('、')}
+                      </div>
+                    )}
+                    <div style={{ color: 'var(--text-secondary)' }}>
+                      长期记忆召回：{ctxReport.retrieved_memory_count ?? 0} 条｜近期消息：{ctxReport.recent_message_count ?? 0} 条
+                    </div>
+                    {ctxReport.warnings && ctxReport.warnings.length > 0 && (
+                      <div className="stack" style={{ gap: 4 }}>
+                        {ctxReport.warnings.map((w, i) => (
+                          <div key={i} className="alert alert-warning" style={{ padding: '4px 8px', fontSize: 11.5 }}>
+                            {w}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {ctxReport.sections && ctxReport.sections.length > 0 && (
+                      <div className="stack" style={{ gap: 3 }}>
+                        {ctxReport.sections.map((sec) => (
+                          <div
+                            key={sec.key}
+                            className="row"
+                            style={{
+                              justifyContent: 'space-between',
+                              padding: '3px 6px',
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'rgba(255,255,255,0.03)',
+                              fontSize: 11,
+                            }}
+                          >
+                            <span>
+                              {sec.title}
+                              {sec.redacted ? ' 🔒' : ''}
+                              {sec.truncated ? ' ✂' : ''}
+                            </span>
+                            <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                              P{sec.priority} · {sec.chars}字
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="field-hint">发送一次回合或点击「刷新」查看上下文报告。</div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <strong style={{ fontSize: 12.5 }}>状态变更校验（防幻觉）</strong>
+                {valReport && typeof valReport.issue_count === 'number' ? (
+                  valReport.issue_count === 0 ? (
+                    <div className="badge badge-success" style={{ alignSelf: 'flex-start' }}>
+                      ✓ 最近一轮无幻觉技能或非法变更
+                    </div>
+                  ) : (
+                    <div className="stack" style={{ gap: 4 }}>
+                      <div className="row-wrap" style={{ gap: 6 }}>
+                        <span className="badge badge-warning">纠偏 {valReport.corrected_count ?? 0}</span>
+                        <span className="badge badge-danger">拦截 {valReport.rejected_count ?? 0}</span>
+                        <span className="badge">提醒 {valReport.warning_count ?? 0}</span>
+                      </div>
+                      {(valReport.issues ?? []).map((iss, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            fontSize: 11.5,
+                            padding: '4px 6px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'rgba(255,255,255,0.04)',
+                            color: iss.severity === 'rejected' ? '#fca5a5' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {iss.message}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : (
+                  <div className="field-hint">暂无校验记录。</div>
+                )}
+              </div>
+
+              {(inspector?.graph_trace ?? state.last_graph_trace ?? []).length > 0 && (
+                <div>
+                  <div className="panel-title">最近执行轨迹</div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
+                    {(inspector?.graph_trace ?? state.last_graph_trace ?? []).join(' → ')}
+                  </div>
+                </div>
+              )}
+
+              {inspector && inspector.recent_memories.length > 0 && (
+                <div>
+                  <div className="panel-title">长期记忆库（{inspector.memory_count}）</div>
+                  <div className="stack" style={{ gap: 4 }}>
+                    {inspector.recent_memories.slice(-5).reverse().map((m) => (
+                      <div
+                        key={m.id}
+                        style={{
+                          fontSize: 11,
+                          padding: '4px 6px',
+                          background: 'var(--bg-elevated)',
+                          borderRadius: 'var(--radius-sm)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <span className="badge" style={{ fontSize: 10, padding: '0 4px', marginRight: 6 }}>
+                          {m.kind}
+                        </span>
+                        {m.content}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

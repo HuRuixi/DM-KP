@@ -16,6 +16,7 @@ import type {
   RulesetInfo,
   SSEEvent,
   SessionDetailResponse,
+  SessionInspectorResponse,
   SessionPatchRequest,
   SessionSummary,
   TurnAction,
@@ -119,6 +120,9 @@ export const undoSession = (sessionId: string) =>
   request<UndoResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/undo`, {
     method: 'POST',
   })
+
+export const getSessionInspector = (sessionId: string) =>
+  request<SessionInspectorResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/inspector`)
 
 export const rollDice = (sessionId: string, notation: string) =>
   request<DiceRollResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/dice`, {

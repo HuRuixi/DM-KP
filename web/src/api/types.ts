@@ -53,6 +53,74 @@ export interface Persona {
 
 export type CharacterKind = 'pc' | 'companion' | 'npc' | 'any'
 export type SessionPhase = 'idle' | 'awaiting_roll' | 'ended'
+export type GateMode = 'soft' | 'strict'
+
+export interface ContextSectionMeta {
+  key: string
+  title: string
+  role: 'system' | 'user'
+  content: string
+  chars: number
+  priority: number
+  truncated?: boolean
+  redacted?: boolean
+  source?: string
+}
+
+export interface ContextInspectionReport {
+  total_chars: number
+  estimated_tokens: number
+  budget_chars: number
+  sections: ContextSectionMeta[]
+  warnings: string[]
+  retrieved_wiki_titles: string[]
+  retrieved_memory_count: number
+  recent_message_count: number
+  intent: string
+  trimmed_sections: string[]
+}
+
+export interface ValidationIssueItem {
+  category: 'check_request' | 'sheet_change' | 'state_change' | 'scene'
+  severity: 'corrected' | 'rejected' | 'warning'
+  message: string
+  original?: unknown
+  normalized?: unknown
+}
+
+export interface ValidationReport {
+  issue_count: number
+  corrected_count: number
+  rejected_count: number
+  warning_count: number
+  valid_check_count: number
+  valid_sheet_change_count: number
+  valid_state_change_count: number
+  issues: ValidationIssueItem[]
+}
+
+export interface MemoryEntryItem {
+  id: string
+  round_start: number
+  round_end: number
+  kind: 'summary' | 'fact' | 'event' | 'clue' | 'correction' | 'check'
+  content: string
+  entities: string[]
+  keywords: string[]
+  importance: number
+  created_at: string
+}
+
+export interface SessionInspectorResponse {
+  session_id: string
+  gate_mode: GateMode
+  phase: SessionPhase
+  graph_trace: string[]
+  context_report: ContextInspectionReport
+  validation_report: Partial<ValidationReport>
+  memory_count: number
+  recent_memories: MemoryEntryItem[]
+}
 
 export interface CharacterCard {
   id?: string
@@ -142,8 +210,11 @@ export interface PublicSessionState {
   summary_upto: number
   prep_done?: boolean
   phase?: SessionPhase
+  gate_mode?: GateMode
   ended_reason?: string
   last_graph_trace?: string[]
+  last_context_report?: Partial<ContextInspectionReport>
+  last_validation_report?: Partial<ValidationReport>
   scene: SceneInfo
   pending_checks: CheckRequest[]
   auto_roll: boolean
@@ -218,6 +289,7 @@ export interface CreateSessionRequest {
   save_persona_to_library?: boolean
   companions?: (string | CharacterCard)[]
   speaker_strategy?: SpeakerStrategy
+  gate_mode?: GateMode
   auto_roll?: boolean
   seed_wiki?: boolean
   import_work_id?: string
@@ -236,6 +308,7 @@ export interface SessionDetailResponse {
 export interface SessionPatchRequest {
   title?: string
   speaker_strategy?: SpeakerStrategy
+  gate_mode?: GateMode
   auto_roll?: boolean
   muted?: string[]
   wiki_maintain_interval?: number
@@ -246,6 +319,8 @@ export interface SessionPatchRequest {
 export type TurnAction =
   | { type: 'start'; force?: boolean }
   | { type: 'say'; text: string }
+  | { type: 'correct'; text: string }
+  | { type: 'dismiss_checks' }
   | { type: 'continue' }
   | { type: 'roll'; check_ids?: string[] }
   | { type: 'regenerate' }
@@ -258,7 +333,10 @@ export type SSEEvent =
   | { type: 'message'; message: ChatMessage }
   | { type: 'check_result'; result: CheckResult }
   | { type: 'check_required'; checks: CheckRequest[] }
-  | { type: 'gate_blocked'; code: string; action: string; phase: SessionPhase; message: string }
+  | { type: 'gate_blocked'; code: string; action: string; phase: SessionPhase; gate_mode?: GateMode; message: string }
+  | { type: 'gate_notice'; code: string; phase: SessionPhase; gate_mode?: GateMode; message: string }
+  | { type: 'context_inspected'; report: ContextInspectionReport }
+  | { type: 'validation_report'; report: ValidationReport }
   | { type: 'progress'; text: string }
   | { type: 'state'; state: PublicSessionState }
   | { type: 'wiki_updated'; changed: number; deleted: number }

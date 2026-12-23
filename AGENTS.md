@@ -51,12 +51,12 @@ cd web && npm run dev                                         # 前端热更新�
 streamlit run app.py                                          # 保留的原写作助理 Streamlit GUI
 streamlit run trpg_app.py                                     # 保留的原 TRPG Streamlit GUI
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_basic.py        # 82 个基础回归测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 45 个 TRPG 引擎/规则/LangGraph门禁/统一角色导入测试
-PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 11 个 FastAPI/SSE/预埋Wiki/统一角色库集成测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_trpg_engine.py  # 50 个 TRPG 引擎/规则/软硬门禁/防幻觉/动态检索/角色导入测试
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_server.py       # 11 个 FastAPI/SSE/检视器/预埋Wiki/统一角色库集成测试
 PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe tests/test_studio_api.py   # 10 个 Studio API 测试
 ```
 
-- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **148 个测试用例**，全部无需 API Key 或外网。
+- 全部 4 个测试脚本均通过 `__main__` 直接运行（非 pytest），合计 **153 个测试用例**，全部无需 API Key 或外网。
 - Windows 控制台默认 GBK 编码时，测试输出中的 emoji（✅🎉）会触发 `UnicodeEncodeError`——需 `PYTHONIOENCODING=utf-8` 运行。
 - `启动跑团平台.bat` 为 Windows 一键启动脚本（自动构建缺失的 `web/dist` 并拉起 `python -m server`）。
 - `probe_issue.py` 是一次性调试探针脚本（需要 API Key），非测试。
@@ -94,8 +94,9 @@ src/writing_assistant/      # 核心包（__init__.py 汇总导出全部公开�
 ├── docx_io.py              # DocxIO：.docx 读写静态方法
 ├── search_tool.py          # WebSearchTool：DuckDuckGo 搜索，search_multiple 线程池并发（max_workers 上限 8）
 src/trpg/                   # TRPG 并行系统包（__init__.py 汇总导出）
-├── models.py               # CharacterCard(统一角色)/Persona/CharacterSheet/CheckRequest/CheckResult/SessionPatch/SessionState(含phase门禁)
-├── graph.py                # LangGraph 跑团状态图（17 节点、4 重门禁与条件路由 + Mermaid 导出）
+├── models.py               # CharacterCard(统一角色)/Persona/CharacterSheet/MemoryEntry/GateMode/CheckRequest/CheckResult/SessionPatch/SessionState
+├── pipeline/               # 可插拔架构管道（interfaces / input_classifier / retrievers / context_manager / validator / scheduler）
+├── graph.py                # LangGraph 跑团状态图（22 节点、软/硬门禁与 OOC 修正穿透 + Mermaid 与组件清单导出）
 ├── characters.py           # CharacterLibrary 统一角色库、跨模块互转与多格式角色导入器（ST JSON/PNG、.st 骰娘串、MD、Wiki、锻造）
 ├── dice.py                 # 骰子引擎（1d4~1d100 + 奖惩骰/留高低/表达式求值）
 ├── rules/                  # 可插拔规则集（base.py / coc7.py / dnd5e.py / cpred.py / freeform.py / __init__.py）
@@ -126,8 +127,8 @@ data/styles/                # 已蒸馏的写作风格 skill JSON（运行时产
 outputs/                    # 生成结果与记忆文件输出目录（运行时产物）
 tests/
 ├── test_basic.py           # 基础测试脚本（82 个测试函数，无 LLM 依赖）
-├── test_trpg_engine.py     # TRPG 引擎/规则集/LangGraph门禁/统一角色导入测试（45 个）
-├── test_server.py          # FastAPI/SSE/并发锁/脱敏/统一角色库集成测试（11 个）
+├── test_trpg_engine.py     # TRPG 引擎/规则集/软硬门禁/防幻觉/动态检索/调度/统一角色导入测试（50 个）
+├── test_server.py          # FastAPI/SSE/并发锁/脱敏/检视器/统一角色库集成测试（11 个）
 └── test_studio_api.py      # 写作工坊 Studio API 测试（10 个）
 ```
 

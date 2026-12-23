@@ -64,6 +64,64 @@ _SKILL_STAT: Dict[str, str] = {
     "赛博科技": "TECH",
 }
 
+_CPRED_SKILL_ALIASES: Dict[str, str] = {
+    "侦查": "感知",
+    "察觉": "感知",
+    "观察": "感知",
+    "搜索": "感知",
+    "搜查": "感知",
+    "潜行": "隐匿",
+    "潜伏": "隐匿",
+    "闪避": "躲避",
+    "黑客": "电子安防",
+    "骇入": "电子安防",
+    "黑入": "电子安防",
+    "黑客入侵": "电子安防",
+    "网络侵入": "电子安防",
+    "网络入侵": "电子安防",
+    "入侵": "电子安防",
+    "破解": "电子安防",
+    "解码": "电子安防",
+    "射击": "手枪",
+    "枪械": "手枪",
+    "步枪": "长枪",
+    "狙击": "长枪",
+    "近战": "近战武器",
+    "刀剑": "近战武器",
+    "肉搏": "格斗",
+    "拳击": "格斗",
+    "洞察": "人性洞察",
+    "心理学": "人性洞察",
+    "读心": "人性洞察",
+    "医疗": "急救",
+    "治疗": "急救",
+    "医术": "急救",
+    "修理": "基础科技",
+    "维修": "基础科技",
+    "机械": "基础科技",
+    "工程": "基础科技",
+    "义体": "赛博科技",
+    "义体维修": "赛博科技",
+    "话术": "交谈",
+    "社交": "交谈",
+    "聊天": "交谈",
+    "游说": "说服",
+    "劝说": "说服",
+    "交涉": "说服",
+    "调查": "推理",
+    "搜证": "推理",
+    "分析": "推理",
+    "图书馆": "图书馆检索",
+    "查资料": "图书馆检索",
+    "检索": "图书馆检索",
+    "街头": "街头智慧",
+    "门道": "街头智慧",
+    "开锁术": "开锁",
+    "撬锁": "开锁",
+    "开车": "驾驶",
+    "飙车": "驾驶",
+}
+
 _BASIC_SKILLS: Tuple[str, ...] = (
     "感知", "躲避", "运动", "格斗", "专注", "交谈",
     "教育", "人性洞察", "本地通", "说服", "隐匿",
@@ -478,8 +536,31 @@ class CyberpunkRedRuleset(Ruleset):
 
         return "；".join(notes)
 
+    def valid_attributes(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        base = list(_STATS)
+        if sheet is not None:
+            for k in sheet.attributes:
+                if k not in base:
+                    base.append(k)
+        return base
+
+    def valid_skills(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        merged = list(_SKILL_STAT.keys())
+        if sheet is not None:
+            for k in sheet.skills:
+                if k not in merged:
+                    merged.append(k)
+        return merged
+
+    def skill_aliases(self) -> Dict[str, str]:
+        return dict(_CPRED_SKILL_ALIASES)
+
+    def attribute_aliases(self) -> Dict[str, str]:
+        return dict(_ATTR_ALIAS)
+
     # -------------------- Prompt 文本 --------------------
     def prompt_rules(self) -> str:
+        skill_list = "、".join(_SKILL_STAT.keys())
         return (
             "规则集：赛博朋克 RED（精简）。"
             "核心检定为 1d10 + 属性 + 技能等级 + 修正 + 伤势惩罚 vs DV，**必须严格大于 DV 才算成功**（平手失败）。"
@@ -489,7 +570,10 @@ class CyberpunkRedRuleset(Ruleset):
             "死亡豁免用 kind='save' 且 target='死亡豁免'（d10 + 死亡豁免惩罚 < BODY 为挺过，自然 10 必败；每次存活后由你在 sheet_changes 中将「死亡豁免惩罚」+1，失败后才标记状态「死亡」）。"
             "攻击用 kind='attack'（dc 为距离 DV，通常 13–20），伤害用 kind='damage' 与 dice 表达式（如 '2d6'，≥2 个 6 点触发重创 +5 伤害；护甲 SP 扣减与击穿后 SP-1 由你在 sheet_changes 中结算）。"
             "人性流失（安装义体或目击惨剧）用 kind='sanity' 并给出 dice（如 '2d6'）。"
-            "优势/劣势分别以 ±2 修正结算。不要代替玩家掷骰。"
+            "优势/劣势分别以 ±2 修正结算。"
+            f"\n标准技能清单：{skill_list}。"
+            "\n硬性约束：发起技能检定时 target 必须从角色表已有技能或上述标准技能中选择，严禁凭空编造不存在的技能名。"
+            "不要代替玩家掷骰。"
         )
 
     def sheet_summary(self, sheet: CharacterSheet) -> str:
@@ -499,6 +583,10 @@ class CyberpunkRedRuleset(Ruleset):
         lines = [f"{sheet.name}｜" + " ".join(res_parts + der_parts)]
         if attr_parts:
             lines.append("  属性：" + " ".join(attr_parts))
+        trained = [(k, v) for k, v in sheet.skills.items() if v > 0]
+        if trained:
+            trained.sort(key=lambda kv: (-kv[1], kv[0]))
+            lines.append("  已训技能：" + " ".join(f"{k}:{v}" for k, v in trained))
         if sheet.conditions:
             lines.append("  状态：" + "、".join(sheet.conditions))
         if sheet.inventory:

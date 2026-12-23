@@ -22,6 +22,12 @@ from .models import (
     SheetChange,
 )
 from .preset_wikis import build_world_wiki_from_preset, default_preset_for_ruleset
+from .pipeline import (
+    ContextInspectionReport,
+    ParsedPlayerInput,
+    TRPGPipeline,
+    ValidationReport,
+)
 from .prompts import _substitute, build_prep_messages, build_summary_messages
 from .rules import get_ruleset
 
@@ -66,9 +72,11 @@ class TRPGSession:
         client: DeepSeekClient,
         wiki_agent: Optional[WorldWikiAgent] = None,
         rng: Optional[random.Random] = None,
+        pipeline: Optional[TRPGPipeline] = None,
     ):
         self.state = state
         self.client = client
+        self.pipeline = pipeline or TRPGPipeline.default()
         self.dm = DMAgent(client)
         self.character_agent = CharacterAgent(client)
         self.wiki_agent = wiki_agent  # 增量维护用；为 None 时跳过自动维护
@@ -221,12 +229,59 @@ class TRPGSession:
         )
         return result, msg
 
-    def _stream_dm_turn(self) -> Iterator[Dict[str, Any]]:
-        """内部辅助：流式调用 DM，产出 message_start / token* / message，并返回最后的 SessionPatch。"""
+    def _assemble_dm_context(
+        self,
+        parsed_input: Optional[ParsedPlayerInput] = None,
+    ) -> Tuple[List[Dict[str, str]], ContextInspectionReport]:
+        """汇聚各路输入并执行上下文预算控制与健康检查（报告已脱敏）。"""
+        messages, report = self.pipeline.context_manager.build_dm_context(
+            self.state, parsed_input=parsed_input
+        )
+        self.state.last_context_report = report.to_public_dict()
+        return messages, report
+
+    def inspect_context(self, query: str = "") -> Dict[str, Any]:
+        """即时运行上下文检查器并返回脱敏报告字典（不调用 LLM）。"""
+        report = self.pipeline.context_manager.inspect(self.state, query=query)
+        return report.to_public_dict()
+
+    def _validate_and_apply_patch(
+        self,
+        patch: SessionPatch,
+        parsed_input: Optional[ParsedPlayerInput] = None,
+    ) -> Tuple[SessionPatch, ValidationReport, List[ChatMessage]]:
+        """经状态变更校验器净化 DM 候选补丁后，再确定性写入正式世界状态。"""
+        vrep = self.pipeline.validator.validate_patch(
+            self.state, patch, parsed_input=parsed_input
+        )
+        self.state.last_validation_report = vrep.to_public_dict()
+        validated_patch = SessionPatch(
+            narration=patch.narration,
+            state_changes=vrep.valid_state_changes,
+            sheet_changes=vrep.valid_sheet_changes,
+            check_requests=vrep.valid_checks,
+            suggested_actions=patch.suggested_actions,
+            scene=vrep.valid_scene,
+            wiki_notes=patch.wiki_notes,
+        )
+        sys_msgs = self._apply_patch_meta(validated_patch)
+        if vrep.issues:
+            note = self.add_system_note(
+                "状态校验｜" + "；".join(vrep.summary_lines()),
+                meta={"validation": vrep.to_public_dict()},
+            )
+            sys_msgs.append(note)
+        return validated_patch, vrep, sys_msgs
+
+    def _stream_dm_raw(
+        self,
+        messages: Optional[List[Dict[str, str]]] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """流式调用 DM 产出旁白消息与候选 SessionPatch（不直接写世界状态）。"""
         msg = ChatMessage(name="DM", kind="dm", content="")
         yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
         patch: Optional[SessionPatch] = None
-        for kind, payload in self.dm.narrate_stream(self.state):
+        for kind, payload in self.dm.narrate_stream(self.state, messages=messages):
             if kind == "token":
                 yield {"type": "token", "id": msg.id, "text": payload}
             elif kind == "patch":
@@ -236,9 +291,36 @@ class TRPGSession:
         msg.content = patch.narration
         self.state.messages.append(msg)
         yield {"type": "message", "message": msg.model_dump()}
-        for sys_msg in self._apply_patch_meta(patch):
-            yield {"type": "message", "message": sys_msg.model_dump()}
         return patch
+
+    def _stream_dm_turn(
+        self,
+        messages: Optional[List[Dict[str, str]]] = None,
+        parsed_input: Optional[ParsedPlayerInput] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """兼容封装：装配上下文 -> 流式 DM -> 状态变更校验与写入。"""
+        prompt_msgs = messages
+        if prompt_msgs is None:
+            prompt_msgs, report = self._assemble_dm_context(parsed_input=parsed_input)
+            yield {"type": "context_inspected", "report": report.to_public_dict()}
+        patch: Optional[SessionPatch] = None
+        gen = self._stream_dm_raw(messages=prompt_msgs)
+        while True:
+            try:
+                yield next(gen)
+            except StopIteration as stop:
+                patch = stop.value
+                break
+        if patch is None:
+            patch = SessionPatch(narration="（DM 陷入了沉思……）")
+        validated_patch, vrep, sys_msgs = self._validate_and_apply_patch(
+            patch, parsed_input=parsed_input
+        )
+        if vrep.issues:
+            yield {"type": "validation_report", "report": vrep.to_public_dict()}
+        for sys_msg in sys_msgs:
+            yield {"type": "message", "message": sys_msg.model_dump()}
+        return validated_patch
 
     def _handle_dm_with_checks(self, allow_checks: bool = True) -> Iterator[Dict[str, Any]]:
         """执行一次 DM 流式输出 + 检定分发；若挂起玩家检定则返回 True（暂停本回合）。"""
@@ -410,7 +492,7 @@ class TRPGSession:
     def play(self, action: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         """统一回合入口，经编译后的 LangGraph 状态图（含门禁与条件路由）流式产出 SSE 事件。
 
-        action: {"type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen", ...}
+        action: {"type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen"|"correct"|"dismiss_checks", ...}
         """
         yield from run_trpg_turn(self, action)
 
@@ -455,78 +537,29 @@ class TRPGSession:
             return True
         return False
 
-    def _schedule(self) -> List[CharacterCard]:
-        """决定本轮发言的角色列表（排除静音与死亡角色）。"""
-        active = [
-            c
-            for c in self.state.characters
-            if c.name not in self.state.muted and not self._is_dead(c)
-        ]
-        if not active:
-            return []
-        strategy = self.state.speaker_strategy
-
-        if strategy == "list":
-            return active[: self.MAX_SPEAKERS_PER_ROUND]
-
-        if strategy == "pooled":
-            recent = {
-                m.name
-                for m in self.state.messages[-len(active) :]
-                if m.kind == "character"
-            }
-            pool = [c for c in active if c.name not in recent] or active
-            return [self.rng.choice(pool)]
-
-        # natural：点名（最近消息文本含角色名）> talkativeness 掷骰 > 兜底随机 1 人
-        last_text = " ".join(m.content for m in self.state.messages[-3:])
-        speakers = [c for c in active if c.name and c.name in last_text]
-        for c in active:
-            if c not in speakers and self.rng.random() < c.talkativeness:
-                speakers.append(c)
-        if not speakers:
-            speakers = [self.rng.choice(active)]
-        return speakers[: self.MAX_SPEAKERS_PER_ROUND]
+    def _schedule(self, parsed_input: Optional[ParsedPlayerInput] = None) -> List[CharacterCard]:
+        """委托可插拔 CompanionScheduler 决定本轮发言角色列表（允许空列表自然静默）。"""
+        return self.pipeline.scheduler.select_speakers(
+            self.state, self.rng, parsed_input=parsed_input
+        )
 
     # -------------------- 回合收尾：wiki 维护与滚动摘要 --------------------
     def _maybe_fold_summary(self) -> bool:
-        """未摘要历史超过 SUMMARY_FOLD_THRESHOLD 字时折叠旧消息到 state.summary。"""
-        upto = max(0, min(self.state.summary_upto, len(self.state.messages)))
-        unsummarized = self.state.messages[upto:]
-        total_chars = sum(len(m.content) for m in unsummarized)
-        if total_chars <= self.SUMMARY_FOLD_THRESHOLD:
-            return False
-        if len(unsummarized) <= self.SUMMARY_KEEP_RECENT:
-            return False
-        cut = len(self.state.messages) - self.SUMMARY_KEEP_RECENT
-        to_fold = self.state.messages[upto:cut]
-        if not to_fold:
-            return False
-        try:
-            prompt = build_summary_messages(self.state.summary, to_fold)
-            new_summary = self.client.chat_completion(messages=prompt, temperature=0.3).strip()
-            if new_summary:
-                self.state.summary = new_summary
-                self.state.summary_upto = cut
-                return True
-        except Exception:
-            return False
+        """兼容方法：调用记忆维护器执行滚动摘要折叠。"""
+        maintainer = self.pipeline.memory_maintainer
+        if hasattr(maintainer, "_maybe_fold_summary"):
+            return bool(maintainer._maybe_fold_summary(self))
         return False
 
-    def _end_round_events(self) -> Iterator[Dict[str, Any]]:
-        self.state.round += 1
-        interval = max(1, self.state.wiki_maintain_interval)
-        if (
-            self.wiki_agent is not None
-            and self.state.wiki is not None
-            and self.state.round % interval == 0
-        ):
-            changed, deleted = self.maintain_wiki()
-            if changed or deleted:
-                yield {"type": "wiki_updated", "changed": changed, "deleted": deleted}
-
-        if self._maybe_fold_summary():
-            yield {"type": "progress", "text": "已将较早对话折叠进剧情摘要。"}
+    def _end_round_events(
+        self,
+        patch: Optional[SessionPatch] = None,
+        parsed_input: Optional[ParsedPlayerInput] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        self.pipeline.memory_maintainer.record_turn(
+            self.state, patch=patch, parsed_input=parsed_input
+        )
+        yield from self.pipeline.memory_maintainer.maintain_round(self)
 
     def _end_round(self) -> None:
         for _ in self._end_round_events():

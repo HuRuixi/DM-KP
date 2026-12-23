@@ -96,13 +96,17 @@ class FreeformRuleset(Ruleset):
             detail=f"{req.actor} {target_name}（DC {dc}）：{roll_desc}{mod_str}={total} → {label}",
         )
 
+    def is_open_skill_system(self) -> bool:
+        """自由跑团允许按叙事动态创建任意技能名。"""
+        return True
+
     def apply_change(
         self,
         sheet: CharacterSheet,
         change: SheetChange,
         rng: Optional[random.Random] = None,
     ) -> str:
-        desc, res_key, _ = apply_generic_change(sheet, change, rng=rng)
+        desc, res_key, _ = apply_generic_change(sheet, change, rng=rng, allow_new_skill=True)
         if not desc:
             return ""
         notes = [desc]

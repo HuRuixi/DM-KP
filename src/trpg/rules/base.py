@@ -1,8 +1,9 @@
 """可插拔规则集抽象基类与通用变更辅助函数。"""
 
+import difflib
 import random
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
 from ..dice import eval_value_expr
 from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
@@ -31,10 +32,12 @@ def apply_generic_change(
     sheet: CharacterSheet,
     change: SheetChange,
     rng: Optional[random.Random] = None,
+    allow_new_skill: bool = False,
 ) -> tuple[str, Optional[str], int]:
     """将 SheetChange 应用到角色表的通用逻辑。
 
     返回 (变更描述, 命中的资源键或 None, 实际数值变化 delta)。
+    allow_new_skill=False 时拒绝在封闭技能规则集下凭空新建技能键。
     """
     stat = change.stat.strip()
     val_str = str(change.value).strip()
@@ -112,8 +115,10 @@ def apply_generic_change(
         sheet.derived[der_key] = max(0, new_val)
         return f"{der_key} {old}→{sheet.derived[der_key]}", None, sheet.derived[der_key] - old
 
-    # 技能（已存在或新建）
+    # 技能（已存在，或开放技能系统下允许新建）
     skill_key = _find_key_case_insensitive(sheet.skills, stat)
+    if skill_key is None and not allow_new_skill:
+        return "", None, 0
     key = skill_key or stat
     old = sheet.skills.get(key, 0)
     new_val = num if change.op == "set" else old + num
@@ -162,3 +167,91 @@ class Ruleset(ABC):
     @abstractmethod
     def sheet_summary(self, sheet: CharacterSheet) -> str:
         """返回注入 DM prompt 的简洁中文角色表摘要。"""
+
+    # -------------------- 规范词表与防幻觉映射 --------------------
+    def is_open_skill_system(self) -> bool:
+        """是否为开放技能系统（仅自由跑团允许动态创建任意技能名）。"""
+        return False
+
+    def valid_attributes(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        """返回规则集或指定角色表允许的属性键列表。"""
+        if sheet is None:
+            return []
+        return list(sheet.attributes.keys())
+
+    def valid_skills(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        """返回规则集或指定角色表允许的技能键列表。"""
+        if sheet is None:
+            return []
+        return list(sheet.skills.keys())
+
+    def skill_aliases(self) -> Dict[str, str]:
+        """返回常见同义词到规范技能名的映射字典。"""
+        return {}
+
+    def attribute_aliases(self) -> Dict[str, str]:
+        """返回常见同义词到规范属性键的映射字典。"""
+        return {}
+
+    def resolve_canonical_skill(
+        self,
+        target: str,
+        sheet: Optional[CharacterSheet] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """将任意技能文本解析为 (规范技能名, 匹配类型 exact|alias|fuzzy|None)。"""
+        cleaned = (target or "").strip()
+        if not cleaned:
+            return None, None
+        valid = self.valid_skills(sheet)
+        if not valid:
+            return None, None
+        valid_lower = {v.lower(): v for v in valid}
+
+        # 1. 精确匹配（大小写不敏感）
+        exact = valid_lower.get(cleaned.lower())
+        if exact is not None:
+            return exact, "exact"
+
+        # 2. 同义词别名映射（忽略空白）
+        compact = "".join(cleaned.split()).lower()
+        for alias_k, canonical in self.skill_aliases().items():
+            if alias_k.lower() == cleaned.lower() or "".join(alias_k.split()).lower() == compact:
+                mapped = valid_lower.get(canonical.lower())
+                if mapped is not None:
+                    return mapped, "alias"
+
+        # 3. 子串包含（技能名长度 ≥ 2）或编辑距离近似匹配
+        for v in sorted(valid, key=len, reverse=True):
+            if len(v) >= 2 and v.lower() in cleaned.lower():
+                return v, "fuzzy"
+        matches = difflib.get_close_matches(cleaned, valid, n=1, cutoff=0.6)
+        if matches:
+            return matches[0], "fuzzy"
+
+        return None, None
+
+    def resolve_canonical_attribute(
+        self,
+        target: str,
+        sheet: Optional[CharacterSheet] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """将任意属性文本解析为 (规范属性键, 匹配类型 exact|alias|None)。"""
+        cleaned = (target or "").strip()
+        if not cleaned:
+            return None, None
+        valid = self.valid_attributes(sheet)
+        if not valid:
+            return None, None
+        valid_lower = {v.lower(): v for v in valid}
+
+        exact = valid_lower.get(cleaned.lower())
+        if exact is not None:
+            return exact, "exact"
+
+        for alias_k, canonical in self.attribute_aliases().items():
+            if alias_k.lower() == cleaned.lower():
+                mapped = valid_lower.get(canonical.lower())
+                if mapped is not None:
+                    return mapped, "alias"
+
+        return None, None

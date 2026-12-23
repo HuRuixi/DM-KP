@@ -684,7 +684,8 @@ def test_langgraph_and_unified_characters_api():
     w_pages = client.get(f"/api/sessions/{sid}/wiki").json()["pages"]
     assert any(p["title"] == "脉冲" and p["category"] == "角色" for p in w_pages)
 
-    # 7. SSE 回合触发待检定后，验证门禁拦截非法绕过检定的 say 请求
+    # 7. SSE 回合触发待检定：默认软门禁放行并给出 gate_notice，切严格模式后才拦截
+    assert client.get(f"/api/sessions/{sid}").json()["state"]["gate_mode"] == "soft"
     triggered = False
     for step in range(4):
         r_turn = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": f"潜入第{step + 1}道闸门。"})
@@ -696,12 +697,52 @@ def test_langgraph_and_unified_characters_api():
     cur_state = client.get(f"/api/sessions/{sid}").json()["state"]
     assert cur_state["phase"] == "awaiting_roll"
 
+    # 软门禁默认不死锁：允许跳过并推进
+    r_soft_pass = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "先退后观望局势。"})
+    assert r_soft_pass.status_code == 200
+    soft_evs = _parse_sse(r_soft_pass.text)
+    assert not any(e["type"] == "gate_blocked" for e in soft_evs)
+    assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_bypassed" for e in soft_evs)
+
+    # 切换严格门禁后，常规 say 被拦截，但 OOC 修正与 dismiss_checks 可通行
+    assert client.patch(f"/api/sessions/{sid}", json={"gate_mode": "strict"}).status_code == 200
+    triggered2 = False
+    for step in range(4):
+        r_t2 = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": f"仔细调查第{step + 1}个终端。"})
+        if any(e["type"] == "check_required" for e in _parse_sse(r_t2.text)):
+            triggered2 = True
+            break
+    assert triggered2
     r_blocked = client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "不掷骰强行推进"})
     assert r_blocked.status_code == 200
     blocked_evs = _parse_sse(r_blocked.text)
     assert any(
         e["type"] == "gate_blocked" and e["code"] == "pending_checks_locked" for e in blocked_evs
     )
+
+    # OOC 显式 correct 动作穿透严格门禁并纠偏
+    r_corr = client.post(f"/api/sessions/{sid}/turn", json={"type": "correct", "text": "我没有这个技能，改用感知"})
+    assert r_corr.status_code == 200
+    corr_evs = _parse_sse(r_corr.text)
+    assert not any(e["type"] == "gate_blocked" for e in corr_evs)
+    assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_cancelled_by_ooc" for e in corr_evs)
+
+    # 8. 上下文检查器接口与脱敏验证 + graph components 字段
+    assert len(g_spec.get("components", [])) == 8
+    r_insp = client.get(f"/api/sessions/{sid}/inspector")
+    assert r_insp.status_code == 200, r_insp.text
+    insp = r_insp.json()
+    assert insp["gate_mode"] == "strict"
+    assert insp["context_report"]["total_chars"] > 0
+    assert insp["memory_count"] >= 1
+    assert "dm_outline" not in json.dumps(insp, ensure_ascii=False)
+    assert "TOP_SECRET_KP_ONLY_DO_NOT_LEAK" not in json.dumps(insp, ensure_ascii=False)
+
+    # 9. reopen 与 dismiss_checks 动作均在 FastAPI 白名单中可正常调用
+    r_dis = client.post(f"/api/sessions/{sid}/turn", json={"type": "dismiss_checks"})
+    assert r_dis.status_code == 200
+    r_reopen = client.post(f"/api/sessions/{sid}/turn", json={"type": "reopen"})
+    assert r_reopen.status_code == 200
 
 
 # -------------------- 入口 --------------------

@@ -133,20 +133,26 @@
 
 ---
 
-## 4. LangGraph 状态图与门禁路由（`src/trpg/graph.py` + `src/trpg/session.py`）与模组（`src/trpg/modules.py`）
+## 4. 可插拔架构管道（`src/trpg/pipeline/`）、LangGraph 状态图与软/硬门禁（`src/trpg/graph.py` + `src/trpg/session.py`）
 
-### 4.1 `TRPGSession.play(action: dict) -> Iterator[dict]`（LangGraph 驱动）
-`action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen", "text"?: str, "character"?: str, "check_ids"?: List[str], "force"?: bool }`
+### 4.1 可插拔架构管道（8 个升级槽位 ABC）
+`TRPGPipeline` 聚合以下 8 个抽象接口（均可独立替换升级）：
+- `InputClassifier`（默认 `RuleBasedInputClassifier`）：识别 `/ooc`、显式 `correct` 与自然语言规则/技能/数值修正指令，赋予最高通行权。
+- `WorldStateProjector`（默认 `DefaultWorldStateProjector`）：投影结构化世界状态视图与 PC 可用技能白名单。
+- `DynamicWikiRetriever`（默认 `KeywordDynamicWikiRetriever`）：按场景、近期消息与待检定动态召回 Wiki（含 1 跳交叉链接扩展）。
+- `LongTermMemoryRetriever`（默认 `KeywordLongTermMemoryRetriever`）：检索 `MemoryEntry` 与已折叠历史原句。
+- `MemoryMaintainer`（默认 `DefaultMemoryMaintainer`）：确定性沉淀修正/线索/重要检定记忆并维护滚动摘要折叠。
+- `ContextManager`（默认 `DefaultContextManager`）：汇聚五路输入、执行优先级预算裁剪、健康检查警告与私密段（`secrets`/`dm_outline`）脱敏。
+- `StateChangeValidator`（默认 `DefaultStateChangeValidator`）：基于规则集规范技能词表纠偏同义词、拦截虚空技能检定、禁止封闭规则集凭空创建新技能字段。
+- `CompanionScheduler`（默认 `DefaultCompanionScheduler`）：仅扫描最新玩家/DM 消息防自点名，加入连麦冷却与 OOC 静默，**彻底移除 `natural` 与单同伴 `pooled` 强制发言兜底**。
 
-- `TRPGSession` 在初始化时编译 `build_trpg_turn_graph(session)`（17 个显式节点），通过 `get_stream_writer()` + `stream(..., stream_mode="custom")` 实时流式发射 SSE 事件。
-- **四重门禁节点（Gates）与条件路由（Routers）**：
-  1. `entry_gate` + `route_after_entry_gate`（入口合法性与阶段锁门禁）：校验动作类型；**终局门禁**（`phase == "ended"` 时禁止推进，仅允许外部 `undo` 或 `reopen`）；**待检定挂起门禁**（`pending_checks` 非空时拒绝 `say`/`continue`/`speak`/`regenerate`，强制先 `roll`）；**空检定门禁**（无匹配待检定时拒绝 `roll`）；**重复开团门禁**（`round > 0` 或已有消息时拒绝重复 `start`，除非 `force=True`）；非空输入与主角/同伴生死门禁。拦截时发射 `gate_blocked` + `error` 事件并直达 `finalize`。
-  2. `check_dispatch_gate` + `route_after_check_dispatch`（检定分流与挂起门禁）：NPC/同伴检定或 `auto_roll=True` 立即结算并路由至 `dm_followup`（最多 1 次后续演绎）；玩家手动检定写入 `pending_checks`、锁定 `phase="awaiting_roll"`、发射 `check_required` 并直接路由至 `finalize` 挂起本回合；无检定则放行至 `pc_vital_gate`。
-  3. `pc_vital_gate` + `route_after_vital_gate`（主角生死与心智终局门禁）：检测扮演模式下主角是否陷入 `死亡` / `永久疯狂` / `赛博精神病`；若触发则锁定 `phase="ended"`、发出系统终局通告并跳过同伴闲聊；`start` 开场完毕也在此直接路由至 `finalize`（保持 `round == 0`）。
-  4. `companion_schedule_gate` + `route_after_companion_gate`（同伴调度门禁）：按发言策略筛选并剔除静音/死亡同伴，无可用同伴时跳过 `companions_act` 直达 `end_round`。
-- 现有方法 `user_say` / `dm_continue` / `character_speak` / `regenerate_last` 保留为消费 `play()` 并返回新增 `ChatMessage` 列表的薄封装（确保旧测试全部通过）。
-- `_end_round`：回合数 +1；每 `wiki_maintain_interval` 回合执行 wiki 增量维护；未摘要历史超过约 6000 字时调用一次 LLM 将旧消息折叠进 `state.summary` 并前移 `summary_upto`。
-- `undo_last_turn()`：恢复 `turn_snapshots` 末尾快照并同步对齐 `phase` 门禁状态。
+### 4.2 `TRPGSession.play(action: dict) -> Iterator[dict]`（LangGraph 22 节点驱动）
+`action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen"|"correct"|"dismiss_checks", "text"?: str, "character"?: str, "check_ids"?: List[str], "force"?: bool }`
+
+- 状态图串联 `entry_gate` → `context_assemble` → `dm_narrate` → `validate_patch` → `check_dispatch_gate` →（`context_assemble_followup` → `dm_followup` → `validate_followup_patch`）→ `pc_vital_gate` → `companion_schedule_gate` →（`companions_act` | 自然静默）→ `end_round` → `finalize`。
+- **软/硬自适应门禁**：`SessionState.gate_mode` 默认 `"soft"`（待检定或终局下发新行动不死锁，发射 `gate_notice` 并自动解封推进）；切为 `"strict"` 后启用严格拦截（`gate_blocked`）。**OOC / 修正指令（`correct` / `/ooc` / 自然语言纠错）在任何模式下均享有最高通行权**。
+- `dismiss_checks` 可随时取消挂起检定；`regenerate` 会顺带清理当前挂起的争议检定。
+- 保留 `user_say` / `dm_continue` / `character_speak` / `regenerate_last` 薄封装与 `undo_last_turn()`。
 
 ### 4.2 原创模组（`src/trpg/modules.py` + `data/modules/*.json`）
 - 存放在 `data/modules/`（**纳入 git**，不在被忽略的 `data/trpg/` 下）。
@@ -171,7 +177,10 @@
 | `progress` | `{ "type": "progress", "text": str }` |
 | `state` | `{ "type": "state", "state": PublicSessionState }`（**剥离 `secrets` 与 `turn_snapshots`**） |
 | `wiki_updated` | `{ "type": "wiki_updated", "changed": int, "deleted": int }` |
-| `gate_blocked` | `{ "type": "gate_blocked", "code": str, "action": str, "phase": str, "message": str }` |
+| `gate_blocked` | `{ "type": "gate_blocked", "code": str, "action": str, "phase": str, "gate_mode": str, "message": str }` |
+| `gate_notice` | `{ "type": "gate_notice", "code": str, "phase": str, "gate_mode": str, "message": str }` |
+| `context_inspected` | `{ "type": "context_inspected", "report": ContextInspectionReport }`（已脱敏） |
+| `validation_report` | `{ "type": "validation_report", "report": ValidationReport }` |
 | `error` | `{ "type": "error", "message": str }` |
 | `done` | `{ "type": "done" }` |
 
@@ -185,7 +194,8 @@
 
 ### 6.1 平台基础（`api` worker）
 - `GET /api/health` → `{ ok, llm_configured, model, fake }`
-- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, nodes, edges, gates, mermaid }`（LangGraph 状态图拓扑、门禁规则与 Mermaid 定义）
+- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 状态图拓扑、软/硬门禁规则、8 个可升级组件清单与 Mermaid 定义）
+- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, memory_count, recent_memories }`（上下文检查器报告已严格脱敏）
 - `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
 - `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
 - `GET /api/rulesets` → `[{ id, name, gm_title, description }]`

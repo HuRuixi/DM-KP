@@ -1,7 +1,7 @@
 """龙与地下城 5e（精简）规则集：d20 检定、优劣势、豁免、攻击与伤害骰。"""
 
 import random
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from ..dice import roll, roll_keep_highest, roll_keep_lowest
 from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
@@ -36,6 +36,41 @@ _ATTR_ALIAS: Dict[str, str] = {
     "智力": "INT",
     "感知": "WIS",
     "魅力": "CHA",
+}
+
+_DND_SKILL_ALIASES: Dict[str, str] = {
+    "侦查": "察觉",
+    "感知": "察觉",
+    "观察": "察觉",
+    "聆听": "察觉",
+    "潜行": "隐匿",
+    "潜伏": "隐匿",
+    "偷窃": "巧手",
+    "开锁": "巧手",
+    "撬锁": "巧手",
+    "说服": "游说",
+    "劝说": "游说",
+    "交涉": "游说",
+    "恐吓": "威吓",
+    "威胁": "威吓",
+    "医疗": "医药",
+    "急救": "医药",
+    "治疗": "医药",
+    "神秘学": "奥秘",
+    "魔法": "奥秘",
+    "搜索": "调查",
+    "搜查": "调查",
+    "心理学": "洞察",
+    "看破": "洞察",
+    "欺骗": "欺瞒",
+    "谎言": "欺瞒",
+    "话术": "欺瞒",
+    "生存": "求生",
+    "追踪": "求生",
+    "攀爬": "运动",
+    "游泳": "运动",
+    "平衡": "体操",
+    "翻滚": "体操",
 }
 
 
@@ -233,14 +268,39 @@ class DnD5eRuleset(Ruleset):
                 notes.append("HP 归零，附加状态「昏迷」")
         return "；".join(notes)
 
+    def valid_attributes(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        base = ["STR", "DEX", "CON", "INT", "WIS", "CHA"]
+        if sheet is not None:
+            for k in sheet.attributes:
+                if k not in base:
+                    base.append(k)
+        return base
+
+    def valid_skills(self, sheet: Optional[CharacterSheet] = None) -> List[str]:
+        merged = list(_SKILL_ABILITY.keys())
+        if sheet is not None:
+            for k in sheet.skills:
+                if k not in merged:
+                    merged.append(k)
+        return merged
+
+    def skill_aliases(self) -> Dict[str, str]:
+        return dict(_DND_SKILL_ALIASES)
+
+    def attribute_aliases(self) -> Dict[str, str]:
+        return dict(_ATTR_ALIAS)
+
     # -------------------- Prompt 文本 --------------------
     def prompt_rules(self) -> str:
+        skill_list = "、".join(_SKILL_ABILITY.keys())
         return (
             "规则集：龙与地下城 5e（精简）。"
             "核心判定为 d20 + 调整值（若熟练含熟练加值）vs DC；支持 advantage（优势）/disadvantage（劣势）。"
             "自然 20 为大成功，自然 1 为大失败。"
             "遇到有风险的行动、豁免或战斗攻击时，请在 check_requests 中发起检定并明确 dc；"
             "攻击用 kind='attack'（dc 为目标 AC），豁免用 kind='save'，伤害用 kind='damage' 与 dice 表达式。"
+            f"\n标准技能清单：{skill_list}。"
+            "\n硬性约束：发起技能检定时 target 必须从角色表已有技能或上述标准技能中选择，严禁凭空编造不存在的技能名。"
             "不要代替玩家掷骰。"
         )
 
@@ -251,6 +311,9 @@ class DnD5eRuleset(Ruleset):
         lines = [f"{sheet.name}｜" + " ".join(res_parts + der_parts)]
         if attr_parts:
             lines.append("  属性：" + " ".join(attr_parts))
+        if sheet.skills:
+            skill_parts = [f"{k}:{v:+d}" for k, v in sorted(sheet.skills.items(), key=lambda kv: -kv[1])]
+            lines.append("  技能：" + " ".join(skill_parts))
         if sheet.conditions:
             lines.append("  状态：" + "、".join(sheet.conditions))
         if sheet.inventory:

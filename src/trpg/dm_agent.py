@@ -2,7 +2,7 @@
 
 import json
 import re
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from pydantic import ValidationError
 from writing_assistant import DeepSeekClient
@@ -171,29 +171,37 @@ class DMAgent:
     def __init__(self, client: DeepSeekClient):
         self.client = client
 
-    def narrate(self, state: SessionState) -> SessionPatch:
+    def narrate(
+        self,
+        state: SessionState,
+        messages: Optional[List[Dict[str, str]]] = None,
+    ) -> SessionPatch:
         """非流式生成本轮旁白与状态补丁（复用同一 <<<STATE>>> 协议）。"""
-        messages = build_dm_messages(state)
-        raw = self.client.chat_completion(messages=messages, temperature=0.8)
+        prompt_msgs = messages if messages is not None else build_dm_messages(state)
+        raw = self.client.chat_completion(messages=prompt_msgs, temperature=0.8)
         narration, data = split_dm_output(raw)
         return build_session_patch(narration, data)
 
-    def narrate_stream(self, state: SessionState) -> Iterator[Tuple[str, Any]]:
+    def narrate_stream(
+        self,
+        state: SessionState,
+        messages: Optional[List[Dict[str, str]]] = None,
+    ) -> Iterator[Tuple[str, Any]]:
         """流式生成本轮旁白与补丁。
 
         逐项产出 ("token", str) 增量文本（已扣留 <<<STATE>>> 及后续 JSON），
         最后产出 ("patch", SessionPatch)。
         """
-        messages = build_dm_messages(state)
+        prompt_msgs = messages if messages is not None else build_dm_messages(state)
         flt = StreamMarkerFilter()
 
         if hasattr(self.client, "chat_completion_stream"):
-            for chunk in self.client.chat_completion_stream(messages=messages, temperature=0.8):
+            for chunk in self.client.chat_completion_stream(messages=prompt_msgs, temperature=0.8):
                 out = flt.feed(chunk)
                 if out:
                     yield ("token", out)
         else:
-            raw = self.client.chat_completion(messages=messages, temperature=0.8)
+            raw = self.client.chat_completion(messages=prompt_msgs, temperature=0.8)
             out = flt.feed(raw)
             if out:
                 yield ("token", out)

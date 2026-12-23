@@ -45,7 +45,24 @@ CheckDifficulty = Literal["regular", "hard", "extreme"]
 CheckAdvantage = Literal["none", "advantage", "disadvantage", "bonus", "penalty"]
 CheckOutcome = Literal["critical", "extreme", "hard", "success", "failure", "fumble"]
 SessionPhase = Literal["idle", "awaiting_roll", "ended"]
+GateMode = Literal["soft", "strict"]
 CharacterKind = Literal["pc", "companion", "npc", "any"]
+
+
+class MemoryEntry(BaseModel):
+    """结构化长期记忆条目（持久化于 session.json，供长期记忆检索器召回）。"""
+
+    id: str = Field(default_factory=_short_id, description="记忆条目短 ID")
+    round_start: int = Field(default=0, description="起始回合")
+    round_end: int = Field(default=0, description="结束回合")
+    kind: Literal["summary", "fact", "event", "clue", "correction", "check"] = Field(
+        default="event", description="记忆类别"
+    )
+    content: str = Field(default="", description="记忆内容")
+    entities: List[str] = Field(default_factory=list, description="关联实体（角色/地点/物品）")
+    keywords: List[str] = Field(default_factory=list, description="检索关键词")
+    importance: float = Field(default=0.5, ge=0.0, le=1.0, description="重要度评分")
+    created_at: str = Field(default_factory=lambda: datetime.now().isoformat(), description="创建时间")
 
 
 class CheckRequest(BaseModel):
@@ -212,9 +229,21 @@ class SessionState(BaseModel):
     phase: SessionPhase = Field(
         default="idle", description="LangGraph 交互门禁阶段：idle / awaiting_roll / ended"
     )
+    gate_mode: GateMode = Field(
+        default="soft", description="门禁模式：soft（软门禁，默认推荐）或 strict（严格门禁）"
+    )
     ended_reason: str = Field(default="", description="战役终局原因说明（仅 phase=='ended' 时非空）")
     last_graph_trace: List[str] = Field(
         default_factory=list, description="最近一次回合流经的 LangGraph 节点轨迹"
+    )
+    memory_entries: List[MemoryEntry] = Field(
+        default_factory=list, description="结构化长期记忆条目库"
+    )
+    last_context_report: Dict[str, Any] = Field(
+        default_factory=dict, description="最近一次上下文检查器报告（已脱敏）"
+    )
+    last_validation_report: Dict[str, Any] = Field(
+        default_factory=dict, description="最近一次状态变更校验报告"
     )
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")
