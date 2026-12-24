@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react'
-import { getHealth, getLLMSettings, updateLLMSettings } from '../api/client'
-import type { HealthResponse, LLMSettings } from '../api/types'
+import {
+  getExperimentalFeatures,
+  getHealth,
+  getLLMSettings,
+  updateExperimentalFeatures,
+  updateLLMSettings,
+} from '../api/client'
+import type { ExperimentalFeatures, HealthResponse, LLMSettings } from '../api/types'
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<LLMSettings | null>(null)
   const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [features, setFeatures] = useState<ExperimentalFeatures>({ phase_pacer_enabled: true })
   const [modelId, setModelId] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -17,9 +24,14 @@ export default function SettingsPage() {
     setLoading(true)
     setError(null)
     try {
-      const [cfg, h] = await Promise.all([getLLMSettings(), getHealth()])
+      const [cfg, h, feat] = await Promise.all([
+        getLLMSettings(),
+        getHealth(),
+        getExperimentalFeatures().catch(() => ({ phase_pacer_enabled: true })),
+      ])
       setSettings(cfg)
       setHealth(h)
+      setFeatures(feat)
       setModelId(cfg.model_id ?? '')
       setBaseUrl(cfg.base_url ?? '')
       setApiKey('')
@@ -27,6 +39,22 @@ export default function SettingsPage() {
       setError(err instanceof Error ? err.message : '加载配置失败')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleTogglePhasePacer = async (enabled: boolean) => {
+    setError(null)
+    setNotice(null)
+    try {
+      const next = await updateExperimentalFeatures({ phase_pacer_enabled: enabled })
+      setFeatures(next)
+      setNotice(
+        enabled
+          ? '已全局开启测试特性「相变节拍器」（各会话/作品仍可单独关闭）。'
+          : '已全局关闭测试特性「相变节拍器」，全平台跑团与写作工坊立即静默回退原版行为。',
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新实验性特性开关失败')
     }
   }
 
@@ -181,6 +209,46 @@ export default function SettingsPage() {
           </button>
         </div>
       </form>
+
+      {/* 实验性测试特性开关 */}
+      <div className="card stack" style={{ gap: 12, marginTop: 18 }}>
+        <div className="panel-title">
+          <span>实验性测试特性 // EXPERIMENTAL FEATURES</span>
+          <span className="badge badge-warning">测试特性 Beta</span>
+        </div>
+        <div className="field-hint">
+          此处为全局运行态总开关（也支持启动环境变量 DMKP_PHASE_PACER=0）。关闭后立即生效，无需重启服务。
+        </div>
+        <label
+          className="checkbox-row"
+          style={{
+            padding: '10px 12px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-subtle)',
+            alignItems: 'flex-start',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={features.phase_pacer_enabled}
+            disabled={loading}
+            onChange={(e) => handleTogglePhasePacer(e.target.checked)}
+            style={{ marginTop: 3 }}
+          />
+          <div className="stack" style={{ gap: 2 }}>
+            <div className="row" style={{ gap: 8 }}>
+              <strong>叙事压力 s 相变节拍器（Phase-Transition Pacer）</strong>
+              <span className="badge badge-warning" style={{ fontSize: 10 }}>
+                Beta
+              </span>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              依据双分岔临界点（s1=0.34 / s2=0.58）由公开状态与当前文本确定性计算阶段压力，向 DM 与写作工坊提供软性三幕节奏提示（零额外 LLM 输出负担，玩家修正与休整始终优先）。
+            </div>
+          </div>
+        </label>
+      </div>
     </main>
   )
 }

@@ -1,10 +1,30 @@
 /* ==================== DM-KP 平台 API 类型定义（镜像 docs/PLATFORM_SPEC.md） ==================== */
 
+export interface ExperimentalFeatures {
+  phase_pacer_enabled: boolean
+}
+
+export interface PhasePacerPublicState {
+  enabled: boolean
+  experimental?: boolean
+  pressure_s: number
+  auto_pressure_s: number
+  regime: 'exploration' | 'bifurcation' | 'convergence'
+  regime_label: string
+  thresholds: [number, number]
+  stagnant_steps: number
+  stagnation_nudge: boolean
+  manual_override: number | null
+  last_delta: number
+  updated_step: number
+}
+
 export interface HealthResponse {
   ok: boolean
   llm_configured: boolean
   model: string
   fake: boolean
+  experimental_features?: ExperimentalFeatures
 }
 
 export interface LLMSettings {
@@ -157,6 +177,11 @@ export interface SessionInspectorResponse {
   trajectory_enabled?: boolean
   observable_trace?: ObservableSnapshot[]
   trajectory_strip?: string
+  pacer_enabled?: boolean
+  local_pacer_enabled?: boolean
+  global_pacer_enabled?: boolean
+  pacer?: PhasePacerPublicState
+  pacer_prompt?: string
   memory_count: number
   recent_memories: MemoryEntryItem[]
 }
@@ -259,6 +284,8 @@ export interface PublicSessionState {
   last_adversary_ticks?: AdversaryTickItem[]
   trajectory_enabled?: boolean
   observable_trace?: ObservableSnapshot[]
+  pacer_enabled?: boolean
+  pacer_state?: Partial<PhasePacerPublicState>
   scene: SceneInfo
   pending_checks: CheckRequest[]
   auto_roll: boolean
@@ -336,6 +363,7 @@ export interface CreateSessionRequest {
   gate_mode?: GateMode
   adversary_enabled?: boolean
   trajectory_enabled?: boolean
+  pacer_enabled?: boolean
   auto_roll?: boolean
   seed_wiki?: boolean
   import_work_id?: string
@@ -357,6 +385,7 @@ export interface SessionPatchRequest {
   gate_mode?: GateMode
   adversary_enabled?: boolean
   trajectory_enabled?: boolean
+  pacer_enabled?: boolean
   auto_roll?: boolean
   muted?: string[]
   wiki_maintain_interval?: number

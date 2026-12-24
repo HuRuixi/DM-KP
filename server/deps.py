@@ -276,3 +276,26 @@ def public_session_payload(state: SessionState) -> Dict[str, Any]:
 def list_works_summary() -> List[Dict[str, Any]]:
     """返回写作工坊作品摘要列表（供开团向导导入 wiki 选择）。"""
     return get_work_store().list_works()
+
+
+# -------------------- 实验性测试特性总开关 --------------------
+
+
+def get_experimental_features() -> Dict[str, Any]:
+    """返回当前生效的实验性测试特性总开关状态。"""
+    from writing_assistant import is_global_pacer_enabled
+
+    return {
+        "phase_pacer_enabled": is_global_pacer_enabled(),
+    }
+
+
+def update_experimental_features(
+    phase_pacer_enabled: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """更新内存中的实验性测试特性总开关（传 None 保持不变）。"""
+    from writing_assistant import set_global_pacer_enabled
+
+    if phase_pacer_enabled is not None:
+        set_global_pacer_enabled(bool(phase_pacer_enabled))
+    return get_experimental_features()

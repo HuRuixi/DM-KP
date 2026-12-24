@@ -8,8 +8,10 @@ import {
   collabRevise,
   collabSimulate,
   getWorkAdversary,
+  getWorkPacer,
   seedWorkAdversary,
   updateWorkAdversary,
+  updateWorkPacer,
   type AdversaryClockItem,
   type PlotOutline,
   type RedteamReport,
@@ -39,6 +41,7 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
   const [simContext, setSimContext] = useState('')
   const [simDepth, setSimDepth] = useState(2)
   const [advEnabled, setAdvEnabled] = useState(true)
+  const [pacerEnabled, setPacerEnabled] = useState(true)
   const [advClocks, setAdvClocks] = useState<AdversaryClockItem[]>([])
   const [syncClocks, setSyncClocks] = useState(true)
   const [newClockName, setNewClockName] = useState('')
@@ -51,6 +54,12 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
         if (!alive) return
         setAdvEnabled(res.enabled)
         setAdvClocks(res.clocks || [])
+      })
+      .catch(() => {})
+    getWorkPacer(workId, 'document')
+      .then((res) => {
+        if (!alive) return
+        setPacerEnabled(Boolean(res.local_enabled))
       })
       .catch(() => {})
     return () => {
@@ -158,6 +167,7 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
         user_background: userBackground,
         depth: simDepth,
         adversary_enabled: advEnabled,
+        pacer_enabled: pacerEnabled,
         sync_clocks: syncClocks,
       })
       setSimResult(res.simulation)
@@ -360,6 +370,18 @@ export function CollabTab({ workId, doc, onDocUpdated, onNotify }: CollabTabProp
               onChange={(e) => saveAdversary(e.target.checked, advClocks)}
             />
             <span>启用耦合反派时钟</span>
+          </label>
+          <label className="checkbox-row" style={{ fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={pacerEnabled}
+              onChange={(e) => {
+                const next = e.target.checked
+                setPacerEnabled(next)
+                updateWorkPacer(workId, { enabled: next }).catch(() => {})
+              }}
+            />
+            <span>启用相变节拍器 [测试]</span>
           </label>
           <label className="checkbox-row" style={{ fontSize: 12.5 }}>
             <input

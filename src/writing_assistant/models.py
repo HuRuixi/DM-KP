@@ -201,6 +201,9 @@ class SimulationResult(BaseModel):
     observable_trajectory: str = Field(
         default="", description="终选世界线的低维状态延迟轨迹观测摘要"
     )
+    phase_pacer: Optional[dict] = Field(
+        default=None, description="终选世界线的相变节拍状态快照（测试特性）"
+    )
 
     def to_context(self) -> str:
         """格式化为可注入 PlotAgent 的推演轨迹文本。"""

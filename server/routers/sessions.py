@@ -20,9 +20,9 @@ from trpg import (
     import_characters_unified,
     roll,
 )
-from trpg.pipeline import DefaultTrajectoryController
+from trpg.pipeline import DefaultPhasePacerController, DefaultTrajectoryController
 from trpg.rules import RULESETS
-from writing_assistant import WikiPage, WorldWiki
+from writing_assistant import PhasePacerState, WikiPage, WorldWiki, is_global_pacer_enabled
 
 from ..deps import (
     build_wiki_agent,
@@ -66,6 +66,9 @@ class CreateSessionRequest(BaseModel):
     gate_mode: Literal["soft", "strict"] = Field(default="soft", description="门禁模式：soft（推荐）或 strict")
     adversary_enabled: bool = Field(default=True, description="是否启用幕后反派 / 势力耦合时钟")
     trajectory_enabled: bool = Field(default=True, description="是否启用低维可观测量延迟状态轨迹")
+    pacer_enabled: Optional[bool] = Field(
+        default=None, description="是否启用相变节拍器测试特性（留空跟随系统全局开关）"
+    )
     auto_roll: bool = Field(default=False, description="是否自动结算玩家检定")
     seed_wiki: bool = Field(default=False, description="开团时是否生成/融合初始 wiki")
     preset_wiki_id: str = Field(default="", description="可选：开团时导入的预埋基础世界观 Wiki ID")
@@ -80,6 +83,7 @@ class PatchSessionRequest(BaseModel):
     gate_mode: Optional[Literal["soft", "strict"]] = None
     adversary_enabled: Optional[bool] = None
     trajectory_enabled: Optional[bool] = None
+    pacer_enabled: Optional[bool] = None
     auto_roll: Optional[bool] = None
     muted: Optional[List[str]] = None
     wiki_maintain_interval: Optional[int] = Field(default=None, ge=1, le=50)
@@ -92,6 +96,14 @@ class AdversaryControlRequest(BaseModel):
 
     action: Literal["pause", "resume", "rewind", "advance", "resolve"]
     step: int = Field(default=1, ge=1, le=6)
+
+
+class PacerControlRequest(BaseModel):
+    """玩家控制相变节拍器（测试特性 Beta）请求体。"""
+
+    action: Literal["enable", "disable", "adjust", "set", "reset"]
+    delta: float = 0.0
+    value: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 class DiceRequest(BaseModel):
@@ -283,6 +295,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         gate_mode=body.gate_mode if body.gate_mode in ("soft", "strict") else "soft",
         adversary_enabled=bool(body.adversary_enabled),
         trajectory_enabled=bool(body.trajectory_enabled),
+        pacer_enabled=(is_global_pacer_enabled() if body.pacer_enabled is None else bool(body.pacer_enabled)),
         auto_roll=body.auto_roll,
         variables=variables,
         wiki=wiki,
@@ -326,6 +339,8 @@ def patch_session(session_id: str, body: PatchSessionRequest) -> dict:
             state.adversary_enabled = bool(body.adversary_enabled)
         if body.trajectory_enabled is not None:
             state.trajectory_enabled = bool(body.trajectory_enabled)
+        if body.pacer_enabled is not None:
+            state.pacer_enabled = bool(body.pacer_enabled)
         if body.auto_roll is not None:
             state.auto_roll = body.auto_roll
         if body.muted is not None:
@@ -478,9 +493,54 @@ def get_session_inspector(session_id: str) -> dict:
         "trajectory_enabled": bool(state.trajectory_enabled),
         "observable_trace": [s.model_dump() for s in (state.observable_trace or [])[-8:]],
         "trajectory_strip": DefaultTrajectoryController().format_dm_context(state),
+        "pacer_enabled": bool(state.pacer_enabled and is_global_pacer_enabled()),
+        "local_pacer_enabled": bool(state.pacer_enabled),
+        "global_pacer_enabled": is_global_pacer_enabled(),
+        "pacer": state.pacer_state.to_public_dict(enabled=bool(state.pacer_enabled and is_global_pacer_enabled())),
+        "pacer_prompt": DefaultPhasePacerController().format_dm_context(state),
         "memory_count": len(state.memory_entries),
         "recent_memories": [m.model_dump() for m in state.memory_entries[-10:]],
     }
+
+
+@router.patch("/{session_id}/pacer")
+def control_session_pacer(session_id: str, body: PacerControlRequest) -> dict:
+    """玩家实时控制相变节拍器（测试特性）：启用/关闭、升降压、指定或重置。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再调整节拍器。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        if body.action == "enable":
+            state.pacer_enabled = True
+        elif body.action == "disable":
+            state.pacer_enabled = False
+        elif body.action == "adjust":
+            base = state.pacer_state.effective_s
+            new_s = round(max(0.08, min(0.98, base + float(body.delta))), 2)
+            state.pacer_state.pressure_s = new_s
+            state.pacer_state.manual_override = new_s
+            state.pacer_state.stagnant_steps = 0
+            state.pacer_state.last_delta = round(float(body.delta), 3)
+            state.pacer_state.sync_regime()
+        elif body.action == "set":
+            if body.value is None:
+                state.pacer_state.manual_override = None
+            else:
+                state.pacer_state.manual_override = round(max(0.0, min(1.0, float(body.value))), 2)
+            state.pacer_state.stagnant_steps = 0
+            state.pacer_state.sync_regime()
+        elif body.action == "reset":
+            state.pacer_state = PhasePacerState()
+        store.save_session(state)
+        effective_on = bool(state.pacer_enabled and is_global_pacer_enabled())
+        return {
+            "pacer": state.pacer_state.to_public_dict(enabled=effective_on),
+            "state": strip_private_state(state),
+        }
+    finally:
+        lock.release()
 
 
 @router.post("/{session_id}/trajectory/reset")

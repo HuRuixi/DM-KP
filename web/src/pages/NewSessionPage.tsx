@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   createSession,
   forgeCardFromText,
+  getExperimentalFeatures,
   getModule,
   listCharacters,
   listModules,
@@ -65,6 +66,7 @@ export default function NewSessionPage() {
   const [speakerStrategy, setSpeakerStrategy] = useState<SpeakerStrategy>('natural')
   const [autoRoll, setAutoRoll] = useState(false)
   const [seedWiki, setSeedWiki] = useState(true)
+  const [pacerEnabled, setPacerEnabled] = useState(true)
   const [presetWikiId, setPresetWikiId] = useState('')
   const [importWorkId, setImportWorkId] = useState('')
 
@@ -76,9 +78,11 @@ export default function NewSessionPage() {
       listCharacters().catch(() => []),
       listWorksSafe(),
       listPresetWikis().catch(() => []),
+      getExperimentalFeatures().catch(() => ({ phase_pacer_enabled: true })),
     ])
-      .then(([rs, mods, cs, ws, pws]) => {
+      .then(([rs, mods, cs, ws, pws, feats]) => {
         if (!active) return
+        setPacerEnabled(Boolean(feats.phase_pacer_enabled))
         setRulesets(rs)
         const initialRs = rs.length > 0 ? rs[0].id : 'coc7'
         if (rs.length > 0) setRuleset(initialRs)
@@ -193,6 +197,7 @@ export default function NewSessionPage() {
         save_persona_to_library: savePcToLib,
         companions,
         speaker_strategy: speakerStrategy,
+        pacer_enabled: pacerEnabled,
         auto_roll: autoRoll,
         seed_wiki: seedWiki,
         preset_wiki_id: presetWikiId || undefined,
@@ -637,6 +642,20 @@ export default function NewSessionPage() {
                     onChange={(e) => setSeedWiki(e.target.checked)}
                   />
                   <span>开团时自动生成初始世界 Wiki 设定集</span>
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={pacerEnabled}
+                    onChange={(e) => setPacerEnabled(e.target.checked)}
+                  />
+                  <span>
+                    启用相变节拍器{' '}
+                    <span className="badge badge-warning" style={{ fontSize: 10 }}>
+                      测试特性 Beta
+                    </span>
+                    （按累积压力 s 温和引导三幕节奏，主桌可随时关闭）
+                  </span>
                 </label>
               </div>
 

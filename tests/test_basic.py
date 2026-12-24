@@ -2567,6 +2567,100 @@ def test_takens_observable_trajectory_and_live_edit_sync():
     print("✅ Takens 低维状态延迟轨迹、实时编辑同步与反过度约束测试通过")
 
 
+def test_phase_transition_pacer_and_kill_switch():
+    """测试特性：Monteiro 双分岔相变节拍器、有界演进、停滞提示、实时重算与三层关闭开关。"""
+    from writing_assistant import (
+        BIFURCATION_S1,
+        BIFURCATION_S2,
+        DocumentMemory,
+        MonteiroBifurcationPacer,
+        PACER_GUARDRAIL_NOTE,
+        PhasePacerState,
+        build_prose_pacer_context,
+        is_global_pacer_enabled,
+        regime_for_s,
+        set_global_pacer_enabled,
+    )
+
+    # 1. 双分岔阈值映射
+    assert regime_for_s(0.15) == "exploration"
+    assert regime_for_s(BIFURCATION_S1) == "bifurcation"
+    assert regime_for_s(0.50) == "bifurcation"
+    assert regime_for_s(BIFURCATION_S2) == "convergence"
+    assert regime_for_s(0.90) == "convergence"
+
+    pacer = MonteiroBifurcationPacer()
+    try:
+        # 2. 单步变化严格有界 + 停滞温和提示
+        st = PhasePacerState()
+        pacer.step_pressure(st, conflict_intensity=1.0, failure_cost=1.0, resource_attrition=1.0, step_index=1)
+        assert st.pressure_s <= 0.34, f"单步压力暴走不应越界：{st.pressure_s}"
+        assert st.last_delta <= 0.151
+
+        st_flat = PhasePacerState(pressure_s=0.18)
+        for i in range(1, 5):
+            pacer.step_pressure(st_flat, conflict_intensity=0.0, relief_recovery=0.0, step_index=i)
+        assert st_flat.stagnant_steps >= 4
+        nudge_prompt = pacer.format_pacer_prompt(st_flat)
+        assert "已连续" in nudge_prompt and PACER_GUARDRAIL_NOTE in nudge_prompt
+        for forbidden in ("→ 成功", "→ 失败", "→ 大成功", "→ 大失败", "检定结果"):
+            assert forbidden not in nudge_prompt
+        # 休整时关闭停滞推进提示
+        assert "已连续" not in pacer.format_pacer_prompt(st_flat, allow_stagnation_nudge=False)
+
+        # 3. 实时正文评估：危机累进 vs 改写休整立即回落
+        hot_prose = "警报骤响！黑影持枪包围出口！\n\n剧痛与血迹蔓延，致命陷阱失控！\n\n倒计时疯狂跳动，崩溃逼近！"
+        calm_prose = "大家撤离后在安全旅馆休息喝茶，微风平静。\n\n清晨阳光温暖，紧张感完全散去。"
+        s_hot = pacer.evaluate_from_prose(hot_prose.split("\n\n")).pressure_s
+        s_calm = pacer.evaluate_from_prose(calm_prose.split("\n\n")).pressure_s
+        assert s_hot > s_calm
+
+        # 4. 局部开关、转向指令与全局总开关均能 100% 静默
+        assert build_prose_pacer_context(hot_prose, enabled=False) == ""
+        assert build_prose_pacer_context(hot_prose, override_hint="放缓节奏，转入日常休整") == ""
+        assert build_prose_pacer_context("") == ""
+        set_global_pacer_enabled(False)
+        assert is_global_pacer_enabled() is False
+        assert build_prose_pacer_context(hot_prose, enabled=True) == ""
+        set_global_pacer_enabled(True)
+        assert "当前压力参数 s=" in build_prose_pacer_context(hot_prose, enabled=True)
+
+        # 5. DocumentMemory 向后兼容序列化
+        mem = DocumentMemory(document_text="正文", pacer_enabled=False, pacer_manual_s=0.62)
+        restored = DocumentMemory.from_dict(mem.to_dict())
+        assert restored.pacer_enabled is False and restored.pacer_manual_s == 0.62
+        old = DocumentMemory.from_dict({"document_text": "旧作品"})
+        assert old.pacer_enabled is True and old.pacer_manual_s is None
+
+        # 6. WorldSimulationAgent 评分偏置有界，不颠覆 8 vs 3 主序，且支持关闭
+        high_beat = SceneBeat(event=Event(description="林朔突破围堵", participants=["林朔"]), dramatic_score=8)
+        low_beat = SceneBeat(event=Event(description="林朔稍作停顿", participants=["林朔"]), dramatic_score=3)
+        assert abs(pacer.candidate_beat_bonus(st, high_beat)) <= 0.38
+        assert abs(pacer.candidate_beat_bonus(st, low_beat)) <= 0.38
+
+        class _SimPacerClient:
+            def structured_output(self, messages, model, temperature=0.7):
+                if model is Setting:
+                    return Setting(summary="测试", characters=[Character(name="林朔", goals=["调查"])])
+                return SceneBeatProposal(beats=[low_beat, high_beat])
+
+            def chat_completion_json(self, messages, temperature=0.7):
+                return []
+
+            def chat_completion(self, messages, temperature=0.7):
+                return ""
+
+        sim = WorldSimulationAgent(_SimPacerClient())
+        r_on = sim.run("清晨在港口喝茶。", depth=1, branching=2, beam=1, pacer_enabled=True)
+        assert r_on.beats[0].dramatic_score == 8
+        assert r_on.phase_pacer is not None and r_on.phase_pacer["enabled"] is True
+        r_off = sim.run("清晨在港口喝茶。", depth=1, branching=2, beam=1, pacer_enabled=False)
+        assert r_off.phase_pacer is not None and r_off.phase_pacer["enabled"] is False
+    finally:
+        set_global_pacer_enabled(None)
+    print("✅ 相变节拍器（双分岔阈值 / 有界累进 / 停滞提示 / 三层关闭开关 / 推演集成）测试通过")
+
+
 if __name__ == "__main__":
     test_imports()
     test_knowledge_graph_and_validators()
@@ -2652,4 +2746,5 @@ if __name__ == "__main__":
     test_wiki_format_normalization()
     test_adversary_coupled_engine_and_simulation()
     test_takens_observable_trajectory_and_live_edit_sync()
+    test_phase_transition_pacer_and_kill_switch()
     print("\n🎉 基础测试全部通过")

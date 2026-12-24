@@ -26,6 +26,12 @@ from .models import (
     StateChange,
     Violation,
 )
+from .pacer import (
+    MonteiroBifurcationPacer,
+    PhasePacerState,
+    PhaseTransitionPacer,
+    is_global_pacer_enabled,
+)
 from .trajectory import (
     DeterministicTakensObserver,
     ObservableSnapshot,
@@ -59,6 +65,7 @@ class _WorldLine:
     clocks: List[AdversaryClock] = field(default_factory=list)
     last_ticks: List[ClockTickEvent] = field(default_factory=list)
     snapshots: List[ObservableSnapshot] = field(default_factory=list)
+    pacer_state: PhasePacerState = field(default_factory=PhasePacerState)
 
 
 def apply_state_changes(
@@ -97,6 +104,7 @@ class WorldSimulationAgent:
         max_chars: int = 3000,
         adversary_engine: Optional[AdversaryDynamicsEngine] = None,
         trajectory_observer: Optional[TrajectoryObserver] = None,
+        phase_pacer: Optional[PhaseTransitionPacer] = None,
     ):
         self.client = client
         self.world_wiki = world_wiki
@@ -105,6 +113,7 @@ class WorldSimulationAgent:
         self.max_chars = max_chars  # 构建初始 KG 的上下文窗口
         self.adversary_engine: AdversaryDynamicsEngine = adversary_engine or CoupledMapAdversaryEngine()
         self.trajectory_observer: TrajectoryObserver = trajectory_observer or DeterministicTakensObserver()
+        self.phase_pacer: PhaseTransitionPacer = phase_pacer or MonteiroBifurcationPacer()
 
     def _summarize_state(
         self,
@@ -114,6 +123,8 @@ class WorldSimulationAgent:
         last_ticks: Optional[List[ClockTickEvent]] = None,
         snapshots: Optional[List[ObservableSnapshot]] = None,
         trajectory_enabled: bool = True,
+        pacer_state: Optional[PhasePacerState] = None,
+        pacer_enabled: bool = True,
     ) -> str:
         """把世界状态、反派时钟与节拍历史压缩为注入 prompt 的摘要文本。"""
         lines = []
@@ -143,6 +154,10 @@ class WorldSimulationAgent:
             strip = self.trajectory_observer.format_delay_strip(snapshots)
             if strip:
                 lines.append(strip)
+        if pacer_enabled and pacer_state is not None:
+            p_ctx = self.phase_pacer.format_pacer_prompt(pacer_state, enabled=True)
+            if p_ctx:
+                lines.append(p_ctx)
         return "\n".join(lines)
 
     def _propose(
@@ -151,6 +166,7 @@ class WorldSimulationAgent:
         n: int,
         context_section: str,
         trajectory_enabled: bool = True,
+        pacer_enabled: bool = True,
     ) -> List[SceneBeat]:
         """对一条世界线提议 n 个候选节拍（单次 LLM 调用）。"""
         state_summary = self._summarize_state(
@@ -160,6 +176,8 @@ class WorldSimulationAgent:
             last_ticks=line.last_ticks,
             snapshots=line.snapshots,
             trajectory_enabled=trajectory_enabled,
+            pacer_state=line.pacer_state,
+            pacer_enabled=pacer_enabled,
         )
         messages = [
             {"role": "system", "content": SIMULATION_SYSTEM_PROMPT.format(n=n)},
@@ -223,6 +241,8 @@ class WorldSimulationAgent:
         adversary_clocks: Optional[List[AdversaryClock]] = None,
         adversary_enabled: bool = True,
         trajectory_enabled: bool = True,
+        pacer_enabled: bool = True,
+        pacer_manual_s: Optional[float] = None,
     ) -> SimulationResult:
         """运行束搜索推演，返回终选世界线的节拍轨迹（含耦合反派时钟演化）。
 
@@ -279,14 +299,41 @@ class WorldSimulationAgent:
                 split_narrative_segments(ctx)
             )
 
-        lines = [_WorldLine(kg=base_kg, violations=base_violations, clocks=initial_clocks, snapshots=initial_snaps)]
+        initial_pacer = PhasePacerState()
+        use_pacer = (
+            bool(pacer_enabled)
+            and is_global_pacer_enabled()
+            and not is_pacing_override_text(user_background)
+        )
+        if use_pacer:
+            initial_pacer = self.phase_pacer.evaluate_from_prose(
+                split_narrative_segments(ctx),
+                active_clocks=initial_clocks,
+                manual_s=pacer_manual_s,
+            )
+
+        lines = [
+            _WorldLine(
+                kg=base_kg,
+                violations=base_violations,
+                clocks=initial_clocks,
+                snapshots=initial_snaps,
+                pacer_state=initial_pacer,
+            )
+        ]
         explored = 1
         pruned = 0
 
         for _step in range(depth):
             next_lines: List[_WorldLine] = []
             for line in lines:
-                candidates = self._propose(line, branching, context_section, trajectory_enabled=use_trajectory)
+                candidates = self._propose(
+                    line,
+                    branching,
+                    context_section,
+                    trajectory_enabled=use_trajectory,
+                    pacer_enabled=use_pacer,
+                )
                 survivors: List[Tuple[SceneBeat, List[Violation], StoryKnowledgeGraph]] = []
                 fallback: Optional[Tuple[SceneBeat, List[Violation], StoryKnowledgeGraph, int]] = None
                 for beat in candidates:
@@ -301,9 +348,13 @@ class WorldSimulationAgent:
                 if not survivors and fallback is not None:
                     # 全灭回退：保留违规最少的一条，避免推演死锁
                     survivors = [(fallback[0], fallback[1], fallback[2])]
-                # 束剪枝：按戏剧性评分降序（有反派反制时附微幅耦合张力加分，不篡改 beat.dramatic_score）
+                # 束剪枝：按戏剧性评分降序（有反派反制/相变契合度时仅做严格有界微调，不颠覆高分/低分主序）
                 survivors.sort(
-                    key=lambda x: x[0].dramatic_score + (0.3 if x[0].adversary_move.strip() else 0.0),
+                    key=lambda x: (
+                        x[0].dramatic_score
+                        + (0.3 if x[0].adversary_move.strip() else 0.0)
+                        + (self.phase_pacer.candidate_beat_bonus(line.pacer_state, x[0]) if use_pacer else 0.0)
+                    ),
                     reverse=True,
                 )
                 pruned += max(0, len(survivors) - beam)
@@ -326,16 +377,42 @@ class WorldSimulationAgent:
                                 prev_snap, beat, step=next_step, active_clocks=branch_clocks
                             )
                         )
+                    next_pacer = line.pacer_state.clone()
+                    pacer_bonus = 0.0
+                    if use_pacer:
+                        pacer_bonus = self.phase_pacer.candidate_beat_bonus(line.pacer_state, beat)
+                        sig = self._signal_from_beat(beat)
+                        threat_r = (
+                            sum(
+                                (c.progress / max(1, c.max_segments))
+                                for c in branch_clocks
+                                if c.status in ("active", "climax")
+                            )
+                            / max(1, sum(1 for c in branch_clocks if c.status in ("active", "climax")))
+                            if branch_clocks
+                            else 0.0
+                        )
+                        self.phase_pacer.step_pressure(
+                            next_pacer,
+                            active_threat_ratio=threat_r,
+                            failure_cost=sig.hero_setback,
+                            conflict_intensity=max(beat.dramatic_score / 10.0, sig.hero_exposure),
+                            relief_recovery=(
+                                0.55 if any(k in beat.event.description for k in ("休息", "休整", "撤离", "安全", "包扎")) else 0.0
+                            ),
+                            step_index=len(line.beats) + 1,
+                        )
                     # 复用试算 KG（已含本拍事件与状态补丁），免二次克隆
                     vio_sigs = line.violations | self._violation_signatures(new_violations)
                     next_lines.append(_WorldLine(
                         kg=trial_kg,
                         beats=line.beats + [beat],
-                        score=line.score + beat.dramatic_score + tension_bonus,
+                        score=line.score + beat.dramatic_score + tension_bonus + pacer_bonus,
                         violations=vio_sigs,
                         clocks=branch_clocks,
                         last_ticks=ticks,
                         snapshots=next_snaps,
+                        pacer_state=next_pacer,
                     ))
                     explored += 1
             if not next_lines:
@@ -358,4 +435,5 @@ class WorldSimulationAgent:
             lines_pruned=pruned,
             adversary_clocks=[c.model_dump() for c in best.clocks] if best else [],
             observable_trajectory=obs_strip,
+            phase_pacer=(best.pacer_state.to_public_dict(enabled=use_pacer) if best else None),
         )

@@ -145,6 +145,10 @@ class DefaultWorldStateProjector(WorldStateProjector):
             variables=clean_vars,
             active_rules=active_rules,
             pending_checks_summary=pending_summary,
+            pacer_enabled=bool(state.pacer_enabled),
+            narrative_pressure_s=state.pacer_state.effective_s,
+            narrative_regime=state.pacer_state.regime,
+            narrative_regime_label=state.pacer_state.to_public_dict(enabled=state.pacer_enabled)["regime_label"],
         )
 
 
@@ -164,6 +168,7 @@ class DefaultContextManager(ContextManager):
         budget_chars: int = DEFAULT_CONTEXT_BUDGET,
         adversary_engine: Any = None,
         trajectory_observer: Any = None,
+        phase_pacer: Any = None,
     ):
         self.world_projector = world_projector
         self.wiki_retriever = wiki_retriever
@@ -171,6 +176,7 @@ class DefaultContextManager(ContextManager):
         self.budget_chars = budget_chars
         self.adversary_engine = adversary_engine
         self.trajectory_observer = trajectory_observer
+        self.phase_pacer = phase_pacer
 
     def _build_prepared_wiki_block(
         self,
@@ -418,6 +424,18 @@ class DefaultContextManager(ContextManager):
                     source="trajectory_observer",
                 )
 
+        # P61：叙事压力 s 相变节拍器（测试特性 Beta，软性参考，可全局/单局随时关闭）
+        if self.phase_pacer is not None:
+            pacer_ctx = self.phase_pacer.format_dm_context(state, parsed_input=parsed_input)
+            if pacer_ctx:
+                _add_sec(
+                    "phase_pacer",
+                    "相变节拍器（测试特性）",
+                    pacer_ctx,
+                    priority=61,
+                    source="phase_pacer",
+                )
+
         # P60：战役背景与出场角色速览
         bg_blocks: List[str] = []
         if state.scenario.strip():
@@ -480,6 +498,7 @@ class DefaultContextManager(ContextManager):
             "campaign_bg",
             "long_term_memory",
             "observable_trajectory",
+            "phase_pacer",
             "gm_secrets",
             "world_state",
             "ooc_correction",

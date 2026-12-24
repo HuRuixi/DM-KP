@@ -48,6 +48,7 @@ export default function TabletopPage() {
     freeRoll,
     updateSettings,
     controlClock,
+    controlPacer,
     resetTrajectory,
     clearError,
     clearNotice,
@@ -181,6 +182,21 @@ export default function TabletopPage() {
   const advClocks = inspector?.adversary_clocks ?? state.adversary_clocks ?? []
   const trajEnabled = state.trajectory_enabled !== false
   const trajTrace = inspector?.observable_trace ?? state.observable_trace ?? []
+  const pacerGlobalOn = inspector?.global_pacer_enabled !== false
+  const pacerLocalOn = state.pacer_enabled !== false
+  const pacerEffectiveOn = pacerLocalOn && pacerGlobalOn
+  const pacerState = inspector?.pacer
+  const pacerS = pacerState?.pressure_s ?? state.pacer_state?.pressure_s ?? 0.18
+  const pacerRegime =
+    pacerState?.regime ??
+    (pacerS < 0.34 ? 'exploration' : pacerS < 0.58 ? 'bifurcation' : 'convergence')
+  const pacerRegimeLabel =
+    pacerState?.regime_label ??
+    (pacerRegime === 'exploration'
+      ? '第一幕·稳态探索区'
+      : pacerRegime === 'bifurcation'
+        ? '第二幕·分岔混沌区'
+        : '第三幕·收敛决意区')
   const suggestedActions = state.suggested_actions ?? []
   const companions = state.characters ?? []
   const mutedList = state.muted ?? []
@@ -983,6 +999,117 @@ export default function TabletopPage() {
                     )}
                     <div className="field-hint" style={{ fontSize: 10.5 }}>
                       仅作惯性观测，玩家行动、休整转换与场外修正随时覆盖。
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <div className="row" style={{ justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                  <div className="row" style={{ gap: 6 }}>
+                    <strong style={{ fontSize: 12.5 }}>相变节拍器</strong>
+                    <span className="badge badge-warning" style={{ fontSize: 9.5 }}>
+                      测试特性 Beta
+                    </span>
+                  </div>
+                  <label className="checkbox-row" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    <input
+                      type="checkbox"
+                      checked={pacerLocalOn}
+                      onChange={(e) => controlPacer(e.target.checked ? 'enable' : 'disable')}
+                    />
+                    <span>启用</span>
+                  </label>
+                </div>
+                {!pacerGlobalOn ? (
+                  <div className="field-hint">已在「系统设置」中全局关闭该测试特性（当前 100% 静默）。</div>
+                ) : !pacerEffectiveOn ? (
+                  <div className="field-hint">当前会话已关闭相变节拍器（100% 静默）。</div>
+                ) : (
+                  <div className="stack" style={{ gap: 6 }}>
+                    <div className="row" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
+                      <span className="mono">压力 s = {pacerS.toFixed(2)}</span>
+                      <span className="badge" style={{ fontSize: 10 }}>
+                        {pacerRegimeLabel}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        position: 'relative',
+                        height: 8,
+                        borderRadius: 4,
+                        background: 'rgba(255,255,255,0.08)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${Math.max(4, Math.min(100, Math.round(pacerS * 100)))}%`,
+                          height: '100%',
+                          background:
+                            pacerRegime === 'convergence'
+                              ? '#ef4444'
+                              : pacerRegime === 'bifurcation'
+                                ? '#f59e0b'
+                                : '#10b981',
+                        }}
+                      />
+                      <span
+                        title="第一分岔临界点 s1=0.34"
+                        style={{
+                          position: 'absolute',
+                          left: '34%',
+                          top: 0,
+                          bottom: 0,
+                          width: 1,
+                          background: 'rgba(255,255,255,0.6)',
+                        }}
+                      />
+                      <span
+                        title="第二分岔临界点 s2=0.58"
+                        style={{
+                          position: 'absolute',
+                          left: '58%',
+                          top: 0,
+                          bottom: 0,
+                          width: 1,
+                          background: 'rgba(255,255,255,0.6)',
+                        }}
+                      />
+                    </div>
+                    <div className="row" style={{ gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => controlPacer('adjust', { delta: -0.15 })}
+                      >
+                        ⏪ -0.15 降压
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => controlPacer('adjust', { delta: 0.15 })}
+                      >
+                        ⏩ +0.15 升压
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => controlPacer('reset')}
+                      >
+                        ↺ 重置
+                      </button>
+                    </div>
+                    <div className="field-hint" style={{ fontSize: 10.5 }}>
+                      阈值 s1=0.34 / s2=0.58；仅作软性节奏参考，玩家行动与修正随时优先。
                     </div>
                   </div>
                 )}

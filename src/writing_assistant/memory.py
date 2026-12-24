@@ -35,6 +35,8 @@ class DocumentMemory:
         adversary_enabled: bool = True,
         adversary_clocks: Optional[List[Any]] = None,
         trajectory_enabled: bool = True,
+        pacer_enabled: bool = True,
+        pacer_manual_s: Optional[float] = None,
     ):
         self.document_text: str = document_text
         self.selected_text: str = selected_text
@@ -55,6 +57,12 @@ class DocumentMemory:
         self.adversary_enabled: bool = bool(adversary_enabled)
         self.adversary_clocks: List[Any] = list(adversary_clocks or [])  # List[AdversaryClock]
         self.trajectory_enabled: bool = bool(trajectory_enabled)  # Takens 低维状态轨迹开关（实时重算，不存陈旧缓存）
+        self.pacer_enabled: bool = bool(pacer_enabled)  # 测试特性：相变节拍器开关
+        self.pacer_manual_s: Optional[float] = (
+            max(0.0, min(1.0, float(pacer_manual_s)))
+            if pacer_manual_s is not None
+            else None
+        )
 
     def update_document(self, text: str, filename: str = "") -> None:
         """更新文档内容。当文档变化时，清空已抽取的设定与理解（下次需要时重新抽取）。"""
@@ -190,6 +198,8 @@ class DocumentMemory:
                 for c in (self.adversary_clocks or [])
             ],
             "trajectory_enabled": self.trajectory_enabled,
+            "pacer_enabled": self.pacer_enabled,
+            "pacer_manual_s": self.pacer_manual_s,
         }
 
     @classmethod
@@ -262,6 +272,12 @@ class DocumentMemory:
             adversary_enabled=bool(data.get("adversary_enabled", True)),
             adversary_clocks=adversary_clocks,
             trajectory_enabled=bool(data.get("trajectory_enabled", True)),
+            pacer_enabled=bool(data.get("pacer_enabled", True)),
+            pacer_manual_s=(
+                float(data["pacer_manual_s"])
+                if data.get("pacer_manual_s") is not None
+                else None
+            ),
         )
 
     def save(self, path: Union[str, Path]) -> None:

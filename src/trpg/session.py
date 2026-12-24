@@ -610,6 +610,10 @@ class TRPGSession:
         self.pipeline.trajectory_observer.record_turn(
             self.state, patch=patch, parsed_input=parsed_input
         )
+        # 推进测试特性：叙事压力 s 相变节拍器（关闭或 OOC 冻结时无副作用）
+        self.pipeline.phase_pacer.step_turn(
+            self.state, patch=patch, parsed_input=parsed_input
+        )
         yield from self.pipeline.memory_maintainer.maintain_round(self)
 
     def _end_round(self) -> None:

@@ -51,6 +51,11 @@ from writing_assistant.models import (
 from writing_assistant.reference_agent import ReferenceAgent
 from writing_assistant.simulation_agent import WorldSimulationAgent
 from writing_assistant.style_distiller import DistillationAgent, SkillStore
+from writing_assistant.pacer import (
+    MonteiroBifurcationPacer,
+    build_prose_pacer_context,
+    is_global_pacer_enabled,
+)
 from writing_assistant.trajectory import (
     DeterministicTakensObserver,
     build_prose_trajectory_context,
@@ -222,6 +227,9 @@ def _serialize_document(entry: Dict[str, Any], memory: DocumentMemory) -> Dict[s
         "reference_title": memory.reference_work.title if memory.reference_work is not None else "",
         "active_style": str(memory.metadata.get("active_style", "") or ""),
         "trajectory_enabled": bool(memory.trajectory_enabled),
+        "pacer_enabled": bool(memory.pacer_enabled and is_global_pacer_enabled()),
+        "local_pacer_enabled": bool(memory.pacer_enabled),
+        "pacer_manual_s": memory.pacer_manual_s,
     }
 
 
@@ -269,6 +277,9 @@ def _serialize_wiki(memory: DocumentMemory) -> Dict[str, Any]:
         "reference_title": memory.reference_work.title if memory.reference_work is not None else "",
         "active_style": str(memory.metadata.get("active_style", "") or ""),
         "trajectory_enabled": bool(memory.trajectory_enabled),
+        "pacer_enabled": bool(memory.pacer_enabled and is_global_pacer_enabled()),
+        "local_pacer_enabled": bool(memory.pacer_enabled),
+        "pacer_manual_s": memory.pacer_manual_s,
     }
 
 
@@ -456,6 +467,10 @@ def create_work(body: CreateWorkRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="作品标题不能为空。")
     store = get_work_store()
     work_id = store.create_work(title)
+    if not is_global_pacer_enabled():
+        _, mem = store.load_work(work_id)
+        mem.pacer_enabled = False
+        store.save_work(work_id, mem)
     entry = _find_work_entry(store, work_id)
     return {"work": entry, "id": work_id, "title": title, "active_id": store.active_id()}
 
@@ -978,6 +993,15 @@ def tool_continue(work_id: str, body: ContinueToolRequest) -> Dict[str, Any]:
     )
     if traj_ctx:
         reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
+    pacer_ctx = build_prose_pacer_context(
+        context,
+        enabled=memory.pacer_enabled,
+        active_clocks=(memory.adversary_clocks if memory.adversary_enabled else None),
+        manual_s=memory.pacer_manual_s,
+        override_hint=understanding,
+    )
+    if pacer_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{pacer_ctx}".strip() if reference_ctx else pacer_ctx
     client = _require_llm_client()
     agent = ContinuationAgent(
         client,
@@ -1313,6 +1337,12 @@ class TrajectoryConfigRequest(BaseModel):
     enabled: bool = True
 
 
+class PacerConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    manual_s: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    clear_manual: bool = False
+
+
 class CollabSimulateRequest(BaseModel):
     context: Optional[str] = None
     research_brief: Optional[ResearchBrief] = None
@@ -1322,6 +1352,7 @@ class CollabSimulateRequest(BaseModel):
     beam: int = Field(default=2, ge=1, le=4)
     adversary_enabled: Optional[bool] = None
     trajectory_enabled: Optional[bool] = None
+    pacer_enabled: Optional[bool] = None
     sync_clocks: bool = False
 
 
@@ -1416,6 +1447,66 @@ def update_work_trajectory(work_id: str, body: TrajectoryConfigRequest) -> Dict[
     return _compute_work_trajectory(memory, source="document")
 
 
+def _compute_work_pacer(memory: DocumentMemory, source: str = "document") -> Dict[str, Any]:
+    """实时从当前正文或共创定稿评估相变节拍器状态（无陈旧缓存）。"""
+    pacer = MonteiroBifurcationPacer()
+    actual_source = "cocreation" if source == "cocreation" else "document"
+    if actual_source == "cocreation":
+        session = _load_cocreation(memory)
+        base_segs = split_narrative_segments(session.base_context, max_segments=2)
+        turn_segs = [t.final_text for t in session.turns if t.final_text.strip()]
+        segments = base_segs + turn_segs
+    else:
+        segments = split_narrative_segments(memory.document_text, max_segments=8)
+
+    clocks = memory.adversary_clocks if memory.adversary_enabled else None
+    global_on = is_global_pacer_enabled()
+    effective_on = bool(memory.pacer_enabled and global_on)
+    st = pacer.evaluate_from_prose(
+        segments, active_clocks=clocks, manual_s=memory.pacer_manual_s
+    )
+    prompt_preview = (
+        pacer.format_pacer_prompt(st, enabled=effective_on)
+        if (segments or memory.pacer_manual_s is not None)
+        else ""
+    )
+    return {
+        **st.to_public_dict(enabled=effective_on),
+        "local_enabled": bool(memory.pacer_enabled),
+        "global_enabled": global_on,
+        "source": actual_source,
+        "segment_count": len(segments),
+        "prompt_preview": prompt_preview,
+    }
+
+
+@router.get("/works/{work_id}/pacer")
+def get_work_pacer(
+    work_id: str,
+    source: Literal["document", "cocreation"] = Query(default="document"),
+) -> Dict[str, Any]:
+    """实时评估作品的相变节拍器（测试特性）压力参数与分岔相区。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    return _compute_work_pacer(memory, source=source)
+
+
+@router.put("/works/{work_id}/pacer")
+def update_work_pacer(work_id: str, body: PacerConfigRequest) -> Dict[str, Any]:
+    """更新作品的相变节拍器开关或手动压力覆盖值。"""
+    store = get_work_store()
+    _entry, memory = _load_work(store, work_id)
+    if body.enabled is not None:
+        memory.pacer_enabled = bool(body.enabled)
+    if body.clear_manual:
+        memory.pacer_manual_s = None
+    elif body.manual_s is not None:
+        memory.pacer_manual_s = round(max(0.0, min(1.0, float(body.manual_s))), 2)
+    memory.metadata["updated_at"] = datetime.now().isoformat()
+    store.save_work(work_id, memory)
+    return _compute_work_pacer(memory, source="document")
+
+
 @router.get("/works/{work_id}/adversary")
 def get_work_adversary(work_id: str) -> Dict[str, Any]:
     """获取作品的反派 / 势力耦合时钟（作者视角完整返回）。"""
@@ -1496,6 +1587,7 @@ def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]
     client = _require_llm_client()
     adv_on = memory.adversary_enabled if body.adversary_enabled is None else bool(body.adversary_enabled)
     traj_on = memory.trajectory_enabled if body.trajectory_enabled is None else bool(body.trajectory_enabled)
+    pacer_on = memory.pacer_enabled if body.pacer_enabled is None else bool(body.pacer_enabled)
     agent = WorldSimulationAgent(client, world_wiki=memory.world_wiki)
     result = _call_llm(
         lambda: agent.run(
@@ -1510,6 +1602,8 @@ def collab_simulate(work_id: str, body: CollabSimulateRequest) -> Dict[str, Any]
             adversary_clocks=memory.adversary_clocks if memory.adversary_clocks else None,
             adversary_enabled=adv_on,
             trajectory_enabled=traj_on,
+            pacer_enabled=pacer_on,
+            pacer_manual_s=memory.pacer_manual_s,
         )
     )
     if body.sync_clocks and result.adversary_clocks:
@@ -1549,6 +1643,15 @@ def collab_plot(work_id: str, body: CollabPlotRequest) -> Dict[str, Any]:
     )
     if traj_ctx:
         reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
+    pacer_ctx = build_prose_pacer_context(
+        ctx,
+        enabled=memory.pacer_enabled,
+        active_clocks=(memory.adversary_clocks if memory.adversary_enabled else None),
+        manual_s=memory.pacer_manual_s,
+        override_hint=body.user_background,
+    )
+    if pacer_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{pacer_ctx}".strip() if reference_ctx else pacer_ctx
     if understanding:
         ctx = f"【已确认的文本理解】\n{understanding}\n\n【原文上下文】\n{ctx}"
     client = _require_llm_client()
@@ -1717,6 +1820,15 @@ def cocreation_turn(work_id: str, body: CoCreationTurnRequest) -> Dict[str, Any]
     )
     if traj_ctx:
         reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
+    pacer_ctx = build_prose_pacer_context(
+        live_segments,
+        enabled=memory.pacer_enabled,
+        active_clocks=(memory.adversary_clocks if memory.adversary_enabled else None),
+        manual_s=memory.pacer_manual_s,
+        override_hint=body.user_prompt.strip(),
+    )
+    if pacer_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{pacer_ctx}".strip() if reference_ctx else pacer_ctx
     client = _require_llm_client()
     pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
 
@@ -1805,6 +1917,15 @@ def cocreation_regenerate_turn(
     )
     if traj_ctx:
         reference_ctx = f"{reference_ctx}\n\n{traj_ctx}".strip() if reference_ctx else traj_ctx
+    pacer_ctx = build_prose_pacer_context(
+        live_segments,
+        enabled=memory.pacer_enabled,
+        active_clocks=(memory.adversary_clocks if memory.adversary_enabled else None),
+        manual_s=memory.pacer_manual_s,
+        override_hint=last_prompt,
+    )
+    if pacer_ctx:
+        reference_ctx = f"{reference_ctx}\n\n{pacer_ctx}".strip() if reference_ctx else pacer_ctx
     client = _require_llm_client()
     pipeline = CollaborativeWritingPipeline(client, world_wiki=memory.world_wiki)
 

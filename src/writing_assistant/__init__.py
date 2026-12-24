@@ -76,6 +76,22 @@ from .trajectory import (
     score_text_signals,
     split_narrative_segments,
 )
+from .pacer import (
+    BIFURCATION_S1,
+    BIFURCATION_S2,
+    DEFAULT_INITIAL_PRESSURE_S,
+    PACER_GUARDRAIL_NOTE,
+    STAGNATION_STEP_THRESHOLD,
+    MonteiroBifurcationPacer,
+    NarrativeRegime,
+    PhasePacerState,
+    PhaseTransitionPacer,
+    build_prose_pacer_context,
+    is_global_pacer_enabled,
+    regime_for_s,
+    regime_label,
+    set_global_pacer_enabled,
+)
 from .simulation_agent import WorldSimulationAgent, apply_state_changes
 from .world_wiki import WIKI_CATEGORIES, WikiPage, WorldWiki
 from .world_wiki_agent import LintIssue, LintReport, WikiUpdate, WorldWikiAgent
@@ -165,4 +181,18 @@ __all__ = [
     "is_pacing_override_text",
     "score_text_signals",
     "build_prose_trajectory_context",
+    "BIFURCATION_S1",
+    "BIFURCATION_S2",
+    "DEFAULT_INITIAL_PRESSURE_S",
+    "STAGNATION_STEP_THRESHOLD",
+    "PACER_GUARDRAIL_NOTE",
+    "NarrativeRegime",
+    "PhasePacerState",
+    "PhaseTransitionPacer",
+    "MonteiroBifurcationPacer",
+    "regime_for_s",
+    "regime_label",
+    "is_global_pacer_enabled",
+    "set_global_pacer_enabled",
+    "build_prose_pacer_context",
 ]

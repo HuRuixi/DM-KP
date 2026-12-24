@@ -35,6 +35,7 @@ from .retrievers import (
     KeywordLongTermMemoryRetriever,
     extract_terms,
 )
+from .pacer import DefaultPhasePacerController, PhasePacerController
 from .scheduler import DefaultCompanionScheduler
 from .trajectory import DefaultTrajectoryController, TrajectoryController
 from .validator import DefaultStateChangeValidator
@@ -69,6 +70,8 @@ __all__ = [
     "DefaultAdversaryController",
     "TrajectoryController",
     "DefaultTrajectoryController",
+    "PhasePacerController",
+    "DefaultPhasePacerController",
     "extract_terms",
     "DM_SYSTEM_PROMPT",
     "STATE_MARKER",

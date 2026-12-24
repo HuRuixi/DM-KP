@@ -784,6 +784,55 @@ def test_studio_trajectory_live_sync_and_toggle():
             cleanup()
 
 
+def test_studio_phase_pacer_live_eval_manual_and_toggle():
+    """测试写作工坊相变节拍器（测试特性 Beta）：实时评估、手动覆盖、作品开关与全局总开关联动。"""
+    from writing_assistant import set_global_pacer_enabled
+
+    with tempfile.TemporaryDirectory() as tmp:
+        c, cleanup = make_test_env(tmp, MockStudioLLMClient())
+        try:
+            set_global_pacer_enabled(True)
+            wid = c.post("/api/studio/works", json={"title": "节拍器测试"}).json()["id"]
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={
+                    "document_text": (
+                        "警报骤响！黑影持枪包围出口！\n\n"
+                        "剧痛与血迹蔓延，致命危机失控！\n\n"
+                        "倒计时疯狂跳动，绝境逼近！"
+                    )
+                },
+            )
+            p_hot = c.get(f"/api/studio/works/{wid}/pacer").json()
+            assert p_hot["enabled"] is True and p_hot["experimental"] is True
+            assert "当前压力参数 s=" in p_hot["prompt_preview"]
+
+            # 修改正文为休整后实时评估立即下降
+            c.put(
+                f"/api/studio/works/{wid}/document",
+                json={"document_text": "大家在安全旅馆休息喝茶，清晨微风平静。"},
+            )
+            p_calm = c.get(f"/api/studio/works/{wid}/pacer").json()
+            assert p_calm["pressure_s"] < p_hot["pressure_s"]
+
+            # 手动指定 s 与恢复自动
+            p_man = c.put(f"/api/studio/works/{wid}/pacer", json={"manual_s": 0.72}).json()
+            assert p_man["manual_override"] == 0.72 and p_man["regime"] == "convergence"
+            p_auto = c.put(f"/api/studio/works/{wid}/pacer", json={"clear_manual": True}).json()
+            assert p_auto["manual_override"] is None
+
+            # 作品级关闭与全局总开关关闭
+            p_off = c.put(f"/api/studio/works/{wid}/pacer", json={"enabled": False}).json()
+            assert p_off["enabled"] is False and p_off["prompt_preview"] == ""
+            c.put(f"/api/studio/works/{wid}/pacer", json={"enabled": True})
+            set_global_pacer_enabled(False)
+            p_global_off = c.get(f"/api/studio/works/{wid}/pacer").json()
+            assert p_global_off["global_enabled"] is False and p_global_off["prompt_preview"] == ""
+        finally:
+            set_global_pacer_enabled(None)
+            cleanup()
+
+
 def main():
     tests = [
         test_works_crud,
@@ -798,6 +847,7 @@ def main():
         test_cocreation_workflow,
         test_adversary_clocks_and_coupled_simulation,
         test_studio_trajectory_live_sync_and_toggle,
+        test_studio_phase_pacer_live_eval_manual_and_toggle,
     ]
     passed = 0
     for fn in tests:

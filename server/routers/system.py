@@ -5,7 +5,14 @@ from typing import Optional
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from ..deps import get_llm_settings, is_fake_llm, is_llm_configured, update_llm_settings
+from ..deps import (
+    get_experimental_features,
+    get_llm_settings,
+    is_fake_llm,
+    is_llm_configured,
+    update_experimental_features,
+    update_llm_settings,
+)
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -16,6 +23,12 @@ class LLMSettingsUpdate(BaseModel):
     model_id: Optional[str] = None
     base_url: Optional[str] = None
     api_key: Optional[str] = None
+
+
+class ExperimentalFeaturesUpdate(BaseModel):
+    """实验性测试特性总开关更新请求体（内存级生效，即时覆盖全平台）。"""
+
+    phase_pacer_enabled: Optional[bool] = None
 
 
 # -------------------- 健康检查与设置 --------------------
@@ -30,7 +43,20 @@ def health() -> dict:
         "llm_configured": is_llm_configured(),
         "model": settings["model_id"],
         "fake": is_fake_llm(),
+        "experimental_features": get_experimental_features(),
     }
+
+
+@router.get("/settings/features")
+def read_experimental_features() -> dict:
+    """读取实验性测试特性总开关状态。"""
+    return get_experimental_features()
+
+
+@router.put("/settings/features")
+def write_experimental_features(body: ExperimentalFeaturesUpdate) -> dict:
+    """切换实验性测试特性总开关（即时生效）。"""
+    return update_experimental_features(phase_pacer_enabled=body.phase_pacer_enabled)
 
 
 @router.get("/settings/llm")

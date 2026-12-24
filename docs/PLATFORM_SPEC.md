@@ -197,11 +197,14 @@
 ### 6.1 平台基础（`api` worker）
 - `GET /api/health` → `{ ok, llm_configured, model, fake }`
 - `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 状态图拓扑、软/硬门禁规则、9 个可升级组件清单与 Mermaid 定义）
-- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, adversary_enabled, adversary_clocks, trajectory_enabled, observable_trace, trajectory_strip, memory_count, recent_memories }`（上下文检查器与暗流时钟均已严格脱敏）
+- `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, adversary_enabled, adversary_clocks, trajectory_enabled, observable_trace, trajectory_strip, pacer_enabled, local_pacer_enabled, global_pacer_enabled, pacer, pacer_prompt, memory_count, recent_memories }`（上下文检查器与暗流时钟均已严格脱敏）
 - `PATCH /api/sessions/{id}/adversary/{clock_id}` body `{ action: "pause"|"resume"|"rewind"|"advance"|"resolve", step?: int }` → 玩家直接控制幕后态势时钟，返回脱敏状态。
 - `POST /api/sessions/{id}/trajectory/reset` → 一键清空会话的低维状态延迟轨迹（Takens 轨迹），消除历史节奏惯性。
-- Studio 反派时钟与耦合推演：`GET /api/studio/works/{work_id}/adversary`、`PUT /api/studio/works/{work_id}/adversary`、`POST /api/studio/works/{work_id}/adversary/seed`（从 Wiki/KG 确定性锚定提取），`POST /api/studio/works/{work_id}/collab/simulate` 支持 `adversary_enabled`、`trajectory_enabled` 与 `sync_clocks`。
+- `PATCH /api/sessions/{id}/pacer` body `{ action: "enable"|"disable"|"adjust"|"set"|"reset", delta?: float, value?: float|null }` → 玩家实时控制测试特性「相变节拍器」。
+- `GET /api/settings/features` 与 `PUT /api/settings/features` body `{ phase_pacer_enabled?: bool }` → 全局运行态实验性测试特性总开关（亦支持环境变量 `DMKP_PHASE_PACER=0`）。
+- Studio 反派时钟与耦合推演：`GET /api/studio/works/{work_id}/adversary`、`PUT /api/studio/works/{work_id}/adversary`、`POST /api/studio/works/{work_id}/adversary/seed`（从 Wiki/KG 确定性锚定提取），`POST /api/studio/works/{work_id}/collab/simulate` 支持 `adversary_enabled`、`trajectory_enabled`、`pacer_enabled` 与 `sync_clocks`。
 - Studio 低维状态延迟轨迹：`GET /api/studio/works/{work_id}/trajectory?source=document|cocreation`（实时从当前正文/共创定稿重算，无陈旧缓存）与 `PUT /api/studio/works/{work_id}/trajectory`（开关切换）。
+- Studio 相变节拍器（测试特性 Beta）：`GET /api/studio/works/{work_id}/pacer?source=document|cocreation` 与 `PUT /api/studio/works/{work_id}/pacer`（开关与手动压力覆盖值）。
 - `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
 - `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
 - `GET /api/rulesets` → `[{ id, name, gm_title, description }]`

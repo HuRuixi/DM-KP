@@ -63,6 +63,9 @@ export interface WorkDocument {
   reference_title?: string
   active_style?: string
   trajectory_enabled?: boolean
+  pacer_enabled?: boolean
+  local_pacer_enabled?: boolean
+  pacer_manual_s?: number | null
 }
 
 export interface SnapshotItem {
@@ -108,6 +111,9 @@ export interface StudioWiki {
   reference_title?: string
   active_style?: string
   trajectory_enabled?: boolean
+  pacer_enabled?: boolean
+  local_pacer_enabled?: boolean
+  pacer_manual_s?: number | null
 }
 
 export interface LintIssue {
@@ -590,6 +596,8 @@ export const collabSimulate = (
     branching?: number
     beam?: number
     adversary_enabled?: boolean
+    trajectory_enabled?: boolean
+    pacer_enabled?: boolean
     sync_clocks?: boolean
   },
 ) =>
@@ -697,6 +705,45 @@ export const updateWorkTrajectory = (workId: string, enabled: boolean) =>
   request<StudioTrajectoryState>(`/api/studio/works/${enc(workId)}/trajectory`, {
     method: 'PUT',
     body: JSON.stringify({ enabled }),
+  })
+
+/* -------------------- 相变节拍器（测试特性 Beta） -------------------- */
+
+export interface StudioPacerState {
+  enabled: boolean
+  local_enabled: boolean
+  global_enabled: boolean
+  experimental?: boolean
+  pressure_s: number
+  auto_pressure_s: number
+  regime: 'exploration' | 'bifurcation' | 'convergence'
+  regime_label: string
+  thresholds: [number, number]
+  stagnant_steps: number
+  stagnation_nudge: boolean
+  manual_override: number | null
+  last_delta: number
+  updated_step: number
+  source: 'document' | 'cocreation'
+  segment_count: number
+  prompt_preview: string
+}
+
+export const getWorkPacer = (
+  workId: string,
+  source: 'document' | 'cocreation' = 'document',
+) =>
+  request<StudioPacerState>(
+    `/api/studio/works/${enc(workId)}/pacer?source=${source}`,
+  )
+
+export const updateWorkPacer = (
+  workId: string,
+  body: { enabled?: boolean; manual_s?: number; clear_manual?: boolean },
+) =>
+  request<StudioPacerState>(`/api/studio/works/${enc(workId)}/pacer`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
   })
 
 /* -------------------- 共创续写 -------------------- */

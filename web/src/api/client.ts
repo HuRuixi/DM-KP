@@ -7,11 +7,13 @@ import type {
   CreateSessionRequest,
   CreateSessionResponse,
   DiceRollResponse,
+  ExperimentalFeatures,
   HealthResponse,
   LLMSettings,
   LLMSettingsUpdate,
   ModuleDetail,
   ModuleSummary,
+  PhasePacerPublicState,
   PresetWikiSummary,
   PublicAdversaryClock,
   RulesetInfo,
@@ -69,6 +71,15 @@ export const getLLMSettings = () => request<LLMSettings>('/api/settings/llm')
 
 export const updateLLMSettings = (body: LLMSettingsUpdate) =>
   request<LLMSettings>('/api/settings/llm', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
+export const getExperimentalFeatures = () =>
+  request<ExperimentalFeatures>('/api/settings/features')
+
+export const updateExperimentalFeatures = (body: Partial<ExperimentalFeatures>) =>
+  request<ExperimentalFeatures>('/api/settings/features', {
     method: 'PUT',
     body: JSON.stringify(body),
   })
@@ -142,6 +153,18 @@ export const resetSessionTrajectory = (sessionId: string) =>
   request<{ ok: boolean; state: SessionDetailResponse['state'] }>(
     `/api/sessions/${encodeURIComponent(sessionId)}/trajectory/reset`,
     { method: 'POST' },
+  )
+
+export const controlSessionPacer = (
+  sessionId: string,
+  body: { action: 'enable' | 'disable' | 'adjust' | 'set' | 'reset'; delta?: number; value?: number | null },
+) =>
+  request<{ pacer: PhasePacerPublicState; state: SessionDetailResponse['state'] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/pacer`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
   )
 
 export const rollDice = (sessionId: string, notation: string) =>

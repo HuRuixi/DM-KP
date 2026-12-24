@@ -6,13 +6,16 @@ import {
   extractReference,
   generateUnderstanding,
   getReference,
+  getWorkPacer,
   getWorkTrajectory,
   listStyles,
   retrieveReference,
   saveUnderstanding,
   setActiveStyle,
+  updateWorkPacer,
   updateWorkTrajectory,
   type ReferenceWork,
+  type StudioPacerState,
   type StudioTrajectoryState,
   type WorkDocument,
   type WritingStyleSkill,
@@ -46,6 +49,8 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
 
   // 低维状态延迟轨迹（Takens 观测）
   const [trajectory, setTrajectory] = useState<StudioTrajectoryState | null>(null)
+  // 相变节拍器（测试特性 Beta）
+  const [pacer, setPacer] = useState<StudioPacerState | null>(null)
 
   useEffect(() => {
     setUnderstanding(doc.understanding || '')
@@ -53,14 +58,16 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
 
   const loadContextData = useCallback(async () => {
     try {
-      const [refRes, styleRes, trajRes] = await Promise.all([
+      const [refRes, styleRes, trajRes, pacerRes] = await Promise.all([
         getReference(workId),
         listStyles(),
         getWorkTrajectory(workId, 'document'),
+        getWorkPacer(workId, 'document'),
       ])
       setRefWork(refRes.reference)
       setStyles(styleRes.styles)
       setTrajectory(trajRes)
+      setPacer(pacerRes)
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : '加载上下文配置失败')
     }
@@ -74,7 +81,42 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
     getWorkTrajectory(workId, 'document')
       .then((res) => setTrajectory(res))
       .catch(() => undefined)
+    getWorkPacer(workId, 'document')
+      .then((res) => setPacer(res))
+      .catch(() => undefined)
   }, [workId, doc.updated_at])
+
+  async function handleTogglePacer(enabled: boolean) {
+    setBusy(true)
+    try {
+      const res = await updateWorkPacer(workId, { enabled })
+      setPacer(res)
+      await onRefreshDoc()
+      onNotify('info', enabled ? '已开启测试特性「相变节拍器」。' : '已关闭测试特性「相变节拍器」（100% 静默）。')
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '更新节拍器开关失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleManualPacer(manual_s: number) {
+    try {
+      const res = await updateWorkPacer(workId, { manual_s })
+      setPacer(res)
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '设置压力参数失败')
+    }
+  }
+
+  async function handleClearManualPacer() {
+    try {
+      const res = await updateWorkPacer(workId, { clear_manual: true })
+      setPacer(res)
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : '恢复自动评估失败')
+    }
+  }
 
   async function handleRefreshTrajectory() {
     setBusy(true)
@@ -349,6 +391,107 @@ export function ContextTab({ workId, doc, onRefreshDoc, onNotify }: ContextTabPr
             )}
           </div>
         )}
+      </div>
+
+      {/* 1.6 相变节拍器（测试特性 Beta） */}
+      <div className="card stack">
+        <div className="panel-title">
+          <div className="row" style={{ gap: 8 }}>
+            <span>相变节拍器 // PHASE-TRANSITION PACER</span>
+            <span className="badge badge-warning" style={{ fontSize: 10 }}>
+              测试特性 Beta
+            </span>
+          </div>
+          <label className="checkbox-row" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={pacer?.local_enabled ?? (doc.local_pacer_enabled !== false)}
+              disabled={busy}
+              onChange={(e) => handleTogglePacer(e.target.checked)}
+            />
+            <span>启用节拍器</span>
+          </label>
+        </div>
+        <div className="field-hint">
+          依据双分岔阈值（s1=0.34 / s2=0.58）由当前正文与活跃势力进度实时评估叙事压力 s（无陈旧缓存，作者转向/休整提示优先）。
+        </div>
+        {pacer && !pacer.global_enabled ? (
+          <div className="field-hint">已在系统设置中全局关闭测试特性「相变节拍器」（当前 100% 静默）。</div>
+        ) : pacer && !pacer.enabled ? (
+          <div className="field-hint">当前作品已关闭相变节拍器（100% 静默）。</div>
+        ) : pacer ? (
+          <div className="stack" style={{ gap: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+              <span className="mono" style={{ fontSize: 12.5 }}>
+                压力 s = {pacer.pressure_s.toFixed(2)}
+                {pacer.manual_override != null ? `（手动覆盖 · 自动=${pacer.auto_pressure_s.toFixed(2)}）` : '（自动评估）'}
+              </span>
+              <span className="badge">{pacer.regime_label}</span>
+            </div>
+            <div
+              style={{
+                position: 'relative',
+                height: 8,
+                borderRadius: 4,
+                background: 'rgba(255,255,255,0.08)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.max(4, Math.min(100, Math.round(pacer.pressure_s * 100)))}%`,
+                  height: '100%',
+                  background:
+                    pacer.regime === 'convergence'
+                      ? '#ef4444'
+                      : pacer.regime === 'bifurcation'
+                        ? '#f59e0b'
+                        : '#10b981',
+                }}
+              />
+              <span
+                title="s1=0.34"
+                style={{ position: 'absolute', left: '34%', top: 0, bottom: 0, width: 1, background: 'rgba(255,255,255,0.6)' }}
+              />
+              <span
+                title="s2=0.58"
+                style={{ position: 'absolute', left: '58%', top: 0, bottom: 0, width: 1, background: 'rgba(255,255,255,0.6)' }}
+              />
+            </div>
+            <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <input
+                type="range"
+                min={0.05}
+                max={0.95}
+                step={0.01}
+                value={pacer.pressure_s}
+                onChange={(e) => handleManualPacer(Number(e.target.value))}
+                style={{ flex: 1, minWidth: 160 }}
+              />
+              {pacer.manual_override != null && (
+                <button className="btn btn-xs" onClick={handleClearManualPacer}>
+                  恢复自动评估
+                </button>
+              )}
+            </div>
+            {pacer.prompt_preview && (
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: '8px 10px',
+                  fontSize: 11.5,
+                  background: 'rgba(255,255,255,0.03)',
+                  borderRadius: 'var(--radius-sm)',
+                  whiteSpace: 'pre-wrap',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {pacer.prompt_preview}
+              </pre>
+            )}
+          </div>
+        ) : null}
       </div>
 
       {/* 2. 同人模式 Reference */}

@@ -60,6 +60,10 @@ class StructuredWorldView(BaseModel):
     variables: Dict[str, Any] = Field(default_factory=dict)
     active_rules: List[str] = Field(default_factory=list)
     pending_checks_summary: List[str] = Field(default_factory=list)
+    pacer_enabled: bool = True
+    narrative_pressure_s: float = 0.18
+    narrative_regime: str = "exploration"
+    narrative_regime_label: str = "第一幕·稳态探索区"
 
 
 class RetrievedWikiSnippet(BaseModel):
@@ -299,7 +303,7 @@ class CompanionScheduler(ABC):
 
 
 class TRPGPipeline:
-    """可插拔跑团架构管道容器：聚合 10 个可独立替换升级的组件。"""
+    """可插拔跑团架构管道容器：聚合 11 个可独立替换升级的组件。"""
 
     def __init__(
         self,
@@ -314,6 +318,7 @@ class TRPGPipeline:
         scheduler: CompanionScheduler,
         adversary_engine: Any = None,
         trajectory_observer: Any = None,
+        phase_pacer: Any = None,
     ):
         self.input_classifier = input_classifier
         self.world_projector = world_projector
@@ -333,6 +338,11 @@ class TRPGPipeline:
 
             trajectory_observer = DefaultTrajectoryController()
         self.trajectory_observer = trajectory_observer
+        if phase_pacer is None:
+            from .pacer import DefaultPhasePacerController
+
+            phase_pacer = DefaultPhasePacerController()
+        self.phase_pacer = phase_pacer
 
     @classmethod
     def default(cls) -> "TRPGPipeline":
@@ -340,6 +350,7 @@ class TRPGPipeline:
         from .adversary import DefaultAdversaryController
         from .context_manager import DefaultContextManager, DefaultWorldStateProjector
         from .input_classifier import RuleBasedInputClassifier
+        from .pacer import DefaultPhasePacerController
         from .retrievers import (
             DefaultMemoryMaintainer,
             KeywordDynamicWikiRetriever,
@@ -354,12 +365,14 @@ class TRPGPipeline:
         memory_retriever = KeywordLongTermMemoryRetriever()
         adversary_ctrl = DefaultAdversaryController()
         trajectory_ctrl = DefaultTrajectoryController()
+        pacer_ctrl = DefaultPhasePacerController()
         context_manager = DefaultContextManager(
             world_projector=projector,
             wiki_retriever=wiki_retriever,
             memory_retriever=memory_retriever,
             adversary_engine=adversary_ctrl,
             trajectory_observer=trajectory_ctrl,
+            phase_pacer=pacer_ctrl,
         )
         return cls(
             input_classifier=RuleBasedInputClassifier(),
@@ -372,11 +385,13 @@ class TRPGPipeline:
             scheduler=DefaultCompanionScheduler(),
             adversary_engine=adversary_ctrl,
             trajectory_observer=trajectory_ctrl,
+            phase_pacer=pacer_ctrl,
         )
 
     def describe(self) -> List[Dict[str, str]]:
         """返回各架构环节的接口基类、当前实现与后续升级方向说明。"""
         from .adversary import AdversaryController
+        from .pacer import PhasePacerController
         from .trajectory import TrajectoryController
 
         items = [
@@ -390,6 +405,7 @@ class TRPGPipeline:
             ("scheduler", "同伴发言调度", CompanionScheduler, self.scheduler),
             ("adversary_engine", "耦合反派 / 势力时钟引擎", AdversaryController, self.adversary_engine),
             ("trajectory_observer", "低维可观测量延迟状态轨迹", TrajectoryController, self.trajectory_observer),
+            ("phase_pacer", "叙事压力 s 相变节拍器（测试特性）", PhasePacerController, self.phase_pacer),
         ]
         return [
             {

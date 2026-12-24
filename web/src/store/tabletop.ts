@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import {
   controlSessionAdversaryClock,
+  controlSessionPacer,
   getSession,
   getSessionInspector,
   patchSession,
@@ -48,6 +49,7 @@ interface TabletopStore {
   freeRoll: (notation: string) => Promise<void>
   updateSettings: (patch: SessionPatchRequest) => Promise<void>
   controlClock: (clockId: string, action: 'pause' | 'resume' | 'rewind' | 'advance' | 'resolve') => Promise<void>
+  controlPacer: (action: 'enable' | 'disable' | 'adjust' | 'set' | 'reset', opts?: { delta?: number; value?: number | null }) => Promise<void>
   resetTrajectory: () => Promise<void>
   clearError: () => void
   clearNotice: () => void
@@ -313,6 +315,28 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
       }))
     } catch (err) {
       set({ error: err instanceof Error ? err.message : '调整态势时钟失败' })
+    }
+  },
+
+  controlPacer: async (action, opts) => {
+    const { sessionId } = get()
+    if (!sessionId) return
+    set({ error: null })
+    try {
+      const res = await controlSessionPacer(sessionId, { action, ...opts })
+      set((s) => ({
+        state: res.state,
+        inspector: s.inspector
+          ? {
+              ...s.inspector,
+              pacer_enabled: res.pacer.enabled,
+              local_pacer_enabled: res.state.pacer_enabled,
+              pacer: res.pacer,
+            }
+          : s.inspector,
+      }))
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '调整相变节拍器失败' })
     }
   },
 

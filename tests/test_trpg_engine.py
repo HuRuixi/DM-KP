@@ -1442,7 +1442,7 @@ def test_langgraph_spec_and_mermaid():
     }
     assert gate_nodes <= set(spec["nodes"])
     assert {"context_assemble", "validate_patch", "dismiss_checks"} <= set(spec["nodes"])
-    assert len(spec["components"]) == 10
+    assert len(spec["components"]) == 11
     comp_keys = {c["key"] for c in spec["components"]}
     assert {
         "input_classifier",
@@ -1455,11 +1455,12 @@ def test_langgraph_spec_and_mermaid():
         "scheduler",
         "adversary_engine",
         "trajectory_observer",
+        "phase_pacer",
     } == comp_keys
     assert any(e["conditional"] for e in spec["edges"])
     for node_name in gate_nodes:
         assert node_name in spec["mermaid"]
-    print("✅ LangGraph 状态图拓扑、10大可升级组件与 Mermaid 可视化测试通过")
+    print("✅ LangGraph 状态图拓扑、11大可升级组件与 Mermaid 可视化测试通过")
 
 
 def test_langgraph_pending_check_and_duplicate_start_gates():
@@ -1876,6 +1877,79 @@ def test_trpg_observable_trajectory_no_overconstraint_and_ooc_override():
     print("✅ TRPG 低维状态延迟轨迹（防过度约束 / 防剧透 / OOC 静默纠偏 / 撤销）测试通过")
 
 
+def test_trpg_phase_pacer_beta_toggle_ooc_and_redaction():
+    """TRPG 相变节拍器（测试特性 Beta）：Round 0 静默、防剧透、OOC 降压/关闭、全局开关与撤销。"""
+    from writing_assistant import AdversaryClock, set_global_pacer_enabled
+    from trpg.pipeline import DefaultPhasePacerController, RuleBasedInputClassifier
+
+    try:
+        set_global_pacer_enabled(True)
+        state = _coc_state(auto_roll=True)
+        state.secrets = "SECRET_PACER_KP_ONLY"
+        state.dm_outline = "SECRET_PACER_OUTLINE"
+        state.adversary_clocks = [
+            AdversaryClock(
+                name="未揭露反派真名XYZ",
+                public_alias="暗影",
+                revealed=False,
+                goal="吞没旧港",
+                secret_agenda="SECRET_PACER_AGENDA",
+                progress=3,
+                max_segments=6,
+                alertness=0.6,
+            )
+        ]
+        state.characters[0].talkativeness = 0.0
+        sess = TRPGSession(state, FakeLLMClient(check_every=10), rng=random.Random(701))
+        ctrl = DefaultPhasePacerController()
+
+        # 1. 开团 Round 0 静默，绝不打扰开场叙事
+        _collect_play(sess, {"type": "start"})
+        assert ctrl.format_dm_context(state) == ""
+
+        # 2. 推进回合后压力 s 累进并进入 priority=61 段落，且严禁泄露私密或篡改门禁 phase
+        _collect_play(sess, {"type": "say", "text": "警报骤响，黑影持枪包围，危机逼近！"})
+        assert state.round == 1 and state.phase == "idle"
+        assert state.pacer_state.pressure_s > 0.18
+        msgs, report = sess._assemble_dm_context()
+        pacer_secs = [s for s in report.sections if s.key == "phase_pacer"]
+        assert len(pacer_secs) == 1 and pacer_secs[0].priority == 61
+        assert "当前压力参数 s=" in msgs[0]["content"]
+        for secret in ("未揭露反派真名XYZ", "SECRET_PACER_AGENDA", "SECRET_PACER_KP_ONLY"):
+            assert secret not in json.dumps(state.pacer_state.to_public_dict(), ensure_ascii=False)
+            assert secret not in pacer_secs[0].content
+
+        # 3. 自然语言节奏纠偏 -> 识别为 correction、当轮静默并下调 pressure_s
+        state.pacer_state.pressure_s = 0.62
+        state.pacer_state.sync_regime()
+        classifier = RuleBasedInputClassifier()
+        parsed = classifier.classify("高潮太早了，先别收尾，大家在安全旅馆休息", state)
+        assert parsed.intent == "correction"
+        assert ctrl.format_dm_context(state, parsed_input=parsed) == ""
+        _collect_play(sess, {"type": "say", "text": "高潮太早了，先别收尾，大家在安全旅馆休息"})
+        assert state.pacer_state.pressure_s < 0.62
+
+        # 4. 全局关闭总开关立即 100% 静默
+        set_global_pacer_enabled(False)
+        assert ctrl.format_dm_context(state) == ""
+        set_global_pacer_enabled(True)
+
+        # 5. undo_last_turn 可完整回滚压力值
+        prev_s = state.pacer_state.pressure_s
+        _collect_play(sess, {"type": "say", "text": "我冲进燃烧的仓库搏斗！"})
+        assert state.pacer_state.pressure_s > prev_s
+        assert sess.undo_last_turn() is True
+        assert state.pacer_state.pressure_s == prev_s
+
+        # 6. 玩家发送“关闭节拍器” -> 自动关闭本局测试特性
+        _collect_play(sess, {"type": "say", "text": "关闭节拍器"})
+        assert state.pacer_enabled is False
+        assert ctrl.format_dm_context(state) == ""
+    finally:
+        set_global_pacer_enabled(None)
+    print("✅ TRPG 相变节拍器（测试特性 Beta / 静默 / OOC 降压关闭 / 防剧透 / 撤销）测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -1929,4 +2003,5 @@ if __name__ == "__main__":
     test_pipeline_upgrade_hooks_pluggability()
     test_trpg_adversary_clock_anti_hallucination_ooc_and_redaction()
     test_trpg_observable_trajectory_no_overconstraint_and_ooc_override()
-    print("\n🎉 TRPG 新引擎测试全部通过（52/52）")
+    test_trpg_phase_pacer_beta_toggle_ooc_and_redaction()
+    print("\n🎉 TRPG 新引擎测试全部通过（53/53）")

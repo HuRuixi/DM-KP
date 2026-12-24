@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from writing_assistant import AdversaryClock, AdversaryUpdate, ObservableSnapshot, WorldWiki
+from writing_assistant import AdversaryClock, AdversaryUpdate, ObservableSnapshot, PhasePacerState, WorldWiki
 
 
 def _short_id() -> str:
@@ -267,6 +267,12 @@ class SessionState(BaseModel):
     )
     observable_trace: List[ObservableSnapshot] = Field(
         default_factory=list, description="最近回合的低维状态观测序列（仅含公开状态，无剧透）"
+    )
+    pacer_enabled: bool = Field(
+        default=True, description="是否启用叙事压力 s 相变节拍器（测试特性，用户可随时关闭）"
+    )
+    pacer_state: PhasePacerState = Field(
+        default_factory=PhasePacerState, description="相变节拍器公开状态（仅含归一化标量，无剧透）"
     )
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")

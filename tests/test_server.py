@@ -728,7 +728,7 @@ def test_langgraph_and_unified_characters_api():
     assert any(e["type"] == "gate_notice" and e["code"] == "pending_checks_cancelled_by_ooc" for e in corr_evs)
 
     # 8. 上下文检查器接口与脱敏验证 + graph components 字段
-    assert len(g_spec.get("components", [])) == 10
+    assert len(g_spec.get("components", [])) == 11
     r_insp = client.get(f"/api/sessions/{sid}/inspector")
     assert r_insp.status_code == 200, r_insp.text
     insp = r_insp.json()
@@ -801,6 +801,47 @@ def test_session_trajectory_inspector_and_reset_api():
     assert client.get(f"/api/sessions/{sid}/inspector").json()["observable_trace"] == []
 
 
+def test_experimental_phase_pacer_global_and_session_api():
+    from writing_assistant import set_global_pacer_enabled
+
+    client = _make_client()
+    try:
+        # 1. 全局开关读取与切换（含 /api/health）
+        f0 = client.get("/api/settings/features")
+        assert f0.status_code == 200 and f0.json()["phase_pacer_enabled"] is True
+        assert client.get("/api/health").json()["experimental_features"]["phase_pacer_enabled"] is True
+
+        sid = _create_coc_session(client)
+        assert client.patch(f"/api/sessions/{sid}", json={"auto_roll": True}).status_code == 200
+        assert client.post(f"/api/sessions/{sid}/turn", json={"type": "start"}).status_code == 200
+        assert client.post(f"/api/sessions/{sid}/turn", json={"type": "say", "text": "我冲入旧仓库面对危机。"}).status_code == 200
+
+        insp = client.get(f"/api/sessions/{sid}/inspector").json()
+        assert insp["pacer_enabled"] is True and insp["global_pacer_enabled"] is True
+        assert "当前压力参数 s=" in insp["pacer_prompt"]
+
+        # 2. 会话级微调：升压 / 降压 / 重置 / 关闭
+        r_set = client.patch(f"/api/sessions/{sid}/pacer", json={"action": "set", "value": 0.65})
+        assert r_set.status_code == 200 and r_set.json()["pacer"]["regime"] == "convergence"
+        r_adj = client.patch(f"/api/sessions/{sid}/pacer", json={"action": "adjust", "delta": -0.20})
+        assert r_adj.status_code == 200 and r_adj.json()["pacer"]["regime"] == "bifurcation"
+        r_rst = client.patch(f"/api/sessions/{sid}/pacer", json={"action": "reset"})
+        assert r_rst.status_code == 200 and r_rst.json()["pacer"]["pressure_s"] == 0.18
+        r_dis = client.patch(f"/api/sessions/{sid}/pacer", json={"action": "disable"})
+        assert r_dis.status_code == 200 and r_dis.json()["pacer"]["enabled"] is False
+        assert client.get(f"/api/sessions/{sid}/inspector").json()["pacer_prompt"] == ""
+        assert client.patch(f"/api/sessions/{sid}/pacer", json={"action": "enable"}).status_code == 200
+
+        # 3. 全局总开关关闭立即静音全平台会话
+        assert client.put("/api/settings/features", json={"phase_pacer_enabled": False}).json()["phase_pacer_enabled"] is False
+        insp_g_off = client.get(f"/api/sessions/{sid}/inspector").json()
+        assert insp_g_off["global_pacer_enabled"] is False
+        assert insp_g_off["pacer_enabled"] is False
+        assert insp_g_off["pacer_prompt"] == ""
+    finally:
+        set_global_pacer_enabled(None)
+
+
 # -------------------- 入口 --------------------
 
 if __name__ == "__main__":
@@ -818,6 +859,7 @@ if __name__ == "__main__":
         test_langgraph_and_unified_characters_api,
         test_adversary_clock_control_and_redaction_api,
         test_session_trajectory_inspector_and_reset_api,
+        test_experimental_phase_pacer_global_and_session_api,
     ]
     passed = 0
     try:
