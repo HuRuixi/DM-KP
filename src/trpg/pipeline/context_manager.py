@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..models import ChatMessage, SessionState
 from ..rules import get_ruleset
+from ..world_clock import format_clock_brief
 from .interfaces import (
     ContextInspectionReport,
     ContextManager,
@@ -40,9 +41,29 @@ DM_SYSTEM_PROMPT = """你是一位资深 TRPG 主持人（{gm_title}），主持
   "suggested_actions": ["行动建议1", "行动建议2", "行动建议3"],
   "scene": {{"location": "地点", "time": "时间", "mood": "氛围"}},
   "adversary_updates": [{{"name": "仅限已登记幕后势力名", "progress_delta": 0, "alertness_delta": 0.0, "omen": "对外侧面征兆（不含剧透）", "reason": "变更原因"}}],
+  "asset_updates": [{{"asset_id": "AST-xxxx或留空", "name": "资产名", "owner": "归属", "location": "位置", "status": "完好/受损/丢失/寄放", "equipped": true, "reason": "变更原因"}}],
+  "time_advance_minutes": null,
   "wiki_notes": "需记入世界wiki的新设定或关键事件，无则留空字符串"
 }}
-无变更的数组留空 []（严禁在 adversary_updates 中虚空编造未登记的势力），无需更新的 scene 留空 {{}}。"""
+无变更的数组留空 []（严禁在 adversary_updates 中虚空编造未登记的势力），无需更新的 scene 留空 {{}}，time_advance_minutes 不确定时填 null。"""
+
+
+def _format_assets_context(state: SessionState) -> str:
+    """格式化已登记的重要资产台账摘要（优先复用 assets.format_assets_brief）。"""
+    if not state.assets:
+        return ""
+    try:
+        from ..assets import format_assets_brief  # type: ignore[import-not-found]
+
+        return str(format_assets_brief(state) or "").strip()
+    except Exception:
+        lines = []
+        for a in state.assets[:12]:
+            eq = "（已装备）" if a.equipped else ""
+            lines.append(
+                f"- {a.asset_id} {a.name}{eq}｜归属：{a.owner or '未登记'}｜位置：{a.location}｜状态：{a.status}"
+            )
+        return "\n".join(lines)
 
 
 def _format_scene_text(state: SessionState) -> str:
@@ -310,8 +331,20 @@ class DefaultContextManager(ContextManager):
         )
         _add_sec("system_rules", "主持人协议与规则", sys_core, priority=100, source="ruleset")
 
-        # P95：玩家 OOC / 修正指令最高优先级提醒
-        if parsed_input is not None and intent in ("correction", "ooc"):
+        # P95：玩家 OOC / 修正指令 / 只读咨询最高优先级提醒
+        is_readonly_query = parsed_input is not None and (
+            intent == "ooc_query" or parsed_input.preserve_world_state
+        )
+        if is_readonly_query and parsed_input is not None:
+            query_lines = [
+                f"玩家本轮发起的是只读场外（OOC）规则或状态咨询：{parsed_input.clean_text}",
+                f"请以 {ruleset.gm_title} 身份简明准确地回答玩家的规则/状态/检定疑问，绝不剧透私密设定，也不推进剧情。",
+                "【强制约束】<<<STATE>>> 后所有状态变更数组（state_changes / sheet_changes / check_requests / "
+                "adversary_updates / asset_updates）必须全部留空 []，scene 留空 {}，wiki_notes 留空 \"\"，"
+                "time_advance_minutes 设为 null。",
+            ]
+            _add_sec("ooc_correction", "玩家规则/状态咨询（只读 OOC）", "\n".join(query_lines), priority=95, source="input_classifier")
+        elif parsed_input is not None and intent in ("correction", "ooc"):
             note_lines = [
                 f"玩家本轮发送了场外/修正指令：{parsed_input.clean_text}",
                 "请优先核对角色表、可用技能清单与玩家诉求，诚实纠偏并给出顺畅的后续裁决；"
@@ -321,16 +354,23 @@ class DefaultContextManager(ContextManager):
                 note_lines.append("（系统已按修正意图暂缓/清空先前存在争议的待结算检定。）")
             _add_sec("ooc_correction", "玩家修正/OOC 指令", "\n".join(note_lines), priority=95, source="input_classifier")
 
-        # P90：结构化世界状态（当前场景 / 玩家角色 / 角色表含完整技能 / 变量 / 硬规则）
+        # P90：结构化世界状态（当前场景 / 统一时钟 / 玩家角色 / 角色表含完整技能 / 资产 / 变量 / 硬规则）
         state_blocks: List[str] = []
         if world_view.scene_text:
             state_blocks.append(f"【当前场景】\n{world_view.scene_text}")
+        if state.game_clock is not None:
+            clock_brief = format_clock_brief(state.game_clock)
+            if clock_brief:
+                state_blocks.append(f"【统一游戏时钟】\n{clock_brief}")
         if state.mode == "扮演" and (state.persona.description.strip() or state.persona.name):
             pc_desc = state.persona.description.strip() or "（无详细背景）"
             state_blocks.append(f"【玩家角色 {state.persona.name}】\n{pc_desc}")
         sheets_lines = ([world_view.pc_summary] if world_view.pc_summary else []) + world_view.party_summaries
         if sheets_lines:
             state_blocks.append("【角色表】\n" + "\n".join(sheets_lines))
+        assets_brief = _format_assets_context(state)
+        if assets_brief:
+            state_blocks.append(f"【重要资产台账】\n{assets_brief}")
         if world_view.variables:
             state_blocks.append(f"【游戏变量】\n{json.dumps(world_view.variables, ensure_ascii=False)}")
         if world_view.active_rules:
@@ -343,9 +383,11 @@ class DefaultContextManager(ContextManager):
         # P85：主持人幕后私密设定、隐式大纲与反派耦合时钟（发送给 LLM，但在报告中严格脱敏！）
         secret_blocks: List[str] = []
         if state.dm_outline.strip():
-            secret_blocks.append(
-                f"【{ruleset.gm_title} 隐式故事大纲（幕后节奏指南，绝不直接向玩家剧透）】\n{state.dm_outline.strip()}"
-            )
+            if getattr(state, "prep_mode", "structured") == "open_world":
+                outline_label = "【开放世界局势与势力简报（非强制三幕剧本，按局势自由演进）】"
+            else:
+                outline_label = f"【{ruleset.gm_title} 隐式故事大纲（幕后节奏指南，绝不直接向玩家剧透）】"
+            secret_blocks.append(f"{outline_label}\n{state.dm_outline.strip()}")
         if state.secrets.strip():
             secret_blocks.append(
                 f"【{ruleset.gm_title} 私密设定（绝不直接向玩家剧透）】\n{state.secrets.strip()}"
@@ -452,7 +494,12 @@ class DefaultContextManager(ContextManager):
         if world_view.pending_checks_summary:
             extra_hints.append("当前仍有待结算检定：" + "；".join(world_view.pending_checks_summary))
         hint_text = ("\n" + "\n".join(extra_hints)) if extra_hints else ""
-        if intent in ("correction", "ooc"):
+        if is_readonly_query:
+            post_instr = (
+                f"【史后指令】这是玩家的只读场外咨询（OOC Query）。请先以 {ruleset.gm_title} 身份简要准确回答疑问"
+                f"（不推进剧情、不剧透），再另起一行输出 {STATE_MARKER} 和所有数组全部为空 []、scene 为 {{}}、time_advance_minutes 为 null 的 JSON 对象。"
+            )
+        elif intent in ("correction", "ooc"):
             post_instr = (
                 f"【史后指令】这是玩家的场外修正/OOC 指令。请先以 {ruleset.gm_title} 身份简要回应并确认修正，"
                 f"再另起一行输出 {STATE_MARKER} 和必要的 JSON 补丁；"

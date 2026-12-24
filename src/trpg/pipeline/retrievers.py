@@ -345,10 +345,27 @@ class DefaultMemoryMaintainer(MemoryMaintainer):
         patch: SessionPatch | None = None,
         parsed_input: ParsedPlayerInput | None = None,
     ) -> List[MemoryEntry]:
+        from .scheduler import is_character_present
+
         added: List[MemoryEntry] = []
         rnd = state.round
 
-        # 1. 玩家场外修正记录（高重要度）
+        # 只读 OOC 查询：绝不沉淀世界事实/事件，避免污染世界记忆或泄漏给角色（DEF-003 / ENH-003）
+        if parsed_input is not None and (
+            parsed_input.intent == "ooc_query" or parsed_input.preserve_world_state
+        ):
+            return added
+
+        # 计算当前在场亲历者名单（PC + 在场同伴）
+        witnesses: List[str] = []
+        pc_name = (state.persona.name or "").strip()
+        if pc_name:
+            witnesses.append(pc_name)
+        for card in state.characters:
+            if is_character_present(state, card) and card.name not in witnesses:
+                witnesses.append(card.name)
+
+        # 1. 玩家场外修正记录（高重要度，严格标记 visibility="ooc" 不泄漏给同伴）
         if parsed_input is not None and parsed_input.intent in ("correction", "ooc"):
             entry = MemoryEntry(
                 round_start=rnd,
@@ -357,11 +374,13 @@ class DefaultMemoryMaintainer(MemoryMaintainer):
                 content=f"玩家修正指令：{parsed_input.clean_text}",
                 entities=[state.persona.name] if state.persona.name else [],
                 importance=0.95,
+                visibility="ooc",
+                source_note="场外修正/OOC",
             )
             if self._append_entry(state, entry):
                 added.append(entry)
 
-        # 2. DM 补丁中的关键笔记与状态变更
+        # 2. DM 补丁中的关键笔记与状态变更（标记在场亲历者）
         if patch is not None:
             note = (patch.wiki_notes or "").strip()
             if note:
@@ -372,6 +391,9 @@ class DefaultMemoryMaintainer(MemoryMaintainer):
                     content=note,
                     entities=[state.scene.location] if state.scene.location else [],
                     importance=0.8,
+                    visibility="witnessed",
+                    witnesses=list(witnesses),
+                    source_note="本轮亲历",
                 )
                 if self._append_entry(state, entry):
                     added.append(entry)
@@ -387,6 +409,9 @@ class DefaultMemoryMaintainer(MemoryMaintainer):
                         content=desc,
                         entities=[sc.target] if sc.target not in ("world", "party") else [],
                         importance=0.78 if kind_val == "clue" else 0.72,
+                        visibility="witnessed",
+                        witnesses=list(witnesses),
+                        source_note="本轮亲历",
                     )
                     if self._append_entry(state, entry):
                         added.append(entry)
@@ -405,6 +430,9 @@ class DefaultMemoryMaintainer(MemoryMaintainer):
                         content=detail,
                         entities=[actor] if actor else [],
                         importance=0.82,
+                        visibility="witnessed",
+                        witnesses=list(witnesses),
+                        source_note="本轮亲历检定",
                     )
                     if self._append_entry(state, entry):
                         added.append(entry)

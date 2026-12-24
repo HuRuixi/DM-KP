@@ -2661,6 +2661,63 @@ def test_phase_transition_pacer_and_kill_switch():
     print("✅ 相变节拍器（双分岔阈值 / 有界累进 / 停滞提示 / 三层关闭开关 / 推演集成）测试通过")
 
 
+def test_bug001_python312_eager_annotations_audit():
+    """BUG-001：验证 trajectory.py 补齐 Dict，并 AST 扫描 src/ 与 server/ 全部模块级注解兼容性。"""
+    import ast
+    import builtins
+    from pathlib import Path
+    from writing_assistant import trajectory as traj_mod
+
+    assert "Dict" in traj_mod.__dict__, "trajectory.py 必须显式导入 Dict（Python 3.12 急切求值注解）"
+    res = traj_mod.score_text_signals("清晨在港口喝茶休息。")
+    assert isinstance(res, dict) and "raw_tension" in res
+
+    root = Path(__file__).resolve().parent.parent
+    builtin_names = set(dir(builtins))
+    missing_hits = []
+    for folder in ("src", "server"):
+        for py_path in (root / folder).rglob("*.py"):
+            source = py_path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(py_path))
+            has_future = any(
+                isinstance(n, ast.ImportFrom)
+                and n.module == "__future__"
+                and any(a.name == "annotations" for a in n.names)
+                for n in tree.body
+            )
+            if has_future:
+                continue
+            defined = set(builtin_names)
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defined.add(node.name)
+                elif isinstance(node, ast.Import):
+                    for a in node.names:
+                        defined.add((a.asname or a.name.split(".")[0]))
+                elif isinstance(node, ast.ImportFrom):
+                    for a in node.names:
+                        if a.name != "*":
+                            defined.add(a.asname or a.name)
+                elif isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            defined.add(t.id)
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    defined.add(node.target.id)
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    ann_nodes = [node.returns] + [a.annotation for a in node.args.args + node.args.kwonlyargs]
+                    for ann in ann_nodes:
+                        if ann is None or isinstance(ann, ast.Constant):
+                            continue
+                        for sub in ast.walk(ann):
+                            if isinstance(sub, ast.Name) and sub.id not in defined and sub.id != "None":
+                                if sub.id not in ("TRPGSession",):
+                                    missing_hits.append(f"{py_path.relative_to(root)}:{sub.lineno} -> {sub.id}")
+    assert not missing_hits, "发现 Python 3.12 急切求值注解未定义符号：\n" + "\n".join(missing_hits[:20])
+    print("✅ BUG-001 trajectory.py Dict 导入与全仓 Python 3.12 急切注解审计通过")
+
+
 if __name__ == "__main__":
     test_imports()
     test_knowledge_graph_and_validators()
@@ -2747,4 +2804,5 @@ if __name__ == "__main__":
     test_adversary_coupled_engine_and_simulation()
     test_takens_observable_trajectory_and_live_edit_sync()
     test_phase_transition_pacer_and_kill_switch()
+    test_bug001_python312_eager_annotations_audit()
     print("\n🎉 基础测试全部通过")

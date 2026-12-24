@@ -64,6 +64,9 @@ class CreateSessionRequest(BaseModel):
     )
     speaker_strategy: str = Field(default="natural", description="发言调度策略")
     gate_mode: Literal["soft", "strict"] = Field(default="soft", description="门禁模式：soft（推荐）或 strict")
+    prep_mode: Literal["structured", "open_world"] = Field(
+        default="structured", description="备团模式：structured（结构化三幕）或 open_world（开放世界局势沙盒）"
+    )
     adversary_enabled: bool = Field(default=True, description="是否启用幕后反派 / 势力耦合时钟")
     trajectory_enabled: bool = Field(default=True, description="是否启用低维可观测量延迟状态轨迹")
     pacer_enabled: Optional[bool] = Field(
@@ -81,6 +84,7 @@ class PatchSessionRequest(BaseModel):
     title: Optional[str] = None
     speaker_strategy: Optional[str] = None
     gate_mode: Optional[Literal["soft", "strict"]] = None
+    prep_mode: Optional[Literal["structured", "open_world"]] = None
     adversary_enabled: Optional[bool] = None
     trajectory_enabled: Optional[bool] = None
     pacer_enabled: Optional[bool] = None
@@ -146,6 +150,99 @@ class ImportSessionCharacterRequest(BaseModel):
         default="companion", description="导入用途：加入同伴队伍 / 设为主角 / 仅写入会话 Wiki"
     )
     sync_wiki: bool = Field(default=True, description="是否同步将该角色页写入当前会话的世界 Wiki")
+
+
+# -------------------- 资产台账 / 游戏时钟 / 个人终端 / 记忆隔离 请求模型 --------------------
+
+
+class CreateAssetRequest(BaseModel):
+    """登记新重要资产请求体（自动分配 AST-xxxx 编号）。"""
+
+    name: str = Field(..., min_length=1, description="资产名称")
+    category: Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"] = "item"
+    owner: str = ""
+    location: str = "随身"
+    status: str = "完好"
+    equipped: bool = False
+    aliases: List[str] = Field(default_factory=list)
+    applicable_skills: List[str] = Field(default_factory=list)
+    modifiers: Dict[str, int] = Field(default_factory=dict)
+    effect_key: str = ""
+    notes: str = ""
+    reason: str = "登记入册"
+
+
+class UpdateAssetRequest(BaseModel):
+    """更新重要资产请求体（变更字段逐条记录 reason 至 history）。"""
+
+    name: Optional[str] = None
+    category: Optional[Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"]] = None
+    owner: Optional[str] = None
+    location: Optional[str] = None
+    status: Optional[str] = None
+    equipped: Optional[bool] = None
+    aliases: Optional[List[str]] = None
+    applicable_skills: Optional[List[str]] = None
+    modifiers: Optional[Dict[str, int]] = None
+    effect_key: Optional[str] = None
+    notes: Optional[str] = None
+    reason: str = Field(default="手动调整", description="变更原因")
+
+
+class ClockPatchRequest(BaseModel):
+    """统一游戏时钟调整请求体：推进分钟数、调整默认步进、维护预约日程与长期工程。"""
+
+    advance_minutes: Optional[int] = Field(default=None, ge=-10080, le=100800)
+    reason: str = Field(default="手动推进时间")
+    default_turn_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
+    start_date: Optional[str] = None
+    total_minutes: Optional[int] = Field(default=None, ge=0)
+    add_appointment: Optional[Dict[str, Any]] = None
+    update_appointment: Optional[Dict[str, Any]] = None
+    delete_appointment_id: Optional[str] = None
+    add_project: Optional[Dict[str, Any]] = None
+    update_project: Optional[Dict[str, Any]] = None
+    delete_project_id: Optional[str] = None
+
+
+class CreateTodoRequest(BaseModel):
+    """新增个人终端待办事项请求体。"""
+
+    title: str = Field(..., min_length=1)
+    detail: str = ""
+    priority: Literal["low", "normal", "high"] = "normal"
+    due_minute: Optional[int] = None
+
+
+class UpdateTodoRequest(BaseModel):
+    """更新个人终端待办事项请求体。"""
+
+    title: Optional[str] = None
+    detail: Optional[str] = None
+    priority: Optional[Literal["low", "normal", "high"]] = None
+    done: Optional[bool] = None
+    due_minute: Optional[int] = None
+
+
+class TerminalAskRequest(BaseModel):
+    """个人终端智能助理只读问答请求体。"""
+
+    question: str = Field(..., min_length=1)
+
+
+class CreateMemoryRequest(BaseModel):
+    """新增记忆条目请求体（支持信息隔离维度）。"""
+
+    content: str = Field(..., min_length=1)
+    kind: Literal["summary", "fact", "event", "clue", "correction", "check"] = "fact"
+    visibility: Literal["public", "witnessed", "hearsay", "private", "ooc"] = "public"
+    witnesses: List[str] = Field(default_factory=list)
+    known_by: List[str] = Field(default_factory=list)
+    owner: str = ""
+    source_note: str = ""
+    entities: List[str] = Field(default_factory=list)
+    keywords: List[str] = Field(default_factory=list)
+    importance: float = Field(default=0.6, ge=0.0, le=1.0)
 
 
 # -------------------- 内部辅助 --------------------
@@ -293,6 +390,7 @@ def create_session(body: CreateSessionRequest) -> dict:
         characters=companions,
         speaker_strategy=strategy,
         gate_mode=body.gate_mode if body.gate_mode in ("soft", "strict") else "soft",
+        prep_mode=body.prep_mode if body.prep_mode in ("structured", "open_world") else "structured",
         adversary_enabled=bool(body.adversary_enabled),
         trajectory_enabled=bool(body.trajectory_enabled),
         pacer_enabled=(is_global_pacer_enabled() if body.pacer_enabled is None else bool(body.pacer_enabled)),
@@ -335,6 +433,10 @@ def patch_session(session_id: str, body: PatchSessionRequest) -> dict:
             if body.gate_mode not in ("soft", "strict"):
                 raise HTTPException(status_code=400, detail=f"不支持的门禁模式：{body.gate_mode}")
             state.gate_mode = body.gate_mode
+        if body.prep_mode is not None:
+            if body.prep_mode not in ("structured", "open_world"):
+                raise HTTPException(status_code=400, detail=f"不支持的备团模式：{body.prep_mode}")
+            state.prep_mode = body.prep_mode
         if body.adversary_enabled is not None:
             state.adversary_enabled = bool(body.adversary_enabled)
         if body.trajectory_enabled is not None:
@@ -870,6 +972,478 @@ def import_character_into_session(session_id: str, body: ImportSessionCharacterR
             "imported": imported_names,
             "role": body.role,
             "state": strip_private_state(state),
+        }
+    finally:
+        lock.release()
+
+
+# -------------------- 重要资产台账（ENH-001） --------------------
+
+
+@router.get("/{session_id}/assets")
+def list_session_assets(session_id: str) -> dict:
+    """列出当前会话已登记的重要资产台账（AST-xxxx）。"""
+    state = _load_session_or_404(session_id)
+    return {
+        "assets": [a.model_dump() for a in (state.assets or [])],
+        "asset_seq": int(state.asset_seq or 0),
+        "count": len(state.assets or []),
+    }
+
+
+@router.post("/{session_id}/assets")
+def create_session_asset(session_id: str, body: CreateAssetRequest) -> dict:
+    """登记新重要资产并自动分配 AST-xxxx 编号。"""
+    from trpg.assets import register_asset
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再登记资产。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        asset = register_asset(
+            state,
+            name=body.name,
+            category=body.category,
+            owner=body.owner,
+            location=body.location,
+            status=body.status,
+            equipped=body.equipped,
+            aliases=body.aliases,
+            applicable_skills=body.applicable_skills,
+            modifiers=body.modifiers,
+            effect_key=body.effect_key,
+            notes=body.notes,
+            current_round=int(state.round or 0),
+            reason=body.reason,
+        )
+        store.save_session(state)
+        return {
+            "asset": asset.model_dump(),
+            "assets": [a.model_dump() for a in state.assets],
+        }
+    finally:
+        lock.release()
+
+
+@router.patch("/{session_id}/assets/{asset_id}")
+def update_session_asset(session_id: str, asset_id: str, body: UpdateAssetRequest) -> dict:
+    """更新指定重要资产并记录变更原因历史。"""
+    from trpg.assets import apply_asset_updates, find_asset
+    from trpg.models import AssetChangeRecord, AssetUpdate
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再更新资产。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        existing = find_asset(state, asset_id=asset_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"未找到资产：{asset_id}")
+
+        reason = (body.reason or "").strip() or "手动调整"
+        current_round = int(state.round or 0)
+
+        upd = AssetUpdate(
+            asset_id=existing.asset_id,
+            name=existing.name,
+            category=body.category or existing.category,
+            owner=body.owner,
+            location=body.location,
+            status=body.status,
+            equipped=body.equipped,
+            modifiers=body.modifiers,
+            effect_key=body.effect_key,
+            reason=reason,
+        )
+        apply_asset_updates(state, [upd], current_round=current_round)
+
+        if body.name is not None:
+            new_name = body.name.strip()
+            if new_name and new_name != existing.name:
+                existing.history.append(
+                    AssetChangeRecord(
+                        round=current_round,
+                        field="name",
+                        old_value=existing.name,
+                        new_value=new_name,
+                        reason=reason,
+                    )
+                )
+                existing.name = new_name
+        if body.category is not None and body.category != existing.category:
+            existing.history.append(
+                AssetChangeRecord(
+                    round=current_round,
+                    field="category",
+                    old_value=existing.category,
+                    new_value=body.category,
+                    reason=reason,
+                )
+            )
+            existing.category = body.category
+        if body.aliases is not None:
+            existing.aliases = [a.strip() for a in body.aliases if (a or "").strip()]
+        if body.applicable_skills is not None:
+            existing.applicable_skills = [s.strip() for s in body.applicable_skills if (s or "").strip()]
+        if body.notes is not None and body.notes != existing.notes:
+            existing.history.append(
+                AssetChangeRecord(
+                    round=current_round,
+                    field="notes",
+                    old_value=existing.notes,
+                    new_value=body.notes,
+                    reason=reason,
+                )
+            )
+            existing.notes = body.notes
+
+        store.save_session(state)
+        return {
+            "asset": existing.model_dump(),
+            "assets": [a.model_dump() for a in state.assets],
+        }
+    finally:
+        lock.release()
+
+
+@router.delete("/{session_id}/assets/{asset_id}")
+def delete_session_asset(session_id: str, asset_id: str) -> dict:
+    """删除指定重要资产记录。"""
+    from trpg.assets import find_asset
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再删除资产。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        existing = find_asset(state, asset_id=asset_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"未找到资产：{asset_id}")
+        state.assets = [a for a in state.assets if a.asset_id != existing.asset_id]
+        store.save_session(state)
+        return {
+            "ok": True,
+            "deleted_asset_id": existing.asset_id,
+            "assets": [a.model_dump() for a in state.assets],
+        }
+    finally:
+        lock.release()
+
+
+# -------------------- 统一游戏时钟（FEAT-002） --------------------
+
+
+@router.get("/{session_id}/clock")
+def get_session_clock(session_id: str) -> dict:
+    """返回统一游戏时钟的格式化视图与原始时钟对象。"""
+    from trpg.world_clock import format_game_time
+
+    state = _load_session_or_404(session_id)
+    return {
+        **format_game_time(state.game_clock),
+        "clock": state.game_clock.model_dump(),
+    }
+
+
+@router.patch("/{session_id}/clock")
+def patch_session_clock(session_id: str, body: ClockPatchRequest) -> dict:
+    """推进游戏时钟、修改默认步进或增删改预约日程与长期工程。"""
+    from trpg.models import LongTermProject, ScheduledAppointment
+    from trpg.world_clock import advance_game_clock, format_game_time
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再调整游戏时钟。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        clock = state.game_clock
+        advance_result: Optional[Dict[str, Any]] = None
+
+        if body.start_date is not None and body.start_date.strip():
+            clock.start_date = body.start_date.strip()
+        if body.default_turn_minutes is not None:
+            clock.default_turn_minutes = int(body.default_turn_minutes)
+        if body.total_minutes is not None:
+            clock.total_minutes = max(0, int(body.total_minutes))
+        if body.advance_minutes is not None:
+            advance_result = advance_game_clock(clock, int(body.advance_minutes), reason=body.reason)
+
+        if body.add_appointment is not None:
+            raw_appt = body.add_appointment
+            title = str(raw_appt.get("title") or "").strip()
+            if not title:
+                raise HTTPException(status_code=400, detail="预约标题不能为空")
+            appt = ScheduledAppointment(
+                title=title,
+                due_minute=max(0, int(raw_appt.get("due_minute", clock.total_minutes))),
+                location=str(raw_appt.get("location") or "").strip(),
+                counterparty=str(raw_appt.get("counterparty") or "").strip(),
+                status=raw_appt.get("status") or "pending",
+                notes=str(raw_appt.get("notes") or "").strip(),
+            )
+            clock.appointments.append(appt)
+
+        if body.update_appointment is not None:
+            raw_upd = body.update_appointment
+            target_id = str(raw_upd.get("id") or "").strip()
+            target = next((a for a in clock.appointments if a.id == target_id), None)
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"未找到预约日程：{target_id}")
+            for field in ("title", "location", "counterparty", "notes"):
+                if field in raw_upd and raw_upd[field] is not None:
+                    setattr(target, field, str(raw_upd[field]).strip())
+            if "due_minute" in raw_upd and raw_upd["due_minute"] is not None:
+                target.due_minute = max(0, int(raw_upd["due_minute"]))
+            if raw_upd.get("status") in ("pending", "due", "completed", "missed", "cancelled"):
+                target.status = raw_upd["status"]
+
+        if body.delete_appointment_id:
+            target_id = body.delete_appointment_id.strip()
+            clock.appointments = [a for a in clock.appointments if a.id != target_id]
+
+        if body.add_project is not None:
+            raw_proj = body.add_project
+            title = str(raw_proj.get("title") or "").strip()
+            if not title:
+                raise HTTPException(status_code=400, detail="长期工程标题不能为空")
+            proj = LongTermProject(
+                title=title,
+                required_minutes=max(1, int(raw_proj.get("required_minutes", 120))),
+                elapsed_minutes=max(0, int(raw_proj.get("elapsed_minutes", 0))),
+                status=raw_proj.get("status") or "active",
+                notes=str(raw_proj.get("notes") or "").strip(),
+            )
+            clock.projects.append(proj)
+
+        if body.update_project is not None:
+            raw_upd = body.update_project
+            target_id = str(raw_upd.get("id") or "").strip()
+            target = next((p for p in clock.projects if p.id == target_id), None)
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"未找到长期工程：{target_id}")
+            for field in ("title", "notes"):
+                if field in raw_upd and raw_upd[field] is not None:
+                    setattr(target, field, str(raw_upd[field]).strip())
+            if "required_minutes" in raw_upd and raw_upd["required_minutes"] is not None:
+                target.required_minutes = max(1, int(raw_upd["required_minutes"]))
+            if "elapsed_minutes" in raw_upd and raw_upd["elapsed_minutes"] is not None:
+                target.elapsed_minutes = max(0, int(raw_upd["elapsed_minutes"]))
+            if raw_upd.get("status") in ("active", "paused", "completed"):
+                target.status = raw_upd["status"]
+
+        if body.delete_project_id:
+            target_id = body.delete_project_id.strip()
+            clock.projects = [p for p in clock.projects if p.id != target_id]
+
+        store.save_session(state)
+        payload = {
+            **format_game_time(clock),
+            "clock": clock.model_dump(),
+        }
+        if advance_result is not None:
+            payload["advance_result"] = advance_result
+        return payload
+    finally:
+        lock.release()
+
+
+# -------------------- 个人终端与只读智能助理（FEAT-003） --------------------
+
+
+@router.get("/{session_id}/terminal")
+def get_session_terminal(session_id: str) -> dict:
+    """获取玩家个人终端仪表盘（严格脱敏）。"""
+    from trpg.terminal import build_terminal_dashboard
+
+    state = _load_session_or_404(session_id)
+    return build_terminal_dashboard(state)
+
+
+@router.post("/{session_id}/terminal/todos")
+def create_terminal_todo(session_id: str, body: CreateTodoRequest) -> dict:
+    """新增个人终端待办事项。"""
+    from trpg.terminal import add_todo
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再添加待办。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        try:
+            todo = add_todo(
+                state,
+                title=body.title,
+                detail=body.detail,
+                priority=body.priority,
+                due_minute=body.due_minute,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        store.save_session(state)
+        return {
+            "todo": todo.model_dump(),
+            "todos": [t.model_dump() for t in state.terminal.todos],
+        }
+    finally:
+        lock.release()
+
+
+@router.patch("/{session_id}/terminal/todos/{todo_id}")
+def update_terminal_todo(session_id: str, todo_id: str, body: UpdateTodoRequest) -> dict:
+    """更新个人终端待办事项。"""
+    from trpg.terminal import update_todo
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再修改待办。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        updates = body.model_dump(exclude_none=True)
+        todo = update_todo(state, todo_id, **updates)
+        if todo is None:
+            raise HTTPException(status_code=404, detail=f"未找到待办：{todo_id}")
+        store.save_session(state)
+        return {
+            "todo": todo.model_dump(),
+            "todos": [t.model_dump() for t in state.terminal.todos],
+        }
+    finally:
+        lock.release()
+
+
+@router.delete("/{session_id}/terminal/todos/{todo_id}")
+def delete_terminal_todo(session_id: str, todo_id: str) -> dict:
+    """删除个人终端待办事项。"""
+    from trpg.terminal import delete_todo
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再删除待办。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        ok = delete_todo(state, todo_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"未找到待办：{todo_id}")
+        store.save_session(state)
+        return {
+            "ok": True,
+            "todos": [t.model_dump() for t in state.terminal.todos],
+        }
+    finally:
+        lock.release()
+
+
+@router.post("/{session_id}/terminal/ask")
+def ask_terminal_assistant_endpoint(session_id: str, body: TerminalAskRequest) -> dict:
+    """只读查询随身个人终端智能助理（未配置 LLM 时自动降级本地摘要，绝不报错崩盘）。"""
+    from trpg.terminal import ask_terminal_assistant
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再查询终端助理。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        try:
+            client = get_client()
+        except Exception:
+            client = None
+        try:
+            turn = ask_terminal_assistant(state, client, body.question)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        store.save_session(state)
+        return {
+            "turn": turn.model_dump(),
+            "assistant_history": [h.model_dump() for h in state.terminal.assistant_history],
+        }
+    finally:
+        lock.release()
+
+
+# -------------------- 角色记忆隔离（ENH-003） --------------------
+
+
+@router.get("/{session_id}/characters/{char_name}/memories")
+def get_character_memories(session_id: str, char_name: str) -> dict:
+    """严格按角色视角过滤记忆条目，区分 witnessed（亲历）/ hearsay（听闻）/ private（私人）。"""
+    state = _load_session_or_404(session_id)
+    target = (char_name or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="角色名不能为空")
+
+    witnessed: List[dict] = []
+    hearsay: List[dict] = []
+    private: List[dict] = []
+
+    for entry in state.memory_entries:
+        vis = entry.visibility or "public"
+        if vis == "ooc":
+            continue
+        item = entry.model_dump()
+        if vis == "private":
+            if (entry.owner or "").strip() == target:
+                private.append(item)
+        elif vis == "witnessed":
+            if target in (entry.witnesses or []):
+                witnessed.append(item)
+        elif vis == "hearsay":
+            if target in (entry.known_by or []):
+                hearsay.append(item)
+        else:
+            # public 记忆默认对所有角色可见，归入亲历/公开列表
+            if target in (entry.witnesses or []) or not entry.witnesses:
+                witnessed.append(item)
+            elif target in (entry.known_by or []):
+                hearsay.append(item)
+
+    return {
+        "character": target,
+        "witnessed": witnessed,
+        "hearsay": hearsay,
+        "private": private,
+    }
+
+
+@router.post("/{session_id}/memories")
+def create_session_memory(session_id: str, body: CreateMemoryRequest) -> dict:
+    """新增一条带可见范围（public/witnessed/hearsay/private/ooc）的记忆条目。"""
+    from trpg.models import MemoryEntry
+
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再写入记忆。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        cur_round = int(state.round or 0)
+        entry = MemoryEntry(
+            round_start=cur_round,
+            round_end=cur_round,
+            kind=body.kind,
+            content=body.content.strip(),
+            entities=[e.strip() for e in body.entities if (e or "").strip()],
+            keywords=[k.strip() for k in body.keywords if (k or "").strip()],
+            importance=body.importance,
+            visibility=body.visibility,
+            witnesses=[w.strip() for w in body.witnesses if (w or "").strip()],
+            known_by=[k.strip() for k in body.known_by if (k or "").strip()],
+            owner=body.owner.strip(),
+            source_note=body.source_note.strip(),
+        )
+        state.memory_entries.append(entry)
+        store.save_session(state)
+        return {
+            "memory": entry.model_dump(),
+            "count": len(state.memory_entries),
         }
     finally:
         lock.release()

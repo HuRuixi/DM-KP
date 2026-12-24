@@ -842,6 +842,73 @@ def test_experimental_phase_pacer_global_and_session_api():
         set_global_pacer_enabled(None)
 
 
+def test_new_18_issue_api_endpoints_and_redaction():
+    client = _make_client()
+
+    # 1. ENH-004 RED 职业模板与预算校验接口
+    rt = client.get("/api/rulesets/cpred/templates")
+    assert rt.status_code == 200 and len(rt.json()) == 10
+    rs_tpl = client.post("/api/rulesets/cpred/sheet/template", json={"name": "强尼", "role_id": "solo"})
+    assert rs_tpl.status_code == 200
+    sheet = rs_tpl.json()
+    rv = client.post("/api/rulesets/cpred/sheet/validate", json={"sheet": sheet, "mode": "lite"})
+    assert rv.status_code == 200 and rv.json()["valid"] is True
+
+    # 2. FEAT-001 open_world 开放世界备团模式开团
+    r_sess = client.post(
+        "/api/sessions",
+        json={
+            "title": "沙盒测试局",
+            "ruleset": "cpred",
+            "prep_mode": "open_world",
+            "scenario": "夜之城自由探索",
+            "secrets": "API_SECRET_ZERO_LEAK_99",
+            "persona": {"name": "强尼", "description": "独狼", "sheet": sheet},
+        },
+    )
+    assert r_sess.status_code == 200
+    sid = r_sess.json()["session_id"]
+    assert r_sess.json()["state"]["prep_mode"] == "open_world"
+
+    # 3. ENH-001 唯一编号资产 CRUD 与变更原因审计
+    ra = client.post(
+        f"/api/sessions/{sid}/assets",
+        json={"name": "改装步枪", "category": "weapon", "owner": "强尼", "equipped": True, "modifiers": {"attack": 1}, "effect_key": "optic"},
+    )
+    assert ra.status_code == 200
+    aid = ra.json()["asset"]["asset_id"]
+    assert aid.startswith("AST-")
+    ru = client.patch(f"/api/sessions/{sid}/assets/{aid}", json={"status": "受损", "reason": "巷战中磕碰"})
+    assert ru.status_code == 200 and ru.json()["asset"]["status"] == "受损"
+    assert any(h["reason"] == "巷战中磕碰" for h in ru.json()["asset"]["history"])
+    assert client.get(f"/api/sessions/{sid}/assets").status_code == 200
+
+    # 4. FEAT-002 统一游戏时钟
+    rc = client.patch(f"/api/sessions/{sid}/clock", json={"advance_minutes": 45})
+    assert rc.status_code == 200 and rc.json()["clock"]["total_minutes"] == 8 * 60 + 45
+
+    # 5. FEAT-003 个人终端、待办与助理问答脱敏
+    r_todo = client.post(f"/api/sessions/{sid}/terminal/todos", json={"title": "联络中间人", "priority": "high"})
+    assert r_todo.status_code == 200
+    tid = r_todo.json()["todo"]["id"]
+    assert client.patch(f"/api/sessions/{sid}/terminal/todos/{tid}", json={"done": True}).status_code == 200
+    r_ask = client.post(f"/api/sessions/{sid}/terminal/ask", json={"question": "我当前有什么待办？"})
+    assert r_ask.status_code == 200
+    assert "API_SECRET_ZERO_LEAK_99" not in r_ask.text
+    assert client.delete(f"/api/sessions/{sid}/terminal/todos/{tid}").status_code == 200
+
+    # 6. ENH-003 角色记忆隔离接口
+    client.post(
+        f"/api/sessions/{sid}/memories",
+        json={"content": "只有强尼知道的暗号", "visibility": "private", "owner": "强尼"},
+    )
+    m_self = client.get(f"/api/sessions/{sid}/characters/强尼/memories").json()
+    m_other = client.get(f"/api/sessions/{sid}/characters/路人/memories").json()
+    assert any("暗号" in m["content"] for m in m_self["private"])
+    assert not any("暗号" in m["content"] for m in m_other["private"])
+    assert client.delete(f"/api/sessions/{sid}/assets/{aid}").status_code == 200
+
+
 # -------------------- 入口 --------------------
 
 if __name__ == "__main__":
@@ -860,6 +927,7 @@ if __name__ == "__main__":
         test_adversary_clock_control_and_redaction_api,
         test_session_trajectory_inspector_and_reset_api,
         test_experimental_phase_pacer_global_and_session_api,
+        test_new_18_issue_api_endpoints_and_redaction,
     ]
     passed = 0
     try:

@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from server.deps import build_wiki_agent, get_user_preset_wikis_dir, get_work_store, require_client
+from trpg.models import CharacterSheet
 from trpg.preset_wikis import (
     PresetWikiDef,
     delete_user_preset_wiki,
@@ -16,6 +17,11 @@ from trpg.preset_wikis import (
     save_user_preset_wiki,
 )
 from trpg.rules import RULESETS, get_ruleset, list_rulesets
+from trpg.rules.cpred import (
+    build_cpred_role_sheet,
+    list_cpred_role_templates,
+    validate_cpred_sheet_budget,
+)
 from writing_assistant import WikiPage, WorldWiki
 
 router = APIRouter(prefix="/api", tags=["rulesets", "modules"])
@@ -25,6 +31,20 @@ class RandomSheetRequest(BaseModel):
     """随机建卡请求体。"""
 
     name: str = Field(default="无名冒险者", description="角色姓名")
+
+
+class TemplateSheetRequest(BaseModel):
+    """按职业模板建卡请求体。"""
+
+    name: str = Field(default="", description="角色姓名")
+    role_id: str = Field(..., description="职业模板 ID（如 solo / netrunner）")
+
+
+class ValidateSheetRequest(BaseModel):
+    """角色表预算校验请求体。"""
+
+    sheet: Dict[str, Any] = Field(..., description="待校验的角色表 JSON 对象")
+    mode: str = Field(default="lite", description="预算模式：lite / standard")
 
 
 # -------------------- 规则集 --------------------
@@ -45,6 +65,58 @@ def create_random_sheet(ruleset_id: str, body: RandomSheetRequest) -> dict:
     ruleset = get_ruleset(key)
     name = body.name.strip() or "无名冒险者"
     return ruleset.random_sheet(name).model_dump()
+
+
+@router.get("/rulesets/{ruleset_id}/templates")
+def get_ruleset_templates(ruleset_id: str) -> List[dict]:
+    """返回指定规则集内置的职业建卡模板列表。"""
+    key = (ruleset_id or "").strip().lower()
+    if key not in RULESETS:
+        raise HTTPException(status_code=404, detail=f"未知规则集：{ruleset_id}")
+    if key in ("cpred", "cpred2049"):
+        return list_cpred_role_templates()
+    return []
+
+
+@router.post("/rulesets/{ruleset_id}/sheet/template")
+def create_sheet_from_template(ruleset_id: str, body: TemplateSheetRequest) -> dict:
+    """按指定规则集与职业模板生成角色表。"""
+    key = (ruleset_id or "").strip().lower()
+    if key not in RULESETS:
+        raise HTTPException(status_code=404, detail=f"未知规则集：{ruleset_id}")
+    if key not in ("cpred", "cpred2049"):
+        raise HTTPException(status_code=400, detail=f"规则集「{ruleset_id}」暂未提供职业建卡模板")
+    try:
+        sheet = build_cpred_role_sheet(body.name, body.role_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if key == "cpred2049":
+        sheet.ruleset = "cpred2049"
+    return sheet.model_dump()
+
+
+@router.post("/rulesets/{ruleset_id}/sheet/validate")
+def validate_ruleset_sheet(ruleset_id: str, body: ValidateSheetRequest) -> dict:
+    """校验角色表属性与技能点预算。"""
+    key = (ruleset_id or "").strip().lower()
+    if key not in RULESETS:
+        raise HTTPException(status_code=404, detail=f"未知规则集：{ruleset_id}")
+    try:
+        sheet = CharacterSheet(**body.sheet)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"角色表格式无效：{exc}") from exc
+    if key in ("cpred", "cpred2049"):
+        return validate_cpred_sheet_budget(sheet, ruleset_mode=body.mode)
+    return {
+        "valid": True,
+        "mode": body.mode or "lite",
+        "attr_total": sum(sheet.attributes.values()) if sheet.attributes else 0,
+        "attr_budget": None,
+        "skill_total": sum(sheet.skills.values()) if sheet.skills else 0,
+        "skill_budget_max": None,
+        "issues": [],
+        "warnings": [],
+    }
 
 
 # -------------------- 原创模组 --------------------

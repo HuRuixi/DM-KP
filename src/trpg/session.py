@@ -1,5 +1,6 @@
 """TRPG 会话编排：play() 事件流、检定挂起/结算、角色表补丁、撤销快照、摘要折叠与 wiki 维护。"""
 
+import inspect
 import json
 import random
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -13,7 +14,7 @@ from writing_assistant import (
 )
 
 from .character_agent import CharacterAgent
-from .dm_agent import DMAgent
+from .dm_agent import DMAgent, split_dm_output
 from .graph import build_trpg_turn_graph, run_trpg_turn, sync_session_phase
 from .models import (
     CampaignPrep,
@@ -37,6 +38,7 @@ from .pipeline import (
 )
 from .prompts import _substitute, build_prep_messages, build_summary_messages
 from .rules import get_ruleset
+from .world_clock import advance_game_clock, infer_turn_minutes
 
 
 def build_wiki_seed_text(
@@ -92,8 +94,44 @@ class TRPGSession:
         self._turn_graph = build_trpg_turn_graph(self)
 
     # -------------------- 消息与公开状态 --------------------
+    def _present_characters(self) -> List[str]:
+        """计算当前在场角色名单（用于 BUG-004 / ENH-003 消息在场标签）。"""
+        present: List[str] = []
+        if self.state.mode == "扮演" and self.state.persona.name.strip():
+            present.append(self.state.persona.name.strip())
+        try:
+            from .pipeline.scheduler import is_character_present  # type: ignore[attr-defined]
+        except Exception:
+            is_character_present = None
+        for card in self.state.characters:
+            if card.name in self.state.muted or self._is_dead(card):
+                continue
+            if is_character_present is not None:
+                try:
+                    if not is_character_present(self.state, card):
+                        continue
+                except Exception:
+                    pass
+            if card.name not in present:
+                present.append(card.name)
+        return present
+
+    def _is_readonly_ooc(self, parsed_input: Optional[ParsedPlayerInput]) -> bool:
+        return parsed_input is not None and (
+            parsed_input.intent == "ooc_query" or bool(parsed_input.preserve_world_state)
+        )
+
+    def _is_any_ooc(self, parsed_input: Optional[ParsedPlayerInput]) -> bool:
+        return parsed_input is not None and (
+            parsed_input.intent in ("correction", "ooc", "ooc_query")
+            or bool(parsed_input.preserve_world_state)
+        )
+
     def _append(self, name: str, kind: str, content: str, meta: Optional[Dict[str, Any]] = None) -> ChatMessage:
-        msg = ChatMessage(name=name, kind=kind, content=content, meta=meta or {})
+        m = dict(meta or {})
+        if kind in ("user", "dm", "character") and not m.get("ooc") and "present" not in m:
+            m["present"] = self._present_characters()
+        msg = ChatMessage(name=name, kind=kind, content=content, meta=m)
         self.state.messages.append(msg)
         return msg
 
@@ -205,6 +243,18 @@ class TRPGSession:
         if applied:
             msgs.append(self._append("系统", "system", "状态变更：" + "；".join(applied)))
 
+        if patch.asset_updates:
+            try:
+                from .assets import apply_asset_updates
+
+                asset_msgs = apply_asset_updates(
+                    self.state, patch.asset_updates, current_round=self.state.round
+                )
+                if asset_msgs:
+                    msgs.append(self._append("系统", "system", "资产变更：" + "；".join(asset_msgs)))
+            except ImportError:
+                pass
+
         if patch.scene is not None:
             if patch.scene.location:
                 self.state.scene.location = patch.scene.location
@@ -230,12 +280,125 @@ class TRPGSession:
     def _resolve_check(self, req: CheckRequest) -> Tuple[CheckResult, ChatMessage]:
         ruleset = get_ruleset(self.state.ruleset)
         sheet = self._find_sheet(req.actor)
-        result = ruleset.resolve(req, sheet, rng=self.rng)
+        kwargs: Dict[str, Any] = {"rng": self.rng}
+        try:
+            params = inspect.signature(ruleset.resolve).parameters
+            if "assets" in params:
+                kwargs["assets"] = self.state.assets
+            if "scene_location" in params:
+                kwargs["scene_location"] = self.state.scene.location
+        except (TypeError, ValueError):
+            pass
+        result = ruleset.resolve(req, sheet, **kwargs)
         msg = self.add_system_note(
             f"检定结果｜{result.detail}",
             meta={"check": result.model_dump()},
         )
         return result, msg
+
+    def _synthesize_fallback_check(self, req: CheckRequest) -> CheckRequest:
+        """重裁仍失败时按规则集确定性构造安全的属性/通用检定兜底（防静默跳过检定）。"""
+        ruleset = get_ruleset(self.state.ruleset)
+        sheet = self._find_sheet(req.actor)
+        valid_attrs = ruleset.valid_attributes(sheet)
+        reason_text = f"{req.target} {req.reason}"
+        if ruleset.is_open_skill_system() or not valid_attrs:
+            return req.model_copy(
+                update={
+                    "kind": "custom",
+                    "target": req.target or "观察",
+                    "dc": req.dc if req.dc is not None else 12,
+                }
+            )
+        preferred = ["INT", "WIS", "TECH", "DEX", "REF", "POW", "COOL", "CHA", "EMP", "STR", "CON", "BODY"]
+        if any(k in reason_text for k in ("躲", "闪", "跳", "潜", "手", "爬", "瞄", "射", "敏捷", "动作")):
+            preferred = ["DEX", "REF", "INT", "POW", "WIS", "TECH"]
+        elif any(k in reason_text for k in ("抗", "意志", "理智", "恐惧", "说服", "交涉", "威慑", "冷静")):
+            preferred = ["POW", "COOL", "WIS", "CHA", "EMP", "INT"]
+        elif any(k in reason_text for k in ("力", "撬", "撞", "砸", "摔", "搬", "耐", "毒", "体")):
+            preferred = ["STR", "BODY", "CON", "DEX", "INT"]
+        chosen = next((a for a in preferred if a in valid_attrs), valid_attrs[0])
+        return req.model_copy(
+            update={
+                "kind": "attribute",
+                "target": chosen,
+                "reason": req.reason or f"替代原检定「{req.target}」",
+            }
+        )
+
+    def _readjudicate_rejected_checks(
+        self,
+        rejected_checks: List[CheckRequest],
+        existing_patch: Optional[SessionPatch],
+        parsed_input: Optional[ParsedPlayerInput] = None,
+    ) -> Tuple[SessionPatch, List[ChatMessage]]:
+        """对被校验器拦截的非法技能检定执行最多 1 次自动重裁，仍无效则确定性兜底。"""
+        base_patch = existing_patch.model_copy(deep=True) if existing_patch is not None else SessionPatch()
+        if not rejected_checks:
+            return base_patch, []
+
+        ruleset = get_ruleset(self.state.ruleset)
+        lines: List[str] = []
+        for req in rejected_checks:
+            sheet = self._find_sheet(req.actor)
+            skills = ruleset.valid_skills(sheet)
+            attrs = ruleset.valid_attributes(sheet)
+            lines.append(
+                f"- 角色：{req.actor}｜原类型：{req.kind}｜原目标：{req.target or '（空）'}"
+                f"｜难度：{req.difficulty}｜DC：{req.dc}｜原因：{req.reason or '（未说明）'}"
+                f"\n  可用技能：{', '.join(skills[:30]) or '无'}"
+                f"\n  可用属性：{', '.join(attrs) or '无'}"
+            )
+
+        retry_valid: List[CheckRequest] = []
+        used_fallback = False
+        prompt_msgs = [
+            {
+                "role": "system",
+                "content": (
+                    f"【检定自动重新裁定】你是 {ruleset.name}（{ruleset.gm_title}）规则裁判。"
+                    "先前的检定请求因技能/属性不在合法词表中被拦截，严禁跳过该检定！"
+                    "请从角色合法技能或属性中为每项被拦截检定重新选择最贴切的一项，"
+                    "先一句话说明修正，再单独一行输出 <<<STATE>>> 和仅含 check_requests 数组的 JSON。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": "以下检定被拦截，请重新裁定：\n" + "\n".join(lines),
+            },
+        ]
+        try:
+            raw_text = self.client.chat_completion(prompt_msgs, temperature=0.2)
+            _, patch_dict = split_dm_output(raw_text or "")
+            raw_reqs = patch_dict.get("check_requests")
+            if isinstance(raw_reqs, list) and raw_reqs:
+                parsed_reqs: List[CheckRequest] = []
+                for item in raw_reqs:
+                    if isinstance(item, dict):
+                        try:
+                            parsed_reqs.append(CheckRequest(**item))
+                        except Exception:
+                            continue
+                if parsed_reqs:
+                    retry_patch = SessionPatch(check_requests=parsed_reqs)
+                    retry_rep = self.pipeline.validator.validate_patch(
+                        self.state, retry_patch, parsed_input=parsed_input
+                    )
+                    retry_valid = list(retry_rep.valid_checks)
+        except Exception:
+            retry_valid = []
+
+        if not retry_valid:
+            used_fallback = True
+            retry_valid = [self._synthesize_fallback_check(r) for r in rejected_checks]
+
+        base_patch.check_requests = list(base_patch.check_requests) + retry_valid
+        summary = "、".join(f"{r.actor}·{r.target or r.kind}" for r in retry_valid)
+        origin_tag = "确定性属性兜底" if used_fallback else "模型规范重裁"
+        note = self.add_system_note(
+            f"自动重裁（{origin_tag}）｜原检定技能无效，已修正为：{summary}"
+        )
+        return base_patch, [note]
 
     def _assemble_dm_context(
         self,
@@ -259,6 +422,11 @@ class TRPGSession:
         parsed_input: Optional[ParsedPlayerInput] = None,
     ) -> Tuple[SessionPatch, ValidationReport, List[ChatMessage]]:
         """经状态变更校验器净化 DM 候选补丁后，再确定性写入正式世界状态。"""
+        if self._is_readonly_ooc(parsed_input):
+            # 只读 OOC 咨询绝不改动任何世界状态、变量、检定或资产
+            clean_patch = SessionPatch(narration=patch.narration)
+            return clean_patch, ValidationReport(), []
+
         vrep = self.pipeline.validator.validate_patch(
             self.state, patch, parsed_input=parsed_input
         )
@@ -272,12 +440,17 @@ class TRPGSession:
             scene=vrep.valid_scene,
             wiki_notes=patch.wiki_notes,
             adversary_updates=vrep.valid_adversary_updates,
+            asset_updates=vrep.valid_asset_updates,
+            time_advance_minutes=patch.time_advance_minutes,
         )
         sys_msgs = self._apply_patch_meta(validated_patch)
         if vrep.issues:
+            note_meta: Dict[str, Any] = {"validation": vrep.to_public_dict()}
+            if self._is_any_ooc(parsed_input):
+                note_meta["ooc"] = True
             note = self.add_system_note(
                 "状态校验｜" + "；".join(vrep.summary_lines()),
-                meta={"validation": vrep.to_public_dict()},
+                meta=note_meta,
             )
             sys_msgs.append(note)
         return validated_patch, vrep, sys_msgs
@@ -285,9 +458,14 @@ class TRPGSession:
     def _stream_dm_raw(
         self,
         messages: Optional[List[Dict[str, str]]] = None,
+        parsed_input: Optional[ParsedPlayerInput] = None,
     ) -> Iterator[Dict[str, Any]]:
         """流式调用 DM 产出旁白消息与候选 SessionPatch（不直接写世界状态）。"""
-        msg = ChatMessage(name="DM", kind="dm", content="")
+        if self._is_any_ooc(parsed_input):
+            msg_meta: Dict[str, Any] = {"ooc": True, "intent": parsed_input.intent}  # type: ignore[union-attr]
+        else:
+            msg_meta = {"present": self._present_characters()}
+        msg = ChatMessage(name="DM", kind="dm", content="", meta=msg_meta)
         yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
         patch: Optional[SessionPatch] = None
         for kind, payload in self.dm.narrate_stream(self.state, messages=messages):
@@ -313,7 +491,7 @@ class TRPGSession:
             prompt_msgs, report = self._assemble_dm_context(parsed_input=parsed_input)
             yield {"type": "context_inspected", "report": report.to_public_dict()}
         patch: Optional[SessionPatch] = None
-        gen = self._stream_dm_raw(messages=prompt_msgs)
+        gen = self._stream_dm_raw(messages=prompt_msgs, parsed_input=parsed_input)
         while True:
             try:
                 yield next(gen)
@@ -378,7 +556,12 @@ class TRPGSession:
 
     # -------------------- 同伴流式发言 --------------------
     def _stream_single_character(self, card: CharacterCard) -> Iterator[Dict[str, Any]]:
-        msg = ChatMessage(name=card.name, kind="character", content="")
+        msg = ChatMessage(
+            name=card.name,
+            kind="character",
+            content="",
+            meta={"present": self._present_characters()},
+        )
         yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
         final_text = ""
         for kind, payload in self.character_agent.act_stream(self.state, card):
@@ -468,6 +651,14 @@ class TRPGSession:
                 "text": f"{ruleset.gm_title} 正在暗中备团（构思故事大纲与查阅世界档案）……",
             }
             messages = build_prep_messages(self.state)
+            if getattr(self.state, "prep_mode", "structured") == "open_world" and messages:
+                messages = [dict(m) for m in messages]
+                if messages[0].get("role") == "system":
+                    messages[0]["content"] = (
+                        messages[0].get("content", "")
+                        + "\n【开放世界局势】当前为开放世界沙盒模式，不强制三幕剧本或固定结局，"
+                        "请改为输出当前局势与各势力态势简报（outline）。"
+                    )
             outline = ""
             key_pages: List[str] = []
             prep_clocks: List[AdversaryClock] = []
@@ -581,6 +772,37 @@ class TRPGSession:
         patch: Optional[SessionPatch] = None,
         parsed_input: Optional[ParsedPlayerInput] = None,
     ) -> Iterator[Dict[str, Any]]:
+        # 只读 OOC 咨询绝不推进回合、时钟、反派时钟、轨迹或节拍器
+        if self._is_readonly_ooc(parsed_input):
+            return
+        is_correction = parsed_input is not None and parsed_input.intent in ("correction", "ooc")
+        if not is_correction:
+            action_text = parsed_input.clean_text if (parsed_input and parsed_input.clean_text) else ""
+            if not action_text:
+                for m in reversed(self.state.messages[-6:]):
+                    if m.kind == "user" and not m.meta.get("ooc"):
+                        action_text = m.content
+                        break
+            declared_min = patch.time_advance_minutes if patch is not None else None
+            minutes = infer_turn_minutes(action_text, self.state.game_clock, declared_minutes=declared_min)
+            if minutes > 0:
+                clk_res = advance_game_clock(
+                    self.state.game_clock, minutes, reason=action_text[:40]
+                )
+                self.state.scene.time = clk_res["new_formatted"]
+                clock_alerts: List[str] = []
+                for appt in clk_res["due_appointments"]:
+                    clock_alerts.append(f"预约到期「{appt['title']}」")
+                for appt in clk_res["missed_appointments"]:
+                    clock_alerts.append(f"错过预约「{appt['title']}」")
+                for proj in clk_res["completed_projects"]:
+                    clock_alerts.append(f"工程完工「{proj['title']}」")
+                if clock_alerts:
+                    note = self.add_system_note(
+                        f"时钟事件（{clk_res['new_formatted']}）｜" + "；".join(clock_alerts)
+                    )
+                    yield {"type": "message", "message": note.model_dump()}
+
         self.pipeline.memory_maintainer.record_turn(
             self.state, patch=patch, parsed_input=parsed_input
         )

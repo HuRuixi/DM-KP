@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple
 
 from ..dice import eval_value_expr
-from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
+from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange, TrackedAsset
 
 
 def _find_key_case_insensitive(mapping: dict, target: str) -> Optional[str]:
@@ -148,6 +148,8 @@ class Ruleset(ABC):
         req: CheckRequest,
         sheet: Optional[CharacterSheet],
         rng: Optional[random.Random] = None,
+        assets: Optional[List[TrackedAsset]] = None,
+        scene_location: str = "",
     ) -> CheckResult:
         """结算一次检定请求。"""
 
@@ -193,6 +195,14 @@ class Ruleset(ABC):
         """返回常见同义词到规范属性键的映射字典。"""
         return {}
 
+    def resolve_weapon_skill(
+        self,
+        target: str,
+        sheet: Optional[CharacterSheet] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """将武器/攻击目标解析为 (规范武器技能或属性名, 匹配类型 exact|alias|fuzzy|None)。"""
+        return None, None
+
     def resolve_canonical_skill(
         self,
         target: str,
@@ -212,21 +222,36 @@ class Ruleset(ABC):
         if exact is not None:
             return exact, "exact"
 
-        # 2. 同义词别名映射（忽略空白）
+        # 2. 同义词别名精确映射（忽略空白）
         compact = "".join(cleaned.split()).lower()
-        for alias_k, canonical in self.skill_aliases().items():
+        aliases = self.skill_aliases()
+        for alias_k, canonical in aliases.items():
             if alias_k.lower() == cleaned.lower() or "".join(alias_k.split()).lower() == compact:
                 mapped = valid_lower.get(canonical.lower())
                 if mapped is not None:
                     return mapped, "alias"
 
-        # 3. 子串包含（技能名长度 ≥ 2）或编辑距离近似匹配
+        # 3. 子串包含（规范技能名优先，其次别名字典键，长度 ≥ 2）
+        cleaned_lower = cleaned.lower()
         for v in sorted(valid, key=len, reverse=True):
-            if len(v) >= 2 and v.lower() in cleaned.lower():
+            if len(v) >= 2 and v.lower() in cleaned_lower:
                 return v, "fuzzy"
+        for alias_k in sorted(aliases.keys(), key=len, reverse=True):
+            if len(alias_k) >= 2 and alias_k.lower() in cleaned_lower:
+                mapped = valid_lower.get(aliases[alias_k].lower())
+                if mapped is not None:
+                    return mapped, "fuzzy"
+
+        # 4. 编辑距离近似匹配（规范技能名优先，其次别名字典键）
         matches = difflib.get_close_matches(cleaned, valid, n=1, cutoff=0.6)
         if matches:
             return matches[0], "fuzzy"
+        if aliases:
+            alias_matches = difflib.get_close_matches(cleaned, list(aliases.keys()), n=1, cutoff=0.6)
+            if alias_matches:
+                mapped = valid_lower.get(aliases[alias_matches[0]].lower())
+                if mapped is not None:
+                    return mapped, "fuzzy"
 
         return None, None
 

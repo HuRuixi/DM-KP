@@ -74,6 +74,9 @@ export interface Persona {
 export type CharacterKind = 'pc' | 'companion' | 'npc' | 'any'
 export type SessionPhase = 'idle' | 'awaiting_roll' | 'ended'
 export type GateMode = 'soft' | 'strict'
+export type PrepMode = 'structured' | 'open_world'
+export type MemoryVisibility = 'public' | 'witnessed' | 'hearsay' | 'private' | 'ooc'
+export type AssetCategory = 'weapon' | 'armor' | 'tool' | 'cyberware' | 'vehicle' | 'item' | 'document'
 
 export interface ContextSectionMeta {
   key: string
@@ -128,7 +131,199 @@ export interface MemoryEntryItem {
   entities: string[]
   keywords: string[]
   importance: number
+  visibility?: MemoryVisibility
+  witnesses?: string[]
+  known_by?: string[]
+  owner?: string
+  source_note?: string
   created_at: string
+}
+
+/* ---------- 重要资产台账（ENH-001） ---------- */
+
+export interface AssetChangeRecord {
+  round: number
+  field: string
+  old_value: string
+  new_value: string
+  reason: string
+  timestamp: string
+}
+
+export interface TrackedAsset {
+  asset_id: string
+  name: string
+  category: AssetCategory
+  owner: string
+  location: string
+  status: string
+  equipped: boolean
+  aliases: string[]
+  applicable_skills: string[]
+  modifiers: Record<string, number>
+  effect_key: string
+  notes: string
+  history: AssetChangeRecord[]
+}
+
+export interface CreateAssetRequest {
+  name: string
+  category?: AssetCategory
+  owner?: string
+  location?: string
+  status?: string
+  equipped?: boolean
+  aliases?: string[]
+  applicable_skills?: string[]
+  modifiers?: Record<string, number>
+  effect_key?: string
+  notes?: string
+  reason?: string
+}
+
+export interface UpdateAssetRequest {
+  name?: string
+  category?: AssetCategory
+  owner?: string
+  location?: string
+  status?: string
+  equipped?: boolean
+  aliases?: string[]
+  applicable_skills?: string[]
+  modifiers?: Record<string, number>
+  effect_key?: string
+  notes?: string
+  reason?: string
+}
+
+export interface SessionAssetsResponse {
+  assets: TrackedAsset[]
+  asset_seq?: number
+  count: number
+}
+
+/* ---------- 统一游戏时钟与日程工程（FEAT-002） ---------- */
+
+export interface ScheduledAppointment {
+  id: string
+  title: string
+  due_minute: number
+  location: string
+  counterparty: string
+  status: 'pending' | 'due' | 'completed' | 'missed' | 'cancelled'
+  notes: string
+}
+
+export interface LongTermProject {
+  id: string
+  title: string
+  required_minutes: number
+  elapsed_minutes: number
+  status: 'active' | 'paused' | 'completed'
+  notes: string
+}
+
+export interface GameClock {
+  start_date: string
+  total_minutes: number
+  default_turn_minutes: number
+  appointments: ScheduledAppointment[]
+  projects: LongTermProject[]
+}
+
+export interface GameClockSummary {
+  start_date: string
+  date: string
+  time: string
+  day_index: number
+  total_minutes: number
+  default_turn_minutes: number
+  formatted: string
+  upcoming_appointments?: (ScheduledAppointment & {
+    due_formatted?: string
+    minutes_until?: number
+  })[]
+  active_projects?: (LongTermProject & {
+    progress_pct?: number
+    remaining_minutes?: number
+  })[]
+  clock?: GameClock
+}
+
+export interface PatchGameClockRequest {
+  advance_minutes?: number
+  default_turn_minutes?: number
+  start_date?: string
+  total_minutes?: number
+  add_appointment?: Partial<ScheduledAppointment> & { title: string; due_minute: number }
+  update_appointment?: Partial<ScheduledAppointment> & { id: string }
+  delete_appointment_id?: string
+  add_project?: Partial<LongTermProject> & { title: string; required_minutes?: number }
+  update_project?: Partial<LongTermProject> & { id: string }
+  delete_project_id?: string
+}
+
+/* ---------- 个人终端与智能助理（FEAT-003） ---------- */
+
+export interface TodoItem {
+  id: string
+  title: string
+  detail: string
+  priority: 'low' | 'normal' | 'high'
+  done: boolean
+  due_minute?: number | null
+  created_at: string
+}
+
+export interface TerminalAssistantTurn {
+  id: string
+  question: string
+  answer: string
+  created_at: string
+}
+
+export interface TerminalDashboard {
+  game_clock: GameClockSummary
+  clock_brief?: string
+  todos: TodoItem[]
+  appointments: ScheduledAppointment[]
+  projects: LongTermProject[]
+  assets: TrackedAsset[]
+  assistant_history: TerminalAssistantTurn[]
+  scene?: SceneInfo
+}
+
+/* ---------- 规则模板与预算校验（FEAT-001） ---------- */
+
+export interface RoleTemplateSummary {
+  id: string
+  name: string
+  cn_name?: string
+  role_ability?: string
+  description?: string
+  attributes?: Record<string, number>
+  skills?: Record<string, number>
+  attr_total?: number
+  skill_total?: number
+}
+
+export interface BudgetValidationResult {
+  valid: boolean
+  mode?: string
+  attr_total?: number
+  attr_budget?: number | null
+  skill_total?: number
+  skill_budget_max?: number | null
+  issues: string[]
+  warnings: string[]
+}
+
+export interface ModifierBreakdownItem {
+  source: string
+  value: number
+  effect_key?: string
+  applied?: boolean
+  note?: string
 }
 
 export interface PublicAdversaryClock {
@@ -233,6 +428,7 @@ export interface CheckResult {
   success: boolean
   detail: string
   applied: string[]
+  modifier_breakdown?: ModifierBreakdownItem[]
 }
 
 export interface SceneInfo {
@@ -273,6 +469,7 @@ export interface PublicSessionState {
   summary: string
   summary_upto: number
   prep_done?: boolean
+  prep_mode?: PrepMode
   phase?: SessionPhase
   gate_mode?: GateMode
   ended_reason?: string
@@ -286,6 +483,13 @@ export interface PublicSessionState {
   observable_trace?: ObservableSnapshot[]
   pacer_enabled?: boolean
   pacer_state?: Partial<PhasePacerPublicState>
+  assets?: TrackedAsset[]
+  asset_seq?: number
+  game_clock?: GameClock
+  terminal?: {
+    todos: TodoItem[]
+    assistant_history: TerminalAssistantTurn[]
+  }
   scene: SceneInfo
   pending_checks: CheckRequest[]
   auto_roll: boolean
@@ -361,6 +565,7 @@ export interface CreateSessionRequest {
   companions?: (string | CharacterCard)[]
   speaker_strategy?: SpeakerStrategy
   gate_mode?: GateMode
+  prep_mode?: PrepMode
   adversary_enabled?: boolean
   trajectory_enabled?: boolean
   pacer_enabled?: boolean
@@ -383,6 +588,7 @@ export interface SessionPatchRequest {
   title?: string
   speaker_strategy?: SpeakerStrategy
   gate_mode?: GateMode
+  prep_mode?: PrepMode
   adversary_enabled?: boolean
   trajectory_enabled?: boolean
   pacer_enabled?: boolean

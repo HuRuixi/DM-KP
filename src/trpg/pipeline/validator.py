@@ -1,4 +1,4 @@
-"""状态变更与检定校验器（防虚空技能、防非法状态污染）。"""
+"""状态变更与检定校验器（防虚空技能、只读 OOC 保护、状态冲突检测与武器技能解析）。"""
 
 from typing import Optional
 
@@ -28,6 +28,118 @@ _META_STAT_KEYS = {
     "condition", "conditions", "状态",
     "inventory", "item", "items", "物品", "道具",
 }
+
+# 状态值极性翻转对（用于 DEF-002 状态冲突高亮告警）
+_POLARITY_PAIRS = (
+    ("有", "无"),
+    ("是", "否"),
+    ("存活", "死亡"),
+    ("完好", "损毁"),
+    ("完好", "报废"),
+    ("完好", "损坏"),
+    ("完好", "丢失"),
+    ("正常", "损坏"),
+    ("在", "不在"),
+    ("在场", "不在场"),
+    ("开", "关"),
+    ("开启", "关闭"),
+    ("安全", "危险"),
+    ("未暴露", "已暴露"),
+)
+
+# 当规则集尚未提供 resolve_weapon_skill 时的轻量回退映射
+_FALLBACK_WEAPON_SKILL_ALIASES = {
+    "步枪": "长枪",
+    "突击步枪": "长枪",
+    "狙击步枪": "长枪",
+    "霰弹枪": "长枪",
+    "散弹枪": "长枪",
+    "冲锋枪": "长枪",
+    "机枪": "长枪",
+    "手枪": "手枪",
+    "左轮": "手枪",
+    "左轮手枪": "手枪",
+    "自动手枪": "手枪",
+    "重型手枪": "手枪",
+    "匕首": "格斗",
+    "小刀": "格斗",
+    "短刀": "格斗",
+    "太刀": "格斗",
+    "刀": "格斗",
+    "剑": "格斗",
+    "拳击": "格斗",
+    "徒手": "格斗",
+    "弓": "弓术",
+    "弩": "弓术",
+}
+
+_SHARP_ASSET_STATUS_SETS = (
+    {"完好", "正常", "可用", "良好"},
+    {"报废", "损毁", "损坏", "销毁", "丢失", "遗失", "被毁"},
+)
+
+
+def _is_polarity_flip(old_val: str, new_val: str) -> bool:
+    o = (old_val or "").strip()
+    n = (new_val or "").strip()
+    if not o or not n or o == n:
+        return False
+    for a, b in _POLARITY_PAIRS:
+        if (a in o and b in n and a not in n) or (b in o and a in n and b not in n):
+            return True
+    return False
+
+
+def _is_sharp_asset_flip(old_status: str, new_status: str) -> bool:
+    o = (old_status or "").strip()
+    n = (new_status or "").strip()
+    if not o or not n or o == n:
+        return False
+    g0, g1 = _SHARP_ASSET_STATUS_SETS
+    o_good = any(k in o for k in g0)
+    o_bad = any(k in o for k in g1)
+    n_good = any(k in n for k in g0)
+    n_bad = any(k in n for k in g1)
+    return (o_good and n_bad) or (o_bad and n_good)
+
+
+def _infer_skill_from_reason(ruleset, sheet: Optional[CharacterSheet], reason: str) -> Optional[str]:
+    """当技能名无效时，尝试从检定原因说明中反推合法标准技能名（DEF-004）。"""
+    text = (reason or "").strip()
+    if not text:
+        return None
+    text_l = text.lower()
+    valid_skills = ruleset.valid_skills(sheet)
+    if not valid_skills:
+        return None
+    valid_lower = {v.lower(): v for v in valid_skills}
+
+    for sk in sorted(valid_skills, key=len, reverse=True):
+        if len(sk) >= 2 and sk.lower() in text_l:
+            return sk
+
+    aliases = ruleset.skill_aliases() or {}
+    for alias_k in sorted(aliases.keys(), key=len, reverse=True):
+        if len(alias_k) >= 2 and alias_k.lower() in text_l:
+            canon = aliases[alias_k]
+            mapped = valid_lower.get(str(canon).lower())
+            if mapped is not None:
+                return mapped
+    return None
+
+
+def _matches_weapon_asset(state: SessionState, target: str) -> bool:
+    t = (target or "").strip().lower()
+    if not t:
+        return False
+    for asset in state.assets:
+        if asset.asset_id and asset.asset_id.lower() == t:
+            return True
+        if asset.name and (asset.name.lower() == t or t in asset.name.lower() or asset.name.lower() in t):
+            return True
+        if any(a.strip().lower() == t for a in asset.aliases if a):
+            return True
+    return False
 
 
 class DefaultStateChangeValidator(StateChangeValidator):
@@ -67,6 +179,24 @@ class DefaultStateChangeValidator(StateChangeValidator):
         except ValueError:
             return False
 
+    def _resolve_weapon_skill(self, ruleset, target: str, sheet: Optional[CharacterSheet]) -> Optional[str]:
+        fn = getattr(ruleset, "resolve_weapon_skill", None)
+        if callable(fn):
+            res = fn(target, sheet)
+            if isinstance(res, tuple):
+                return res[0]
+            if res:
+                return str(res)
+        # 轻量回退：按常见武器名映射到标准技能
+        cleaned = (target or "").strip()
+        for wk, sk_name in _FALLBACK_WEAPON_SKILL_ALIASES.items():
+            if wk in cleaned:
+                canon, _ = ruleset.resolve_canonical_skill(sk_name, sheet)
+                if canon is not None:
+                    return canon
+        canon_direct, _ = ruleset.resolve_canonical_skill(cleaned, sheet)
+        return canon_direct
+
     def validate_patch(
         self,
         state: SessionState,
@@ -76,6 +206,32 @@ class DefaultStateChangeValidator(StateChangeValidator):
         ruleset = get_ruleset(state.ruleset)
         is_open = ruleset.is_open_skill_system()
         report = ValidationReport()
+
+        # -------------------- 0. 只读 OOC 查询保护（DEF-003） --------------------
+        if parsed_input is not None and parsed_input.preserve_world_state:
+            dropped = []
+            if patch.check_requests:
+                dropped.append(f"{len(patch.check_requests)} 项检定")
+            if patch.sheet_changes:
+                dropped.append(f"{len(patch.sheet_changes)} 项角色表变更")
+            if patch.state_changes:
+                dropped.append(f"{len(patch.state_changes)} 项世界状态变更")
+            if patch.adversary_updates:
+                dropped.append(f"{len(patch.adversary_updates)} 项势力时钟更新")
+            if patch.asset_updates:
+                dropped.append(f"{len(patch.asset_updates)} 项资产变更")
+            if patch.scene is not None:
+                dropped.append("场景更新")
+            if dropped:
+                report.issues.append(
+                    ValidationIssue(
+                        category="state_change",
+                        severity="warning",
+                        message=f"只读 OOC 查询保护：已拦截全部世界变更（{'、'.join(dropped)}），保持零状态修改。",
+                        original=dropped,
+                    )
+                )
+            return report
 
         # -------------------- 1. 校验 check_requests --------------------
         for req in patch.check_requests:
@@ -89,6 +245,7 @@ class DefaultStateChangeValidator(StateChangeValidator):
                         original=req.model_dump(),
                     )
                 )
+                report.rejected_checks.append(req)
                 continue
 
             sheet = self._find_sheet(state, actor)
@@ -141,53 +298,129 @@ class DefaultStateChangeValidator(StateChangeValidator):
                 target = (updated.target or "").strip()
                 if updated.kind == "skill":
                     if not target:
-                        report.issues.append(
-                            ValidationIssue(
-                                category="check_request",
-                                severity="rejected",
-                                message=f"拦截虚空技能检定：{actor} 未指定技能名称。",
-                                original=req.model_dump(),
-                            )
-                        )
-                        continue
-                    canon_sk, match_kind = ruleset.resolve_canonical_skill(target, sheet)
-                    if canon_sk is not None:
-                        if match_kind in ("alias", "fuzzy"):
+                        inferred = _infer_skill_from_reason(ruleset, sheet, updated.reason)
+                        if inferred:
                             report.issues.append(
                                 ValidationIssue(
                                     category="check_request",
                                     severity="corrected",
-                                    message=f"已将不存在的技能「{target}」自动映射为 {ruleset.name} 标准技能「{canon_sk}」。",
+                                    message=f"检定未指定技能名，已根据原因推断为 {ruleset.name} 标准技能「{inferred}」。",
                                     original=target,
-                                    normalized=canon_sk,
+                                    normalized=inferred,
                                 )
                             )
-                        updated.target = canon_sk
-                    else:
-                        # 尝试回退为属性检定
-                        canon_attr, _ = ruleset.resolve_canonical_attribute(target, sheet)
-                        if canon_attr is not None:
-                            report.issues.append(
-                                ValidationIssue(
-                                    category="check_request",
-                                    severity="corrected",
-                                    message=f"「{target}」不是技能名，已自动转为属性检定「{canon_attr}」。",
-                                    original=target,
-                                    normalized=canon_attr,
-                                )
-                            )
-                            updated.kind = "attribute"
-                            updated.target = canon_attr
+                            updated.target = inferred
                         else:
                             report.issues.append(
                                 ValidationIssue(
                                     category="check_request",
                                     severity="rejected",
-                                    message=f"拦截虚空技能检定：{actor} 的「{target}」不在 {ruleset.name} 可用技能列表中。",
+                                    message=f"拦截虚空技能检定：{actor} 未指定技能名称。",
                                     original=req.model_dump(),
                                 )
                             )
+                            report.rejected_checks.append(updated)
                             continue
+                    else:
+                        canon_sk, match_kind = ruleset.resolve_canonical_skill(target, sheet)
+                        if canon_sk is not None:
+                            if match_kind in ("alias", "fuzzy"):
+                                report.issues.append(
+                                    ValidationIssue(
+                                        category="check_request",
+                                        severity="corrected",
+                                        message=f"已将不存在的技能「{target}」自动映射为 {ruleset.name} 标准技能「{canon_sk}」。",
+                                        original=target,
+                                        normalized=canon_sk,
+                                    )
+                                )
+                            updated.target = canon_sk
+                        else:
+                            # 尝试从 reason 推断合法技能
+                            inferred = _infer_skill_from_reason(ruleset, sheet, updated.reason)
+                            if inferred is not None:
+                                report.issues.append(
+                                    ValidationIssue(
+                                        category="check_request",
+                                        severity="corrected",
+                                        message=f"「{target}」不是合法技能，已根据原因推断为标准技能「{inferred}」。",
+                                        original=target,
+                                        normalized=inferred,
+                                    )
+                                )
+                                updated.target = inferred
+                            else:
+                                # 尝试回退为属性检定
+                                canon_attr, _ = ruleset.resolve_canonical_attribute(target, sheet)
+                                if canon_attr is not None:
+                                    report.issues.append(
+                                        ValidationIssue(
+                                            category="check_request",
+                                            severity="corrected",
+                                            message=f"「{target}」不是技能名，已自动转为属性检定「{canon_attr}」。",
+                                            original=target,
+                                            normalized=canon_attr,
+                                        )
+                                    )
+                                    updated.kind = "attribute"
+                                    updated.target = canon_attr
+                                else:
+                                    report.issues.append(
+                                        ValidationIssue(
+                                            category="check_request",
+                                            severity="rejected",
+                                            message=f"拦截虚空技能检定：{actor} 的「{target}」不在 {ruleset.name} 可用技能列表中。",
+                                            original=req.model_dump(),
+                                        )
+                                    )
+                                    report.rejected_checks.append(updated)
+                                    continue
+
+                elif updated.kind == "attack":
+                    if target:
+                        canon_attr, a_kind = ruleset.resolve_canonical_attribute(target, sheet)
+                        if canon_attr is not None:
+                            if a_kind == "alias":
+                                report.issues.append(
+                                    ValidationIssue(
+                                        category="check_request",
+                                        severity="corrected",
+                                        message=f"已将攻击检定属性「{target}」规范化为「{canon_attr}」。",
+                                        original=target,
+                                        normalized=canon_attr,
+                                    )
+                                )
+                            updated.target = canon_attr
+                        else:
+                            weapon_skill = self._resolve_weapon_skill(ruleset, target, sheet)
+                            if weapon_skill is not None:
+                                if weapon_skill != target:
+                                    report.issues.append(
+                                        ValidationIssue(
+                                            category="check_request",
+                                            severity="corrected",
+                                            message=f"攻击目标「{target}」已关联 {ruleset.name} 武器技能「{weapon_skill}」。",
+                                            original=target,
+                                            normalized=weapon_skill,
+                                        )
+                                    )
+                                    # 若命中具体武器资产或属于已知武器名，保留原 target 以便 ENH-002 精确匹配资产加成
+                                    if not (
+                                        _matches_weapon_asset(state, target)
+                                        or any(wk in target for wk in _FALLBACK_WEAPON_SKILL_ALIASES)
+                                    ):
+                                        updated.target = weapon_skill
+                            else:
+                                report.issues.append(
+                                    ValidationIssue(
+                                        category="check_request",
+                                        severity="rejected",
+                                        message=f"拦截无效攻击检定：「{target}」未匹配 {ruleset.name} 的武器技能或合法属性。",
+                                        original=req.model_dump(),
+                                    )
+                                )
+                                report.rejected_checks.append(updated)
+                                continue
 
                 elif updated.kind in ("attribute", "save"):
                     # 特殊放行死亡豁免
@@ -216,9 +449,13 @@ class DefaultStateChangeValidator(StateChangeValidator):
                                     original=req.model_dump(),
                                 )
                             )
+                            report.rejected_checks.append(updated)
                             continue
 
             report.valid_checks.append(updated)
+
+        if report.rejected_checks and not report.valid_checks:
+            report.needs_check_readjudication = True
 
         # -------------------- 2. 校验 sheet_changes --------------------
         for change in patch.sheet_changes:
@@ -324,7 +561,8 @@ class DefaultStateChangeValidator(StateChangeValidator):
                 )
             )
 
-        # -------------------- 3. 校验 state_changes --------------------
+        # -------------------- 3. 校验 state_changes（含 DEF-002 冲突检测与审计） --------------------
+        is_correction = parsed_input is not None and parsed_input.intent in ("correction", "ooc")
         known_actors = {state.persona.name.strip()} | {c.name.strip() for c in state.characters}
         for sp in patch.state_changes:
             target = (sp.target or "").strip()
@@ -350,10 +588,48 @@ class DefaultStateChangeValidator(StateChangeValidator):
                         original=sp.model_dump(),
                     )
                 )
+
+            # DEF-002：检测非修正回合下的已有状态覆盖与极性冲突，并记录内部审计轨迹
+            if not is_correction:
+                old_val = None
+                if field == "variable":
+                    old_val = state.variables.get(target)
+                else:
+                    slot = state.variables.get(field)
+                    if isinstance(slot, dict):
+                        old_val = slot.get(target)
+                old_str = "" if old_val is None else str(old_val).strip()
+                new_str = str(sp.value).strip()
+                if old_str and old_str != new_str:
+                    prefix = "状态冲突" if _is_polarity_flip(old_str, new_str) else "状态覆盖提醒"
+                    report.issues.append(
+                        ValidationIssue(
+                            category="state_change",
+                            severity="warning",
+                            message=f"{prefix}：「{target}」的 {field} 原值为「{old_str}」，将被覆盖为「{new_str}」。",
+                            original=old_str,
+                            normalized=new_str,
+                        )
+                    )
+                    hist = state.variables.get("_var_history")
+                    if not isinstance(hist, list):
+                        hist = []
+                        state.variables["_var_history"] = hist
+                    hist.append(
+                        {
+                            "round": state.round,
+                            "target": target,
+                            "field": field,
+                            "old": old_str,
+                            "new": new_str,
+                        }
+                    )
+                    if len(hist) > 50:
+                        state.variables["_var_history"] = hist[-50:]
+
             report.valid_state_changes.append(sp)
 
         # -------------------- 4. 校验 adversary_updates（严防虚空造新反派时钟） --------------------
-        is_correction = parsed_input is not None and parsed_input.intent in ("correction", "ooc")
         for upd in patch.adversary_updates:
             matched = find_matching_clock(state.adversary_clocks, upd.name)
             if matched is None:
@@ -400,7 +676,41 @@ class DefaultStateChangeValidator(StateChangeValidator):
                 norm_upd.alertness_delta = clamped_a
             report.valid_adversary_updates.append(norm_upd)
 
-        # -------------------- 5. 校验 scene --------------------
+        # -------------------- 5. 校验 asset_updates（ENH-001） --------------------
+        for aupd in patch.asset_updates:
+            aid = (aupd.asset_id or "").strip()
+            name = (aupd.name or "").strip()
+            if not aid and not name:
+                report.issues.append(
+                    ValidationIssue(
+                        category="asset_update",
+                        severity="rejected",
+                        message="拦截资产更新：缺少资产编号（asset_id）与名称（name）。",
+                        original=aupd.model_dump(),
+                    )
+                )
+                continue
+            existing = None
+            for asset in state.assets:
+                if aid and asset.asset_id.strip().lower() == aid.lower():
+                    existing = asset
+                    break
+                if name and asset.name.strip().lower() == name.lower():
+                    existing = asset
+                    break
+            if existing is not None and aupd.status and _is_sharp_asset_flip(existing.status, aupd.status):
+                report.issues.append(
+                    ValidationIssue(
+                        category="asset_update",
+                        severity="warning",
+                        message=f"资产状态剧变提醒：「{existing.asset_id} {existing.name}」状态将从「{existing.status}」变为「{aupd.status}」（原因：{aupd.reason}）。",
+                        original=existing.status,
+                        normalized=aupd.status,
+                    )
+                )
+            report.valid_asset_updates.append(aupd)
+
+        # -------------------- 6. 校验 scene --------------------
         if patch.scene is not None:
             loc = (patch.scene.location or "").strip()
             tm = (patch.scene.time or "").strip()

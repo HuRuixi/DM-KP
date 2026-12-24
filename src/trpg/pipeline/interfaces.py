@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from writing_assistant import AdversaryUpdate
 
 from ..models import (
+    AssetUpdate,
     CharacterCard,
     CheckRequest,
     MemoryEntry,
@@ -37,9 +38,10 @@ class ParsedPlayerInput(BaseModel):
     """玩家输入分类结果。"""
 
     raw_text: str = ""
-    intent: Literal["in_character", "correction", "ooc", "meta"] = "in_character"
+    intent: Literal["in_character", "correction", "ooc_query", "ooc", "meta"] = "in_character"
     clean_text: str = ""
     cancel_pending_checks: bool = False
+    preserve_world_state: bool = False
     reopen_if_ended: bool = False
     notes: List[str] = Field(default_factory=list)
 
@@ -131,7 +133,9 @@ class ContextInspectionReport(BaseModel):
 class ValidationIssue(BaseModel):
     """单条状态变更/检定校验记录。"""
 
-    category: Literal["check_request", "sheet_change", "state_change", "scene", "adversary_update"]
+    category: Literal[
+        "check_request", "sheet_change", "state_change", "scene", "adversary_update", "asset_update"
+    ]
     severity: Literal["corrected", "rejected", "warning"]
     message: str
     original: Any = None
@@ -142,9 +146,12 @@ class ValidationReport(BaseModel):
     """状态变更校验器输出的净化补丁与诊断报告。"""
 
     valid_checks: List[CheckRequest] = Field(default_factory=list)
+    rejected_checks: List[CheckRequest] = Field(default_factory=list)
+    needs_check_readjudication: bool = False
     valid_sheet_changes: List[SheetChange] = Field(default_factory=list)
     valid_state_changes: List[StatePatch] = Field(default_factory=list)
     valid_adversary_updates: List[AdversaryUpdate] = Field(default_factory=list)
+    valid_asset_updates: List[AssetUpdate] = Field(default_factory=list)
     valid_scene: Optional[SceneInfo] = None
     issues: List[ValidationIssue] = Field(default_factory=list)
 
@@ -156,9 +163,12 @@ class ValidationReport(BaseModel):
             "rejected_count": sum(1 for i in self.issues if i.severity == "rejected"),
             "warning_count": sum(1 for i in self.issues if i.severity == "warning"),
             "valid_check_count": len(self.valid_checks),
+            "rejected_check_count": len(self.rejected_checks),
+            "needs_check_readjudication": bool(self.needs_check_readjudication),
             "valid_sheet_change_count": len(self.valid_sheet_changes),
             "valid_state_change_count": len(self.valid_state_changes),
             "valid_adversary_update_count": len(self.valid_adversary_updates),
+            "valid_asset_update_count": len(self.valid_asset_updates),
             "issues": [i.model_dump() for i in self.issues],
         }
 

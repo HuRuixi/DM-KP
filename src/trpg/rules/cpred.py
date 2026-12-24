@@ -1,11 +1,13 @@
 """赛博朋克 RED（精简）规则集：1d10+属性+技能 vs DV、爆骰/坏骰、重伤与死亡豁免、人性流失。"""
 
+import difflib
 import math
 import random
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
+from ..assets import compute_equipment_modifiers, format_modifier_breakdown
+from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange, TrackedAsset
 from .base import Ruleset, _ensure_condition, _find_key_case_insensitive, apply_generic_change
 
 # -------------------- 规则常量与映射 --------------------
@@ -65,15 +67,51 @@ _SKILL_STAT: Dict[str, str] = {
 }
 
 _CPRED_SKILL_ALIASES: Dict[str, str] = {
+    # 感知（注意：RED 中「侦察/侦查」统一映射至感知）
+    "侦察": "感知",
     "侦查": "感知",
+    "勘察": "感知",
+    "勘查": "感知",
+    "探查": "感知",
+    "警戒": "感知",
+    "盯梢": "感知",
+    "巡查": "感知",
     "察觉": "感知",
     "观察": "感知",
     "搜索": "感知",
     "搜查": "感知",
+    "搜寻": "感知",
+    "环顾": "感知",
+    "扫视": "感知",
+    "耳力": "感知",
+    "窃听": "感知",
+    "偷听": "感知",
+    "聆听": "感知",
+    "听觉": "感知",
+    # 隐匿
+    "匿踪": "隐匿",
+    "隐蔽": "隐匿",
+    "猫步": "隐匿",
     "潜行": "隐匿",
     "潜伏": "隐匿",
+    "跟踪": "隐匿",
+    "尾随": "隐匿",
+    "藏匿": "隐匿",
+    # 躲避
     "闪避": "躲避",
+    "躲闪": "躲避",
+    "闪躲": "躲避",
+    "招架": "躲避",
+    "翻滚": "躲避",
+    "规避": "躲避",
+    "格挡": "躲避",
+    # 电子安防 / 黑客
+    "骇客": "电子安防",
     "黑客": "电子安防",
+    "网安": "电子安防",
+    "拆弹": "电子安防",
+    "黑进": "电子安防",
+    "系统入侵": "电子安防",
     "骇入": "电子安防",
     "黑入": "电子安防",
     "黑客入侵": "电子安防",
@@ -82,32 +120,85 @@ _CPRED_SKILL_ALIASES: Dict[str, str] = {
     "入侵": "电子安防",
     "破解": "电子安防",
     "解码": "电子安防",
+    "破译": "电子安防",
+    "电子战": "电子安防",
+    # 武器技能
     "射击": "手枪",
     "枪械": "手枪",
+    "开枪": "手枪",
+    "点射": "手枪",
+    "左轮": "手枪",
+    "重型手枪": "手枪",
     "步枪": "长枪",
+    "长步枪": "长枪",
+    "突击步枪": "长枪",
     "狙击": "长枪",
+    "狙击枪": "长枪",
+    "狙击步枪": "长枪",
+    "霰弹枪": "长枪",
+    "散弹枪": "长枪",
+    "卡宾枪": "长枪",
+    "猎枪": "长枪",
+    "冲锋枪": "自动射击",
+    "机枪": "自动射击",
+    "自动步枪": "自动射击",
+    "连发": "自动射击",
+    "扫射": "自动射击",
     "近战": "近战武器",
     "刀剑": "近战武器",
+    "冷兵器": "近战武器",
+    "武士刀": "近战武器",
+    "长刀": "近战武器",
+    "匕首": "近战武器",
+    "小刀": "近战武器",
+    "斧": "近战武器",
+    "撬棍": "近战武器",
+    "球棒": "近战武器",
+    "铁棍": "近战武器",
     "肉搏": "格斗",
     "拳击": "格斗",
+    "徒手": "格斗",
+    "拳头": "格斗",
+    "踢": "格斗",
+    "武术": "格斗",
+    "擒拿": "格斗",
+    # 人性洞察 / 交谈 / 说服 / 审讯
     "洞察": "人性洞察",
     "心理学": "人性洞察",
     "读心": "人性洞察",
+    "察言观色": "人性洞察",
+    "测谎": "人性洞察",
+    "话术": "交谈",
+    "套话": "交谈",
+    "忽悠": "交谈",
+    "诈唬": "交谈",
+    "社交": "交谈",
+    "聊天": "交谈",
+    "游说": "说服",
+    "劝说": "说服",
+    "交涉": "说服",
+    "谈判": "说服",
+    "胁迫": "审讯",
+    "威胁": "审讯",
+    "威吓": "审讯",
+    "恐吓": "审讯",
+    "逼供": "审讯",
+    # 医疗 / 科技
     "医疗": "急救",
     "治疗": "急救",
     "医术": "急救",
+    "包扎": "急救",
+    "止血": "急救",
+    "外科": "急救",
+    "验尸": "急救",
+    "抢救": "急救",
     "修理": "基础科技",
     "维修": "基础科技",
     "机械": "基础科技",
     "工程": "基础科技",
     "义体": "赛博科技",
     "义体维修": "赛博科技",
-    "话术": "交谈",
-    "社交": "交谈",
-    "聊天": "交谈",
-    "游说": "说服",
-    "劝说": "说服",
-    "交涉": "说服",
+    # 调查 / 资料 / 街头 / 开锁 / 驾驶
     "调查": "推理",
     "搜证": "推理",
     "分析": "推理",
@@ -120,6 +211,85 @@ _CPRED_SKILL_ALIASES: Dict[str, str] = {
     "撬锁": "开锁",
     "开车": "驾驶",
     "飙车": "驾驶",
+}
+
+# 武器/攻击目标 -> RED 规范武器技能（严禁把步枪等长枪默认回退至手枪）
+_CPRED_WEAPON_ALIASES: Dict[str, str] = {
+    # 长枪
+    "长枪": "长枪",
+    "步枪": "长枪",
+    "突击步枪": "长枪",
+    "狙击枪": "长枪",
+    "狙击步枪": "长枪",
+    "长步枪": "长枪",
+    "狙击": "长枪",
+    "霰弹枪": "长枪",
+    "散弹枪": "长枪",
+    "卡宾枪": "长枪",
+    "猎枪": "长枪",
+    "栓动步枪": "长枪",
+    "精确步枪": "长枪",
+    "反器材步枪": "长枪",
+    "弓": "长枪",
+    "弩": "长枪",
+    # 手枪
+    "手枪": "手枪",
+    "左轮": "手枪",
+    "重型手枪": "手枪",
+    "中型手枪": "手枪",
+    "超重型手枪": "手枪",
+    "微冲": "手枪",
+    "微冲(单发)": "手枪",
+    "袖珍手枪": "手枪",
+    "智能手枪": "手枪",
+    "电磁手枪": "手枪",
+    "开枪": "手枪",
+    "点射": "手枪",
+    # 自动射击
+    "自动射击": "自动射击",
+    "冲锋枪": "自动射击",
+    "机枪": "自动射击",
+    "轻机枪": "自动射击",
+    "重机枪": "自动射击",
+    "自动步枪": "自动射击",
+    "连发": "自动射击",
+    "扫射": "自动射击",
+    "全自动": "自动射击",
+    "压制射击": "自动射击",
+    # 近战武器
+    "近战武器": "近战武器",
+    "武士刀": "近战武器",
+    "长刀": "近战武器",
+    "短刀": "近战武器",
+    "匕首": "近战武器",
+    "小刀": "近战武器",
+    "砍刀": "近战武器",
+    "直刀": "近战武器",
+    "斧": "近战武器",
+    "战斧": "近战武器",
+    "手斧": "近战武器",
+    "撬棍": "近战武器",
+    "球棒": "近战武器",
+    "棒球棍": "近战武器",
+    "铁棍": "近战武器",
+    "甩棍": "近战武器",
+    "警棍": "近战武器",
+    "近战": "近战武器",
+    "刀剑": "近战武器",
+    "冷兵器": "近战武器",
+    "电击棒": "近战武器",
+    "热能刃": "近战武器",
+    "螳螂刀": "近战武器",
+    # 格斗
+    "格斗": "格斗",
+    "拳头": "格斗",
+    "徒手": "格斗",
+    "肉搏": "格斗",
+    "踢": "格斗",
+    "拳击": "格斗",
+    "擒拿": "格斗",
+    "摔跤": "格斗",
+    "武术": "格斗",
 }
 
 _BASIC_SKILLS: Tuple[str, ...] = (
@@ -277,6 +447,35 @@ class CyberpunkRedRuleset(Ruleset):
             inventory=["重型手枪", "轻型护甲夹克", "代理人终端", "急救喷雾"],
         )
 
+    def resolve_weapon_skill(
+        self,
+        target: str,
+        sheet: Optional[CharacterSheet] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """将武器/攻击目标解析为 RED 五类规范武器技能（手枪/长枪/自动射击/近战武器/格斗）。"""
+        cleaned = (target or "").strip()
+        if not cleaned:
+            return None, None
+        if cleaned in _WEAPON_SKILLS:
+            return cleaned, "exact"
+        cleaned_l = cleaned.lower()
+        for alias_k, canonical in _CPRED_WEAPON_ALIASES.items():
+            if alias_k.lower() == cleaned_l:
+                return canonical, "alias"
+        for alias_k, canonical in _CPRED_SKILL_ALIASES.items():
+            if alias_k.lower() == cleaned_l and canonical in _WEAPON_SKILLS:
+                return canonical, "alias"
+        for w in sorted(_WEAPON_SKILLS, key=len, reverse=True):
+            if len(w) >= 2 and w.lower() in cleaned_l:
+                return w, "fuzzy"
+        for alias_k in sorted(_CPRED_WEAPON_ALIASES.keys(), key=len, reverse=True):
+            if len(alias_k) >= 2 and alias_k.lower() in cleaned_l:
+                return _CPRED_WEAPON_ALIASES[alias_k], "fuzzy"
+        matches = difflib.get_close_matches(cleaned, list(_CPRED_WEAPON_ALIASES.keys()), n=1, cutoff=0.6)
+        if matches:
+            return _CPRED_WEAPON_ALIASES[matches[0]], "fuzzy"
+        return None, None
+
     # -------------------- 检定结算 --------------------
     def _bonus_for(self, req: CheckRequest, sheet: Optional[CharacterSheet]) -> Tuple[int, str, bool]:
         """计算 (属性+技能加值, 构成说明, 是否未受训)。"""
@@ -290,12 +489,25 @@ class CyberpunkRedRuleset(Ruleset):
             return luck, f"LUCK({luck})", False
 
         if req.kind == "attack":
-            skill_name = target if target in _WEAPON_SKILLS else "手枪"
+            resolved_weapon, _ = self.resolve_weapon_skill(target, sheet)
+            if resolved_weapon is not None:
+                skill_name = resolved_weapon
+            elif not target:
+                skill_name = "手枪"
+            else:
+                direct_sk = _find_key_case_insensitive(sheet.skills, target)
+                if direct_sk is not None:
+                    skill_name = direct_sk
+                else:
+                    canon_sk, _ = self.resolve_canonical_skill(target, sheet)
+                    skill_name = canon_sk or target
             sk_key = _find_key_case_insensitive(sheet.skills, skill_name)
             sk_val = sheet.skills.get(sk_key, 0) if sk_key else 0
             stat_key = _SKILL_STAT.get(skill_name, "REF")
             stat_val = sheet.attributes.get(stat_key, 0)
-            return stat_val + sk_val, f"{stat_key}({stat_val})+{skill_name}({sk_val})", sk_val == 0 and sk_key is None
+            untrained = sk_key is None and sk_val == 0
+            label_part = f"{skill_name}({sk_val})" if not untrained else f"{skill_name}(未受训0)"
+            return stat_val + sk_val, f"{stat_key}({stat_val})+{label_part}", untrained
 
         # 直接指定属性
         stat_key = _resolve_stat_key(target)
@@ -309,8 +521,14 @@ class CyberpunkRedRuleset(Ruleset):
             val = sheet.attributes.get(chosen, 0)
             return val, f"{chosen}({val})", False
 
-        # 技能检定
+        # 技能检定（先精确，再同义词/模糊回退）
         sk_key = _find_key_case_insensitive(sheet.skills, target)
+        if sk_key is None and target:
+            canon_sk, _ = self.resolve_canonical_skill(target, sheet)
+            if canon_sk is not None:
+                sk_key = _find_key_case_insensitive(sheet.skills, canon_sk)
+                if sk_key is None:
+                    target = canon_sk
         linked_stat = _SKILL_STAT.get(sk_key or target)
         if sk_key is not None:
             sk_val = sheet.skills[sk_key]
@@ -360,8 +578,16 @@ class CyberpunkRedRuleset(Ruleset):
         req: CheckRequest,
         sheet: Optional[CharacterSheet],
         rng: Optional[random.Random] = None,
+        assets: Optional[List[TrackedAsset]] = None,
+        scene_location: str = "",
     ) -> CheckResult:
         rng = rng or random.Random()
+
+        resolved_target = ""
+        if req.kind == "attack" and req.target:
+            resolved_target = self.resolve_weapon_skill(req.target, sheet)[0] or ""
+        elif req.kind == "skill" and req.target:
+            resolved_target = self.resolve_canonical_skill(req.target, sheet)[0] or ""
 
         # 伤害掷骰（≥2 个 6 点触发重创 +5）
         if req.kind == "damage":
@@ -369,10 +595,14 @@ class CyberpunkRedRuleset(Ruleset):
             dice, mod, base_total, roll_detail = _roll_expr_direct(expr, rng)
             sixes = sum(1 for d in dice if d == 6)
             crit_injury = sixes >= 2
-            total = max(0, base_total + req.modifier + (5 if crit_injury else 0))
+            equip_bonus, breakdown = compute_equipment_modifiers(
+                req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+            )
+            total = max(0, base_total + req.modifier + equip_bonus + (5 if crit_injury else 0))
             mod_text = f"{req.modifier:+d}" if req.modifier else ""
             crit_text = "｜触发重创（≥2 个 6 点）+5 伤害" if crit_injury else ""
-            detail = f"{req.actor} 伤害掷骰：{roll_detail}{mod_text}{crit_text}（总计 {total}，护甲SP由GM结算）"
+            equip_note = format_modifier_breakdown(breakdown)
+            detail = f"{req.actor} 伤害掷骰：{roll_detail}{mod_text}{crit_text}（总计 {total}，护甲SP由GM结算）{equip_note}"
             return CheckResult(
                 request=req,
                 rolls=dice,
@@ -381,6 +611,7 @@ class CyberpunkRedRuleset(Ruleset):
                 outcome="critical" if crit_injury else "success",
                 success=True,
                 detail=detail,
+                modifier_breakdown=breakdown,
             )
 
         # 人性流失（镜像 CoC7 理智检定自动写回 applied 模式）
@@ -449,6 +680,9 @@ class CyberpunkRedRuleset(Ruleset):
 
         bonus, bonus_desc, _ = self._bonus_for(req, sheet)
         wound_pen, wound_label = _wound_penalty(sheet)
+        equip_bonus, breakdown = compute_equipment_modifiers(
+            req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+        )
 
         adv_mod = 0
         adv_note = ""
@@ -459,7 +693,7 @@ class CyberpunkRedRuleset(Ruleset):
             adv_mod = -2
             adv_note = "，环境劣势-2（RED无优劣骰）"
 
-        total = die_total + bonus + req.modifier + adv_mod + wound_pen
+        total = die_total + bonus + req.modifier + equip_bonus + adv_mod + wound_pen
         dv = req.dc if req.dc is not None else _DIFFICULTY_DV.get(req.difficulty, 13)
         success = total > dv  # 严格大于 DV，平手算失败
 
@@ -475,14 +709,17 @@ class CyberpunkRedRuleset(Ruleset):
         mod_parts = [bonus_desc]
         if req.modifier:
             mod_parts.append(f"修正{req.modifier:+d}")
+        if equip_bonus:
+            mod_parts.append(f"装备{equip_bonus:+d}")
         if adv_mod:
             mod_parts.append(f"优劣{adv_mod:+d}")
         if wound_pen:
             mod_parts.append(wound_label)
 
         target_name = req.target or ("幸运" if req.kind == "luck" else req.kind)
+        equip_note = format_modifier_breakdown(breakdown)
         detail = (
-            f"{req.actor} {target_name}（需 > DV {dv}）：{roll_desc} + {' '.join(mod_parts)} = {total} → {label}{adv_note}"
+            f"{req.actor} {target_name}（需 > DV {dv}）：{roll_desc} + {' '.join(mod_parts)} = {total} → {label}{adv_note}{equip_note}"
         )
         return CheckResult(
             request=req,
@@ -492,6 +729,7 @@ class CyberpunkRedRuleset(Ruleset):
             outcome=outcome,
             success=success,
             detail=detail,
+            modifier_breakdown=breakdown,
         )
 
     # -------------------- 数值变更 --------------------
@@ -604,3 +842,284 @@ class CyberpunkRed2049Ruleset(CyberpunkRedRuleset):
         "沿用赛博朋克 RED（精简）的检定、建卡、伤势与人性机制；"
         "默认世界观为《赛博朋克：潜龙腾渊》2049。"
     )
+
+
+# -------------------- 职业建卡模板与预算校验（ENH-004） --------------------
+
+CPRED_ROLE_TEMPLATES: Dict[str, Dict[str, Any]] = {
+    "solo": {
+        "id": "solo",
+        "name": "Solo",
+        "cn_name": "独狼",
+        "role_ability": "战斗觉知",
+        "description": "致命的雇佣兵与战术专家，擅长枪械、近战与战场态势感知。",
+        "attributes": {
+            "INT": 5, "REF": 8, "DEX": 7, "TECH": 4, "COOL": 6,
+            "WILL": 6, "LUCK": 6, "MOVE": 7, "BODY": 8, "EMP": 5,
+        },
+        "skill_bonuses": {
+            "手枪": 3, "长枪": 4, "自动射击": 2, "近战武器": 3,
+            "感知": 2, "躲避": 2, "格斗": 2, "隐匿": 2,
+        },
+        "inventory": ["突击步枪", "重型手枪", "轻型护甲夹克", "代理人终端", "急救喷雾"],
+    },
+    "netrunner": {
+        "id": "netrunner",
+        "name": "Netrunner",
+        "cn_name": "黑客",
+        "role_ability": "网络接口",
+        "description": "穿梭于赛博空间的数据潜行者，精于渗透安防系统与情报检索。",
+        "attributes": {
+            "INT": 8, "REF": 6, "DEX": 6, "TECH": 8, "COOL": 6,
+            "WILL": 6, "LUCK": 6, "MOVE": 5, "BODY": 5, "EMP": 6,
+        },
+        "skill_bonuses": {
+            "电子安防": 4, "基础科技": 3, "图书馆检索": 3, "推理": 3,
+            "赛博科技": 2, "感知": 2, "躲避": 1, "手枪": 2,
+        },
+        "inventory": ["轻型手枪", "神经接入舱", "轻型护甲夹克", "代理人终端"],
+    },
+    "tech": {
+        "id": "tech",
+        "name": "Tech",
+        "cn_name": "技术专家",
+        "role_ability": "巧手匠心",
+        "description": "维修、改造与发明高手，对机械、义体与电子门锁了如指掌。",
+        "attributes": {
+            "INT": 7, "REF": 6, "DEX": 6, "TECH": 8, "COOL": 5,
+            "WILL": 6, "LUCK": 6, "MOVE": 6, "BODY": 6, "EMP": 6,
+        },
+        "skill_bonuses": {
+            "基础科技": 4, "赛博科技": 4, "电子安防": 3, "开锁": 3,
+            "急救": 2, "感知": 2, "推理": 2,
+        },
+        "inventory": ["中型手枪", "便携工具箱", "轻型护甲夹克", "代理人终端"],
+    },
+    "medtech": {
+        "id": "medtech",
+        "name": "Medtech",
+        "cn_name": "医护兵",
+        "role_ability": "急救专精",
+        "description": "游走于黑诊所与火线之间的医师与义体外科专家。",
+        "attributes": {
+            "INT": 7, "REF": 6, "DEX": 6, "TECH": 8, "COOL": 5,
+            "WILL": 7, "LUCK": 5, "MOVE": 5, "BODY": 5, "EMP": 8,
+        },
+        "skill_bonuses": {
+            "急救": 4, "赛博科技": 4, "基础科技": 2, "推理": 2,
+            "抗拒酷刑药物": 2, "人性洞察": 2, "教育": 2, "手枪": 2,
+        },
+        "inventory": ["轻型手枪", "医疗急救包", "轻型护甲夹克", "代理人终端"],
+    },
+    "media": {
+        "id": "media",
+        "name": "Media",
+        "cn_name": "媒体人",
+        "role_ability": "公信力",
+        "description": "追寻真相的调查记者与爆料人，擅长查档、推理与街头套话。",
+        "attributes": {
+            "INT": 8, "REF": 5, "DEX": 5, "TECH": 5, "COOL": 8,
+            "WILL": 6, "LUCK": 7, "MOVE": 5, "BODY": 5, "EMP": 8,
+        },
+        "skill_bonuses": {
+            "图书馆检索": 4, "推理": 4, "街头智慧": 3, "感知": 2,
+            "交谈": 2, "说服": 2, "人性洞察": 2, "隐匿": 1,
+        },
+        "inventory": ["袖珍手枪", "加密录音终端", "轻型护甲夹克", "代理人终端"],
+    },
+    "exec": {
+        "id": "exec",
+        "name": "Exec",
+        "cn_name": "公司高管",
+        "role_ability": "团队协作",
+        "description": "深谙企业权谋与资源调度的代理人，靠说服、贿赂与情报网支配局势。",
+        "attributes": {
+            "INT": 7, "REF": 5, "DEX": 5, "TECH": 5, "COOL": 8,
+            "WILL": 7, "LUCK": 7, "MOVE": 5, "BODY": 5, "EMP": 8,
+        },
+        "skill_bonuses": {
+            "说服": 4, "贿赂": 4, "交谈": 3, "人性洞察": 3,
+            "教育": 2, "表演": 2, "审讯": 2,
+        },
+        "inventory": ["重型手枪", "防弹西装", "企业门禁卡", "代理人终端"],
+    },
+    "lawman": {
+        "id": "lawman",
+        "name": "Lawman",
+        "cn_name": "执法官",
+        "role_ability": "支援呼叫",
+        "description": "在崩坏秩序中维持底线的警探与执法者，兼备审讯、侦查与火力。",
+        "attributes": {
+            "INT": 7, "REF": 7, "DEX": 6, "TECH": 5, "COOL": 7,
+            "WILL": 7, "LUCK": 5, "MOVE": 6, "BODY": 6, "EMP": 6,
+        },
+        "skill_bonuses": {
+            "手枪": 4, "长枪": 2, "审讯": 3, "推理": 3,
+            "街头智慧": 2, "感知": 2, "躲避": 2, "格斗": 2,
+        },
+        "inventory": ["重型手枪", "战术护甲", "手铐", "代理人终端"],
+    },
+    "fixer": {
+        "id": "fixer",
+        "name": "Fixer",
+        "cn_name": "中间人",
+        "role_ability": "黑市人脉",
+        "description": "街头信息与交易的枢纽，能弄到别人买不到的情报、货源与门路。",
+        "attributes": {
+            "INT": 7, "REF": 6, "DEX": 5, "TECH": 5, "COOL": 8,
+            "WILL": 6, "LUCK": 7, "MOVE": 5, "BODY": 5, "EMP": 8,
+        },
+        "skill_bonuses": {
+            "街头智慧": 4, "贿赂": 4, "说服": 3, "交谈": 3,
+            "人性洞察": 2, "本地通": 2, "手枪": 2,
+        },
+        "inventory": ["重型手枪", "轻型护甲夹克", "黑市暗号账本", "代理人终端"],
+    },
+    "nomad": {
+        "id": "nomad",
+        "name": "Nomad",
+        "cn_name": "流浪者",
+        "role_ability": "座驾改装",
+        "description": "驰骋于恶土与环城高速的游牧骑手，精于驾驶、维修与长枪作战。",
+        "attributes": {
+            "INT": 6, "REF": 8, "DEX": 7, "TECH": 7, "COOL": 6,
+            "WILL": 6, "LUCK": 5, "MOVE": 6, "BODY": 6, "EMP": 5,
+        },
+        "skill_bonuses": {
+            "驾驶": 4, "基础科技": 3, "长枪": 3, "手枪": 2,
+            "感知": 2, "躲避": 2, "街头智慧": 2, "运动": 2,
+        },
+        "inventory": ["猎枪", "重型手枪", "轻型护甲夹克", "车载维修工具"],
+    },
+    "rockerboy": {
+        "id": "rockerboy",
+        "name": "Rockerboy",
+        "cn_name": "摇滚小子",
+        "role_ability": "魅力感召",
+        "description": "反叛的街头偶像与意见领袖，以表演、煽动与人气撼动大企业。",
+        "attributes": {
+            "INT": 6, "REF": 6, "DEX": 6, "TECH": 5, "COOL": 8,
+            "WILL": 6, "LUCK": 7, "MOVE": 6, "BODY": 5, "EMP": 7,
+        },
+        "skill_bonuses": {
+            "表演": 4, "说服": 3, "交谈": 3, "街头智慧": 3,
+            "人性洞察": 2, "躲避": 2, "格斗": 1, "手枪": 2,
+        },
+        "inventory": ["重型手枪", "便携合成器", "皮质护甲夹克", "代理人终端"],
+    },
+}
+
+
+def _template_skills(skill_bonuses: Dict[str, int]) -> Dict[str, int]:
+    """基于基础技能底值 2 构建完整模板技能表。"""
+    skills = {sk: (2 if sk in _BASIC_SKILLS else 0) for sk in _SKILL_STAT}
+    for sk, bonus in skill_bonuses.items():
+        if sk in skills:
+            skills[sk] = min(6, skills[sk] + int(bonus))
+    return skills
+
+
+def list_cpred_role_templates() -> List[Dict[str, Any]]:
+    """返回全部 10 个赛博朋克 RED 职业建卡模板摘要。"""
+    items: List[Dict[str, Any]] = []
+    for tpl in CPRED_ROLE_TEMPLATES.values():
+        skills = _template_skills(tpl["skill_bonuses"])
+        items.append(
+            {
+                "id": tpl["id"],
+                "name": tpl["name"],
+                "cn_name": tpl["cn_name"],
+                "role_ability": tpl["role_ability"],
+                "description": tpl["description"],
+                "attributes": dict(tpl["attributes"]),
+                "skills": skills,
+                "attr_total": sum(tpl["attributes"].values()),
+                "skill_total": sum(skills.values()),
+            }
+        )
+    return items
+
+
+def build_cpred_role_sheet(name: str, role_id: str) -> CharacterSheet:
+    """按指定职业模板生成符合 62 点属性与 42 点精简技能预算的角色表。"""
+    key = (role_id or "").strip().lower()
+    if key not in CPRED_ROLE_TEMPLATES:
+        raise ValueError(f"未知 RED 职业模板：{role_id}")
+    tpl = CPRED_ROLE_TEMPLATES[key]
+    attrs = dict(tpl["attributes"])
+    skills = _template_skills(tpl["skill_bonuses"])
+    hp = 10 + 5 * math.ceil((attrs["BODY"] + attrs["WILL"]) / 2)
+    hum = attrs["EMP"] * 10
+    rs = CyberpunkRedRuleset()
+    return CharacterSheet(
+        name=(name or "").strip() or tpl["cn_name"],
+        ruleset="cpred",
+        attributes=attrs,
+        skills=skills,
+        resources={
+            "HP": Resource(current=hp, max=hp),
+            "HUM": Resource(current=hum, max=hum),
+            "LUCK": Resource(current=attrs["LUCK"], max=attrs["LUCK"]),
+        },
+        derived=rs._build_derived(hp, attrs["BODY"]),
+        inventory=list(tpl.get("inventory") or []),
+        notes=f"职业：{tpl['cn_name']}（{tpl['name']}）｜专属能力：{tpl['role_ability']}",
+    )
+
+
+def validate_cpred_sheet_budget(
+    sheet: CharacterSheet,
+    ruleset_mode: str = "lite",
+) -> Dict[str, Any]:
+    """校验赛博朋克 RED 角色表属性与技能预算（支持 lite=42 / standard=86）。"""
+    mode = "standard" if (ruleset_mode or "").strip().lower() == "standard" else "lite"
+    attr_budget = 62
+    skill_budget_max = 86 if mode == "standard" else 42
+
+    issues: List[str] = []
+    warnings: List[str] = []
+
+    # 1. 属性校验
+    attr_total = 0
+    for stat in _STATS:
+        if stat not in sheet.attributes:
+            issues.append(f"缺少属性 {stat}")
+            continue
+        val = int(sheet.attributes[stat])
+        attr_total += val
+        if val < 2 or val > 8:
+            issues.append(f"属性 {stat}={val} 超出允许范围 [2, 8]")
+    extra_attrs = [k for k in sheet.attributes if k not in _STATS]
+    if extra_attrs:
+        warnings.append(f"存在非标准属性键：{'、'.join(extra_attrs)}")
+    if attr_total != attr_budget:
+        issues.append(f"属性总和为 {attr_total}，应恰好为 {attr_budget}")
+
+    # 2. 技能校验
+    skill_total = 0
+    for sk, raw_val in sheet.skills.items():
+        val = int(raw_val)
+        skill_total += val
+        if val < 0 or val > 6:
+            issues.append(f"技能「{sk}」={val} 超出建卡范围 [0, 6]")
+        if sk not in _SKILL_STAT:
+            warnings.append(f"存在非标准技能「{sk}」")
+    for bsk in _BASIC_SKILLS:
+        if int(sheet.skills.get(bsk, 0)) < 2:
+            issues.append(f"基础技能「{bsk}」不能低于 2 级")
+
+    if skill_total > skill_budget_max:
+        issues.append(f"技能总点数 {skill_total} 超过 {mode} 模式上限 {skill_budget_max}")
+    elif skill_total < skill_budget_max:
+        warnings.append(f"技能点尚余 {skill_budget_max - skill_total} 点未分配（{skill_total}/{skill_budget_max}）")
+
+    return {
+        "valid": len(issues) == 0,
+        "mode": mode,
+        "attr_total": attr_total,
+        "attr_budget": attr_budget,
+        "skill_total": skill_total,
+        "skill_budget_max": skill_budget_max,
+        "issues": issues,
+        "warnings": warnings,
+    }

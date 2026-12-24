@@ -181,9 +181,21 @@ class DefaultPhasePacerController(PhasePacerController):
             sig = score_text_signals(override_hint)
             if sig["relief_hits"] > sig["high_hits"]:
                 allow_nudge = False
-        return self.pacer.format_pacer_prompt(
+        prompt = self.pacer.format_pacer_prompt(
             state.pacer_state,
             enabled=True,
             override_hint=override_hint,
             allow_stagnation_nudge=allow_nudge,
         )
+        if prompt and getattr(state, "prep_mode", "structured") == "open_world":
+            prompt = (
+                prompt.replace("第一幕·稳态探索区", "稳态探索期")
+                .replace("第二幕·分岔混沌区", "分岔发酵期")
+                .replace("第三幕·收敛决意区", "局势升温发酵区")
+                .replace(
+                    "建议减少发散无关新支线，优先呼应并回收已登场的线索、伏笔与核心矛盾，向关键决断收束",
+                    "局势升温，围绕当前最活跃的矛盾自然发酵，不强制收尾三幕",
+                )
+            )
+            prompt += "\n（开放世界沙盒模式：无强制三幕结局，按局势自由演进。）"
+        return prompt

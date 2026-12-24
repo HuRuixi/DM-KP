@@ -1,30 +1,41 @@
 /* ==================== REST 与 POST SSE 客户端 ==================== */
 
 import type {
+  BudgetValidationResult,
   CharacterCard,
   CharacterSheet,
+  CreateAssetRequest,
   CreatePresetWikiRequest,
   CreateSessionRequest,
   CreateSessionResponse,
   DiceRollResponse,
   ExperimentalFeatures,
+  GameClockSummary,
   HealthResponse,
   LLMSettings,
   LLMSettingsUpdate,
   ModuleDetail,
   ModuleSummary,
+  PatchGameClockRequest,
   PhasePacerPublicState,
   PresetWikiSummary,
   PublicAdversaryClock,
+  RoleTemplateSummary,
   RulesetInfo,
   SSEEvent,
+  SessionAssetsResponse,
   SessionDetailResponse,
   SessionInspectorResponse,
   SessionPatchRequest,
   SessionSummary,
+  TerminalAssistantTurn,
+  TerminalDashboard,
+  TodoItem,
+  TrackedAsset,
   TurnAction,
   UndoResponse,
   UnifiedCharacterImportResponse,
+  UpdateAssetRequest,
   WikiExportResponse,
   WikiMaintainResponse,
   WikiPage,
@@ -92,6 +103,28 @@ export const randomSheet = (rulesetId: string, name: string) =>
   request<CharacterSheet>(`/api/rulesets/${encodeURIComponent(rulesetId)}/sheet/random`, {
     method: 'POST',
     body: JSON.stringify({ name }),
+  })
+
+export const listRulesetTemplates = (rulesetId: string) =>
+  request<RoleTemplateSummary[]>(`/api/rulesets/${encodeURIComponent(rulesetId)}/templates`)
+
+export const createSheetFromTemplate = (
+  rulesetId: string,
+  body: { role_id: string; name?: string },
+) =>
+  request<CharacterSheet>(`/api/rulesets/${encodeURIComponent(rulesetId)}/sheet/template`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const validateRulesetSheet = (
+  rulesetId: string,
+  sheet: CharacterSheet,
+  mode: 'lite' | 'standard' = 'lite',
+) =>
+  request<BudgetValidationResult>(`/api/rulesets/${encodeURIComponent(rulesetId)}/sheet/validate`, {
+    method: 'POST',
+    body: JSON.stringify({ sheet, mode }),
   })
 
 /* ---------- 原创模组 ---------- */
@@ -172,6 +205,91 @@ export const rollDice = (sessionId: string, notation: string) =>
     method: 'POST',
     body: JSON.stringify({ notation }),
   })
+
+/* ---------- 重要资产台账、统一游戏时钟与个人终端 ---------- */
+
+export const getSessionAssets = (sessionId: string) =>
+  request<SessionAssetsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/assets`)
+
+export const createSessionAsset = (sessionId: string, body: CreateAssetRequest) =>
+  request<{ asset: TrackedAsset; assets: TrackedAsset[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/assets`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  )
+
+export const updateSessionAsset = (
+  sessionId: string,
+  assetId: string,
+  body: UpdateAssetRequest,
+) =>
+  request<{ asset: TrackedAsset; assets: TrackedAsset[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/assets/${encodeURIComponent(assetId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  )
+
+export const deleteSessionAsset = (sessionId: string, assetId: string) =>
+  request<{ ok: boolean; assets: TrackedAsset[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/assets/${encodeURIComponent(assetId)}`,
+    { method: 'DELETE' },
+  )
+
+export const getSessionClock = (sessionId: string) =>
+  request<GameClockSummary>(`/api/sessions/${encodeURIComponent(sessionId)}/clock`)
+
+export const patchSessionClock = (sessionId: string, body: PatchGameClockRequest) =>
+  request<GameClockSummary>(`/api/sessions/${encodeURIComponent(sessionId)}/clock`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
+
+export const getSessionTerminal = (sessionId: string) =>
+  request<TerminalDashboard>(`/api/sessions/${encodeURIComponent(sessionId)}/terminal`)
+
+export const createTerminalTodo = (
+  sessionId: string,
+  body: { title: string; detail?: string; priority?: 'low' | 'normal' | 'high'; due_minute?: number | null },
+) =>
+  request<{ todo: TodoItem; todos: TodoItem[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/terminal/todos`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  )
+
+export const updateTerminalTodo = (
+  sessionId: string,
+  todoId: string,
+  body: { title?: string; detail?: string; priority?: 'low' | 'normal' | 'high'; done?: boolean; due_minute?: number | null },
+) =>
+  request<{ todo: TodoItem; todos: TodoItem[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/terminal/todos/${encodeURIComponent(todoId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  )
+
+export const deleteTerminalTodo = (sessionId: string, todoId: string) =>
+  request<{ ok: boolean; todos: TodoItem[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/terminal/todos/${encodeURIComponent(todoId)}`,
+    { method: 'DELETE' },
+  )
+
+export const askTerminalAssistant = (sessionId: string, question: string) =>
+  request<{ turn: TerminalAssistantTurn; assistant_history: TerminalAssistantTurn[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/terminal/ask`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    },
+  )
 
 /* ---------- 会话 Wiki ---------- */
 

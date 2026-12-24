@@ -2,22 +2,28 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   createSession,
+  createSheetFromTemplate,
   forgeCardFromText,
   getExperimentalFeatures,
   getModule,
   listCharacters,
   listModules,
   listPresetWikis,
+  listRulesetTemplates,
   listRulesets,
   listWorksSafe,
   randomSheet,
+  validateRulesetSheet,
 } from '../api/client'
 import type {
+  BudgetValidationResult,
   CharacterCard,
   CharacterSheet,
   ModuleDetail,
   ModuleSummary,
+  PrepMode,
   PresetWikiSummary,
+  RoleTemplateSummary,
   RulesetInfo,
   SpeakerStrategy,
 } from '../api/types'
@@ -64,11 +70,17 @@ export default function NewSessionPage() {
   const [includeModuleCompanions, setIncludeModuleCompanions] = useState(true)
 
   const [speakerStrategy, setSpeakerStrategy] = useState<SpeakerStrategy>('natural')
+  const [prepMode, setPrepMode] = useState<PrepMode>('structured')
   const [autoRoll, setAutoRoll] = useState(false)
   const [seedWiki, setSeedWiki] = useState(true)
   const [pacerEnabled, setPacerEnabled] = useState(true)
   const [presetWikiId, setPresetWikiId] = useState('')
   const [importWorkId, setImportWorkId] = useState('')
+
+  // RED 职业建卡模板与预算校验
+  const [templates, setTemplates] = useState<RoleTemplateSummary[]>([])
+  const [selectedRole, setSelectedRole] = useState('')
+  const [validationResult, setValidationResult] = useState<BudgetValidationResult | null>(null)
 
   useEffect(() => {
     let active = true
@@ -107,6 +119,38 @@ export default function NewSessionPage() {
     setPresetWikiId(matched ? matched.id : '')
   }, [ruleset, presetWikis])
 
+  const isRedRuleset = ruleset === 'cpred' || ruleset === 'cpred2049'
+
+  useEffect(() => {
+    setValidationResult(null)
+    if (!isRedRuleset) {
+      setTemplates([])
+      setSelectedRole('')
+      return
+    }
+    let active = true
+    listRulesetTemplates(ruleset)
+      .then((res) => {
+        if (!active) return
+        const list = Array.isArray(res) ? res : ((res as unknown as { templates?: RoleTemplateSummary[] })?.templates ?? [])
+        setTemplates(list)
+        if (list.length > 0) {
+          setSelectedRole(list[0].id)
+        } else {
+          setSelectedRole('')
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setTemplates([])
+          setSelectedRole('')
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [ruleset, isRedRuleset])
+
   const filteredModules = modules.filter((m) => m.ruleset === ruleset)
 
   const selectModule = async (modId: string) => {
@@ -134,11 +178,47 @@ export default function NewSessionPage() {
   const handleRandomSheet = async () => {
     setBusy(true)
     setError(null)
+    setValidationResult(null)
     try {
       const sheet = await randomSheet(ruleset, pcName.trim() || '主角')
       setPcSheet(sheet)
     } catch (err) {
       setError(err instanceof Error ? err.message : '随机建卡失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleApplyTemplate = async () => {
+    if (!selectedRole) return
+    setBusy(true)
+    setError(null)
+    setValidationResult(null)
+    try {
+      const sheet = await createSheetFromTemplate(ruleset, {
+        role_id: selectedRole,
+        name: pcName.trim() || '主角',
+      })
+      setPcSheet(sheet)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '应用职业模板失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleValidateSheet = async () => {
+    if (!pcSheet) return
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await validateRulesetSheet(ruleset, {
+        ...pcSheet,
+        name: pcName.trim() || pcSheet.name,
+      })
+      setValidationResult(result)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '校验角色表预算失败')
     } finally {
       setBusy(false)
     }
@@ -197,6 +277,7 @@ export default function NewSessionPage() {
         save_persona_to_library: savePcToLib,
         companions,
         speaker_strategy: speakerStrategy,
+        prep_mode: prepMode,
         pacer_enabled: pacerEnabled,
         auto_roll: autoRoll,
         seed_wiki: seedWiki,
@@ -499,14 +580,124 @@ export default function NewSessionPage() {
               </label>
 
               {pcSheet ? (
-                <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
-                  <SheetEditor sheet={pcSheet} onChange={setPcSheet} />
+                <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }} className="stack">
+                  <SheetEditor sheet={pcSheet} onChange={(s) => { setPcSheet(s); setValidationResult(null) }} />
                 </div>
               ) : (
                 <div className="alert alert-info">
                   <span>
                     尚未生成数值表。点击右上角「🎲 随机生成角色表」即可按 {formatRuleset(ruleset)} 规则自动掷点建卡。
                   </span>
+                </div>
+              )}
+
+              {isRedRuleset && (
+                <div
+                  className="stack"
+                  style={{
+                    gap: 10,
+                    padding: 12,
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                    <div className="panel-title" style={{ margin: 0 }}>
+                      RED 职业建卡模板
+                    </div>
+                    {pcSheet && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        onClick={handleValidateSheet}
+                      >
+                        ✓ 校验预算
+                      </button>
+                    )}
+                  </div>
+                  <div className="row-wrap" style={{ gap: 8 }}>
+                    <select
+                      className="select input-sm"
+                      style={{ flex: 1, minWidth: 180 }}
+                      value={selectedRole}
+                      onChange={(e) => setSelectedRole(e.target.value)}
+                      disabled={templates.length === 0 || busy}
+                    >
+                      {templates.length === 0 ? (
+                        <option value="">暂无可用职业模板</option>
+                      ) : (
+                        templates.map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {tpl.cn_name ? `${tpl.cn_name}（${tpl.name}）` : tpl.name}
+                            {tpl.role_ability ? ` · ${tpl.role_ability}` : ''}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!selectedRole || busy}
+                      onClick={handleApplyTemplate}
+                    >
+                      应用模板
+                    </button>
+                  </div>
+                  {selectedRole && (() => {
+                    const tpl = templates.find((t) => t.id === selectedRole)
+                    if (!tpl?.description) return null
+                    return (
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {tpl.description}
+                      </div>
+                    )
+                  })()}
+                  {validationResult && (() => {
+                    const passed = Boolean(validationResult.valid)
+                    const issues = validationResult.issues ?? []
+                    const warnings = validationResult.warnings ?? []
+                    const summaryParts: string[] = []
+                    if (validationResult.attr_total != null) {
+                      summaryParts.push(
+                        `属性 ${validationResult.attr_total}${validationResult.attr_budget != null ? `/${validationResult.attr_budget}` : ''}`,
+                      )
+                    }
+                    if (validationResult.skill_total != null) {
+                      summaryParts.push(
+                        `技能 ${validationResult.skill_total}${validationResult.skill_budget_max != null ? `/${validationResult.skill_budget_max}` : ''}`,
+                      )
+                    }
+                    return (
+                      <div
+                        className={`alert ${passed ? 'alert-info' : 'alert-error'}`}
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6, fontSize: 12.5 }}
+                      >
+                        <strong>
+                          {passed ? '✓ 预算校验通过' : `⚠ 预算校验未通过（${issues.length} 项问题）`}
+                          {summaryParts.length > 0 ? `（${summaryParts.join(' · ')}）` : ''}
+                        </strong>
+                        {issues.length > 0 && (
+                          <ul style={{ margin: 0, paddingLeft: 18 }}>
+                            {issues.map((msg, i) => (
+                              <li key={i}>{msg}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {warnings.length > 0 && (
+                          <div style={{ color: '#fbbf24' }}>
+                            提示：
+                            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                              {warnings.map((msg, i) => (
+                                <li key={i}>{msg}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
                 </div>
               )}
             </div>
@@ -590,6 +781,23 @@ export default function NewSessionPage() {
                 </select>
               </div>
 
+              <div className="field">
+                <label className="field-label">备团模式</label>
+                <select
+                  className="select"
+                  value={prepMode}
+                  onChange={(e) => setPrepMode(e.target.value as PrepMode)}
+                >
+                  <option value="structured">结构化三幕故事（经典起承转合，聚焦核心主线）</option>
+                  <option value="open_world">开放世界局势沙盒（多线自由探索，不强制三幕剧情）</option>
+                </select>
+                <div className="field-hint">
+                  {prepMode === 'open_world'
+                    ? 'DM/KP 将围绕地点、势力与日程自由演化，玩家可随时切换目标与委托。'
+                    : 'DM/KP 在开团前拟定精简三幕大纲，保持紧凑叙事节奏。'}
+                </div>
+              </div>
+
               {presetWikis.length > 0 && (
                 <div className="field">
                   <label className="field-label">预埋基础世界观 Wiki（开放导入，开团备团时 DM/KP 自动查阅）</label>
@@ -671,6 +879,7 @@ export default function NewSessionPage() {
               >
                 <div className="panel-title" style={{ margin: 0 }}>开团摘要</div>
                 <div>规则集：{formatRuleset(ruleset)}</div>
+                <div>备团模式：{prepMode === 'open_world' ? '开放世界局势沙盒' : '结构化三幕故事'}</div>
                 <div>主角：{pcName || '主角'}{pcSheet ? '（含数值表）' : '（无数值表）'}</div>
                 <div>
                   同伴：

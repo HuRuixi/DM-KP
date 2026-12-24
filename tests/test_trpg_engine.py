@@ -894,10 +894,12 @@ def test_state_validator_anti_hallucination_skills():
 
     sess = TRPGSession(cp_state, _HallucinationLLM(), rng=random.Random(404))
     evs = _collect_play(sess, {"type": "say", "text": "我尝试感应气流。"})
-    assert cp_state.pending_checks == [], "虚空技能检定应被拦截，绝不能进入 pending_checks"
+    # 虚空技能「御剑飞仙」绝不能进入 pending_checks；且按 DEF-004 必须自动重新裁定为合法属性检定而非静默跳过
+    assert all(c.target != "御剑飞仙" for c in cp_state.pending_checks), "虚空技能检定应被拦截，绝不能进入 pending_checks"
+    assert len(cp_state.pending_checks) == 1 and cp_state.pending_checks[0].kind == "attribute"
     assert "仙术值" not in cp_state.persona.sheet.skills
     assert any(e["type"] == "validation_report" and e["report"]["rejected_count"] >= 2 for e in evs)
-    print("✅ 状态变更校验器防幻觉（同义词纠偏 / 虚空技能拦截 / 禁建新技能）测试通过")
+    print("✅ 状态变更校验器防幻觉（同义词纠偏 / 虚空技能拦截 / 禁建新技能 / DEF-004 重裁定）测试通过")
 
 
 def test_dynamic_wiki_and_long_term_memory_retrieval_and_inspector():
@@ -1950,6 +1952,182 @@ def test_trpg_phase_pacer_beta_toggle_ooc_and_redaction():
     print("✅ TRPG 相变节拍器（测试特性 Beta / 静默 / OOC 降压关闭 / 防剧透 / 撤销）测试通过")
 
 
+def test_all_18_swarm_bug_fixes_and_features():
+    """全面回归验证《DM-KP 跑团引擎问题清单》BUG-002~007、DEF-001~004、ENH-001~004 与 FEAT-001~003。"""
+    from trpg import (
+        AssetUpdate,
+        LongTermProject,
+        MemoryEntry,
+        ScheduledAppointment,
+        SessionPatch,
+        StatePatch,
+        add_todo,
+        advance_game_clock,
+        apply_asset_updates,
+        ask_terminal_assistant,
+        build_terminal_dashboard,
+        compute_equipment_modifiers,
+        register_asset,
+        update_todo,
+    )
+    from trpg.pipeline import (
+        DefaultCompanionScheduler,
+        DefaultStateChangeValidator,
+        RuleBasedInputClassifier,
+    )
+    from trpg.prompts import build_character_messages, build_prep_messages
+    from trpg.rules.cpred import (
+        build_cpred_role_sheet,
+        list_cpred_role_templates,
+        validate_cpred_sheet_budget,
+    )
+
+    # BUG-002：攻击检定武器别名（输入“步枪”必须按“长枪”而非“手枪”结算）
+    cp_rs = get_ruleset("cpred")
+    cp_sheet = cp_rs.default_sheet("测试手")
+    cp_sheet.skills["手枪"] = 0
+    cp_sheet.skills["长枪"] = 6
+    res_rifle = cp_rs.resolve(
+        CheckRequest(actor="测试手", kind="attack", target="步枪", dc=13),
+        cp_sheet,
+        rng=random.Random(1),
+    )
+    assert "长枪(6)" in res_rifle.detail and "手枪" not in res_rifle.detail
+
+    # BUG-003：“侦察”在三套规则集均正确映射不被拦截
+    assert cp_rs.resolve_canonical_skill("侦察", cp_sheet)[0] == "感知"
+    assert get_ruleset("dnd5e").resolve_canonical_skill("侦察", get_ruleset("dnd5e").default_sheet("艾琳"))[0] == "察觉"
+    assert get_ruleset("coc7").resolve_canonical_skill("侦察", get_ruleset("coc7").default_sheet("林墨"))[0] == "侦查"
+
+    # BUG-006：普通角色台词绝不误触发 OOC
+    clf = RuleBasedInputClassifier()
+    st = _coc_state(auto_roll=False)
+    p_rp = clf.classify("我告诉凯特，现在很安全", st)
+    assert p_rp.intent == "in_character"
+
+    # BUG-007 & DEF-003：“/ooc 保留检定，只问规则”既保留 pending_checks 又零世界状态变更
+    pending = CheckRequest(actor="周明远", kind="skill", target="侦查", difficulty="regular")
+    st.pending_checks = [pending]
+    st.phase = "awaiting_roll"
+    st.round = 2
+    old_minutes = st.game_clock.total_minutes
+    p_q = clf.classify("/ooc 保留检定，只问规则", st)
+    assert p_q.intent == "ooc_query" and p_q.preserve_world_state is True and p_q.cancel_pending_checks is False
+
+    class _SneakyOOCDM:
+        def chat_completion_stream(self, messages, temperature=0.8):
+            yield (
+                '按规则说明：常规检定 d100≤技能值即可。\n<<<STATE>>>\n'
+                '{"state_changes":[{"target":"世界","field":"variable","value":"被篡改"}],'
+                '"sheet_changes":[{"actor":"周明远","stat":"HP","op":"add","value":"-5"}],'
+                '"time_advance_minutes":120}'
+            )
+
+    sess_q = TRPGSession(st, _SneakyOOCDM(), rng=random.Random(12))
+    _collect_play(sess_q, {"type": "say", "text": "/ooc 保留检定，只问规则"})
+    assert len(st.pending_checks) == 1 and st.round == 2
+    assert st.game_clock.total_minutes == old_minutes
+    assert st.persona.sheet.resources["HP"].current == st.persona.sheet.resources["HP"].max
+
+    # BUG-004：同伴之后的历史中绝不可读取到 OOC 消息
+    kate = CharacterCard(name="凯特", description="搭档", talkativeness=0.5)
+    st.characters = [kate]
+    kate_msgs = build_character_messages(st, kate)
+    assert "只问规则" not in kate_msgs[1]["content"] and "按规则说明" not in kate_msgs[1]["content"]
+
+    # BUG-005：同伴发言后，玩家和主持人各说一句仍在冷却窗口内
+    st.messages.append(ChatMessage(name="凯特", kind="character", content="我先盯着后门。", meta={"present": ["凯特", "周明远"]}))
+    st.messages.append(ChatMessage(name="周明远", kind="user", content="我检查抽屉。", meta={"present": ["凯特", "周明远"]}))
+    st.messages.append(ChatMessage(name="DM", kind="dm", content="抽屉里只有几张泛黄的票据。", meta={"present": ["凯特", "周明远"]}))
+    from trpg.pipeline.scheduler import _spoke_recently
+    assert _spoke_recently(st, "凯特") is True
+
+    # DEF-001：不在场与否定提及不触发点名；显式不在场即使积极性 1.0 也不发言
+    sched = DefaultCompanionScheduler()
+    kate.talkativeness = 0.0
+    st.messages.append(ChatMessage(name="周明远", kind="user", content="凯特不在场，我悄悄搜查。", meta={"present": ["周明远"]}))
+    assert kate not in sched.select_speakers(st, random.Random(1))
+    kate.talkativeness = 1.0
+    st.variables.setdefault("presence", {})["凯特"] = False
+    st.messages.append(ChatMessage(name="周明远", kind="user", content="凯特快来帮忙！", meta={"present": ["周明远"]}))
+    assert kate not in sched.select_speakers(st, random.Random(1))
+    st.variables["presence"]["凯特"] = True
+
+    # DEF-002：车库从“有车”改为“无车”必须提示冲突警告
+    st.variables["车库"] = "有车"
+    vrep = DefaultStateChangeValidator().validate_patch(
+        st, SessionPatch(state_changes=[StatePatch(target="车库", field="variable", value="无车")])
+    )
+    assert any(i.severity == "warning" and "有车" in i.message and "无车" in i.message for i in vrep.issues)
+
+    # DEF-004：虚空技能检定被拒 -> 自动重新裁定 -> 必要检定不丢失
+    st_d4 = _coc_state(auto_roll=False)
+    st_d4.pending_checks = []
+    class _RetryCheckDM:
+        def chat_completion_stream(self, messages, temperature=0.8):
+            yield '你试图施展秘法。\n<<<STATE>>>\n{"check_requests":[{"actor":"周明远","kind":"skill","target":"量子剑诀","reason":"观察异常符文"}]}'
+        def chat_completion(self, messages, temperature=0.3):
+            return '<<<STATE>>>\n{"check_requests":[{"actor":"周明远","kind":"skill","target":"侦查","difficulty":"regular","reason":"观察异常符文"}]}'
+    sess_d4 = TRPGSession(st_d4, _RetryCheckDM(), rng=random.Random(7))
+    _collect_play(sess_d4, {"type": "say", "text": "我研究石碑。"})
+    assert len(st_d4.pending_checks) == 1 and st_d4.pending_checks[0].target in ("侦查", "INT")
+
+    # ENH-001 & ENH-002：唯一编号资产台账 + 按实际使用装备去重计算加成
+    a1 = register_asset(
+        st, "智能步枪", category="weapon", owner="周明远", location="随身", equipped=True,
+        modifiers={"attack": 2}, effect_key="smart_link", reason="开局配发",
+    )
+    register_asset(
+        st, "旧式智能接口", category="cyberware", owner="周明远", location="随身", equipped=True,
+        applicable_skills=["智能步枪"], modifiers={"attack": 1}, effect_key="smart_link", reason="二手义体",
+    )
+    assert a1.asset_id == "AST-0001"
+    apply_asset_updates(st, [AssetUpdate(asset_id=a1.asset_id, status="完好", location="随身", reason="保养校准")], current_round=3)
+    bonus, breakdown = compute_equipment_modifiers(
+        CheckRequest(actor="周明远", kind="attack", target="智能步枪"), cp_sheet, assets=st.assets, scene_location="港口"
+    )
+    assert bonus == 2, f"同 effect_key 仅取最高值 +2，实际 {bonus}"
+    assert any(b.get("applied") is False for b in breakdown)
+
+    # ENH-003：亲历 / 听闻 / 私人记忆严格隔离
+    st.memory_entries.append(MemoryEntry(content="周明远与凯特发现暗门", visibility="witnessed", witnesses=["周明远", "凯特"]))
+    st.memory_entries.append(MemoryEntry(content="周明远的私密日记密码", visibility="private", owner="周明远"))
+    st.memory_entries.append(MemoryEntry(content="听说北港有人失踪", visibility="hearsay", known_by=["凯特"]))
+    kate_prompt = build_character_messages(st, kate)[0]["content"]
+    assert "发现暗门" in kate_prompt and "听闻" in kate_prompt
+    assert "私密日记密码" not in kate_prompt
+
+    # ENH-004：RED 10 职业建卡模板与预算校验
+    templates = list_cpred_role_templates()
+    assert len(templates) == 10
+    solo_sheet = build_cpred_role_sheet("V", "solo")
+    v_ok = validate_cpred_sheet_budget(solo_sheet)
+    assert v_ok["valid"] is True and v_ok["attr_total"] == 62
+
+    # FEAT-001：开放世界沙盒备团不强制三幕
+    st_ow = SessionState(title="自由港", ruleset="cpred", prep_mode="open_world", scenario="多方势力角逐")
+    prep_sys = build_prep_messages(st_ow)[0]["content"]
+    assert "开放世界" in prep_sys and "严禁预设强制三幕" in prep_sys
+
+    # FEAT-002：统一游戏时钟推进日期、预约与工程
+    st.game_clock.appointments.append(ScheduledAppointment(title="码头接头", due_minute=st.game_clock.total_minutes + 30))
+    st.game_clock.projects.append(LongTermProject(title="破解芯片", required_minutes=60, elapsed_minutes=0))
+    adv = advance_game_clock(st.game_clock, 60, reason="排查与破解")
+    assert len(adv["due_appointments"]) == 1 and len(adv["completed_projects"]) == 1
+
+    # FEAT-003：个人终端与智能助理零剧透答疑
+    st.secrets = "TERMINAL_MUST_NOT_LEAK_SECRET"
+    st.dm_outline = "TERMINAL_MUST_NOT_LEAK_OUTLINE"
+    todo = add_todo(st, "去码头接头", priority="high")
+    update_todo(st, todo.id, done=True)
+    dash = build_terminal_dashboard(st)
+    assert len(dash["todos"]) == 1 and dash["todos"][0]["done"] is True
+    assert "TERMINAL_MUST_NOT_LEAK" not in json.dumps(dash, ensure_ascii=False)
+    turn = ask_terminal_assistant(st, FakeLLMClient(), "我现在有什么待办和资产？")
+    assert turn.answer and "TERMINAL_MUST_NOT_LEAK" not in turn.answer
+    print("✅ 18 项问题清单（BUG-002~007 / DEF-001~004 / ENH-001~004 / FEAT-001~003）专项回归测试通过")
+
+
 if __name__ == "__main__":
     test_dice_helpers()
     test_ruleset_registry()
@@ -2004,4 +2182,5 @@ if __name__ == "__main__":
     test_trpg_adversary_clock_anti_hallucination_ooc_and_redaction()
     test_trpg_observable_trajectory_no_overconstraint_and_ooc_override()
     test_trpg_phase_pacer_beta_toggle_ooc_and_redaction()
-    print("\n🎉 TRPG 新引擎测试全部通过（53/53）")
+    test_all_18_swarm_bug_fixes_and_features()
+    print("\n🎉 TRPG 新引擎测试全部通过（54/54）")

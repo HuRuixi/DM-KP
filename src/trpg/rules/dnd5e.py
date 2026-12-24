@@ -1,10 +1,12 @@
 """龙与地下城 5e（精简）规则集：d20 检定、优劣势、豁免、攻击与伤害骰。"""
 
+import difflib
 import random
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
+from ..assets import compute_equipment_modifiers, format_modifier_breakdown
 from ..dice import roll, roll_keep_highest, roll_keep_lowest
-from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
+from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange, TrackedAsset
 from .base import Ruleset, _ensure_condition, _find_key_case_insensitive, apply_generic_change
 
 # 技能到主属性的映射（原创精简表）
@@ -39,38 +41,135 @@ _ATTR_ALIAS: Dict[str, str] = {
 }
 
 _DND_SKILL_ALIASES: Dict[str, str] = {
+    # 察觉
+    "侦察": "察觉",
     "侦查": "察觉",
+    "勘察": "察觉",
+    "勘查": "察觉",
+    "探查": "察觉",
+    "警戒": "察觉",
+    "盯梢": "察觉",
+    "巡查": "察觉",
     "感知": "察觉",
     "观察": "察觉",
     "聆听": "察觉",
+    "耳力": "察觉",
+    "窃听": "察觉",
+    "偷听": "察觉",
+    "听觉": "察觉",
+    # 隐匿
+    "匿踪": "隐匿",
+    "隐蔽": "隐匿",
+    "猫步": "隐匿",
     "潜行": "隐匿",
     "潜伏": "隐匿",
+    "跟踪": "隐匿",
+    "尾随": "隐匿",
+    # 巧手
     "偷窃": "巧手",
     "开锁": "巧手",
     "撬锁": "巧手",
+    "拆弹": "巧手",
+    # 游说 / 欺瞒 / 威吓
     "说服": "游说",
     "劝说": "游说",
     "交涉": "游说",
+    "谈判": "游说",
     "恐吓": "威吓",
     "威胁": "威吓",
+    "胁迫": "威吓",
+    "欺骗": "欺瞒",
+    "谎言": "欺瞒",
+    "话术": "欺瞒",
+    "套话": "欺瞒",
+    "忽悠": "欺瞒",
+    "诈唬": "欺瞒",
+    # 医药
     "医疗": "医药",
     "急救": "医药",
     "治疗": "医药",
+    "包扎": "医药",
+    "止血": "医药",
+    "外科": "医药",
+    "验尸": "医药",
+    "医术": "医药",
+    # 调查 / 奥秘 / 洞察
     "神秘学": "奥秘",
     "魔法": "奥秘",
     "搜索": "调查",
     "搜查": "调查",
+    "搜证": "调查",
+    "分析": "调查",
+    "推理": "调查",
     "心理学": "洞察",
     "看破": "洞察",
-    "欺骗": "欺瞒",
-    "谎言": "欺瞒",
-    "话术": "欺瞒",
+    "察言观色": "洞察",
+    "读心": "洞察",
+    # 求生 / 运动 / 体操
     "生存": "求生",
     "追踪": "求生",
     "攀爬": "运动",
     "游泳": "运动",
     "平衡": "体操",
     "翻滚": "体操",
+    "躲闪": "体操",
+    "闪避": "体操",
+    "闪躲": "体操",
+    "招架": "体操",
+    "规避": "体操",
+}
+
+# 武器/攻击目标 -> D&D 5e 攻击主属性（DEX 或 STR）
+_DND_WEAPON_ALIASES: Dict[str, str] = {
+    # 远程 / 灵巧 -> DEX
+    "弓": "DEX",
+    "长弓": "DEX",
+    "短弓": "DEX",
+    "弩": "DEX",
+    "轻弩": "DEX",
+    "重弩": "DEX",
+    "手弩": "DEX",
+    "匕首": "DEX",
+    "细剑": "DEX",
+    "短剑": "DEX",
+    "刺剑": "DEX",
+    "弯刀": "DEX",
+    "飞刀": "DEX",
+    "飞镖": "DEX",
+    "吹箭": "DEX",
+    "步枪": "DEX",
+    "突击步枪": "DEX",
+    "狙击枪": "DEX",
+    "长步枪": "DEX",
+    "手枪": "DEX",
+    "左轮": "DEX",
+    "霰弹枪": "DEX",
+    "冲锋枪": "DEX",
+    "射击": "DEX",
+    "开枪": "DEX",
+    "点射": "DEX",
+    # 重型 / 近战 -> STR
+    "长剑": "STR",
+    "巨剑": "STR",
+    "阔剑": "STR",
+    "大刀": "STR",
+    "战斧": "STR",
+    "巨斧": "STR",
+    "手斧": "STR",
+    "战锤": "STR",
+    "巨锤": "STR",
+    "长矛": "STR",
+    "战戟": "STR",
+    "戟": "STR",
+    "撬棍": "STR",
+    "棍棒": "STR",
+    "球棒": "STR",
+    "铁棍": "STR",
+    "拳头": "STR",
+    "徒手": "STR",
+    "斗殴": "STR",
+    "肉搏": "STR",
+    "格斗": "STR",
 }
 
 
@@ -138,6 +237,32 @@ class DnD5eRuleset(Ruleset):
             },
         )
 
+    def resolve_weapon_skill(
+        self,
+        target: str,
+        sheet: Optional[CharacterSheet] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """将武器/攻击目标解析为 D&D5e 攻击主属性（DEX 或 STR）。"""
+        cleaned = (target or "").strip()
+        if not cleaned:
+            return None, None
+        upper = cleaned.upper()
+        if upper in ("STR", "DEX"):
+            return upper, "exact"
+        if cleaned in _ATTR_ALIAS and _ATTR_ALIAS[cleaned] in ("STR", "DEX"):
+            return _ATTR_ALIAS[cleaned], "alias"
+        cleaned_l = cleaned.lower()
+        for alias_k, attr_key in _DND_WEAPON_ALIASES.items():
+            if alias_k.lower() == cleaned_l:
+                return attr_key, "alias"
+        for alias_k in sorted(_DND_WEAPON_ALIASES.keys(), key=len, reverse=True):
+            if len(alias_k) >= 2 and alias_k.lower() in cleaned_l:
+                return _DND_WEAPON_ALIASES[alias_k], "fuzzy"
+        matches = difflib.get_close_matches(cleaned, list(_DND_WEAPON_ALIASES.keys()), n=1, cutoff=0.6)
+        if matches:
+            return _DND_WEAPON_ALIASES[matches[0]], "fuzzy"
+        return None, None
+
     # -------------------- 检定结算 --------------------
     def _bonus_for(self, req: CheckRequest, sheet: Optional[CharacterSheet]) -> int:
         """计算本次检定的属性/技能加值。"""
@@ -151,6 +276,14 @@ class DnD5eRuleset(Ruleset):
             sk = _find_key_case_insensitive(sheet.skills, target)
             if sk is not None:
                 return sheet.skills[sk]
+            canon_sk, _ = self.resolve_canonical_skill(target, sheet)
+            if canon_sk is not None:
+                sk2 = _find_key_case_insensitive(sheet.skills, canon_sk)
+                if sk2 is not None:
+                    return sheet.skills[sk2]
+                ability = _SKILL_ABILITY.get(canon_sk)
+                if ability and ability in sheet.attributes:
+                    return ability_modifier(sheet.attributes[ability])
             ability = _SKILL_ABILITY.get(target)
             if ability and ability in sheet.attributes:
                 return ability_modifier(sheet.attributes[ability])
@@ -167,6 +300,9 @@ class DnD5eRuleset(Ruleset):
             ak = _find_key_case_insensitive(sheet.attributes, alias)
             if ak is not None:
                 return ability_modifier(sheet.attributes[ak]) + prof
+            weapon_attr, _ = self.resolve_weapon_skill(target, sheet)
+            if weapon_attr and weapon_attr in sheet.attributes:
+                return ability_modifier(sheet.attributes[weapon_attr]) + prof
             # 默认用 STR/DEX 中较高者作为攻击属性
             str_mod = ability_modifier(sheet.attributes.get("STR", 10))
             dex_mod = ability_modifier(sheet.attributes.get("DEX", 10))
@@ -179,15 +315,27 @@ class DnD5eRuleset(Ruleset):
         req: CheckRequest,
         sheet: Optional[CharacterSheet],
         rng: Optional[random.Random] = None,
+        assets: Optional[List[TrackedAsset]] = None,
+        scene_location: str = "",
     ) -> CheckResult:
         rng = rng or random.Random()
+
+        resolved_target = ""
+        if req.kind == "attack" and req.target:
+            resolved_target = self.resolve_weapon_skill(req.target, sheet)[0] or ""
+        elif req.kind == "skill" and req.target:
+            resolved_target = self.resolve_canonical_skill(req.target, sheet)[0] or ""
 
         # 伤害掷骰
         if req.kind == "damage":
             expr = req.dice or "1d6"
             base, detail = roll(expr, rng=rng)
-            total = max(0, base + req.modifier)
+            equip_bonus, breakdown = compute_equipment_modifiers(
+                req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+            )
+            total = max(0, base + req.modifier + equip_bonus)
             mod_text = f"{req.modifier:+d}" if req.modifier else ""
+            equip_note = format_modifier_breakdown(breakdown)
             return CheckResult(
                 request=req,
                 rolls=[base],
@@ -195,7 +343,8 @@ class DnD5eRuleset(Ruleset):
                 target_value=None,
                 outcome="success",
                 success=True,
-                detail=f"{req.actor} 伤害掷骰：{detail}{mod_text}（总计 {total}）",
+                detail=f"{req.actor} 伤害掷骰：{detail}{mod_text}（总计 {total}）{equip_note}",
+                modifier_breakdown=breakdown,
             )
 
         # 自定义骰
@@ -225,7 +374,10 @@ class DnD5eRuleset(Ruleset):
             all_rolls = [d20]
             roll_desc = f"1d20[{d20}]"
 
-        bonus = self._bonus_for(req, sheet) + req.modifier
+        equip_bonus, breakdown = compute_equipment_modifiers(
+            req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+        )
+        bonus = self._bonus_for(req, sheet) + req.modifier + equip_bonus
         total = d20 + bonus
         dc = req.dc if req.dc is not None else 12
 
@@ -239,8 +391,9 @@ class DnD5eRuleset(Ruleset):
             outcome, success, label = "failure", False, "失败"
 
         target_name = req.target or req.kind
+        equip_note = format_modifier_breakdown(breakdown)
         detail = (
-            f"{req.actor} {target_name}（DC {dc}）：{roll_desc}{bonus:+d}={total} → {label}"
+            f"{req.actor} {target_name}（DC {dc}）：{roll_desc}{bonus:+d}={total} → {label}{equip_note}"
         )
         return CheckResult(
             request=req,
@@ -250,6 +403,7 @@ class DnD5eRuleset(Ruleset):
             outcome=outcome,
             success=success,
             detail=detail,
+            modifier_breakdown=breakdown,
         )
 
     # -------------------- 数值变更 --------------------

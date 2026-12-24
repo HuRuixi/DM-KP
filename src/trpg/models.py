@@ -46,11 +46,13 @@ CheckAdvantage = Literal["none", "advantage", "disadvantage", "bonus", "penalty"
 CheckOutcome = Literal["critical", "extreme", "hard", "success", "failure", "fumble"]
 SessionPhase = Literal["idle", "awaiting_roll", "ended"]
 GateMode = Literal["soft", "strict"]
+PrepMode = Literal["structured", "open_world"]
 CharacterKind = Literal["pc", "companion", "npc", "any"]
+MemoryVisibility = Literal["public", "witnessed", "hearsay", "private", "ooc"]
 
 
 class MemoryEntry(BaseModel):
-    """结构化长期记忆条目（持久化于 session.json，供长期记忆检索器召回）。"""
+    """结构化长期记忆条目（持久化于 session.json，支持角色信息隔离：亲历/听闻/私人）。"""
 
     id: str = Field(default_factory=_short_id, description="记忆条目短 ID")
     round_start: int = Field(default=0, description="起始回合")
@@ -62,6 +64,13 @@ class MemoryEntry(BaseModel):
     entities: List[str] = Field(default_factory=list, description="关联实体（角色/地点/物品）")
     keywords: List[str] = Field(default_factory=list, description="检索关键词")
     importance: float = Field(default=0.5, ge=0.0, le=1.0, description="重要度评分")
+    visibility: MemoryVisibility = Field(
+        default="public", description="可见范围：public/witnessed/hearsay/private/ooc"
+    )
+    witnesses: List[str] = Field(default_factory=list, description="亲历者角色名列表")
+    known_by: List[str] = Field(default_factory=list, description="听闻/被告知该记忆的角色名列表")
+    owner: str = Field(default="", description="私人记忆所属角色名（仅 visibility=='private' 时限定）")
+    source_note: str = Field(default="", description="来源说明（如亲历/由某人转述）")
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat(), description="创建时间")
 
 
@@ -91,6 +100,132 @@ class CheckResult(BaseModel):
     success: bool = False
     detail: str = ""
     applied: List[str] = Field(default_factory=list, description="自动写回角色表的副作用描述")
+    modifier_breakdown: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="修正来源明细（如 [{source, value, effect_key, applied, note}]）",
+    )
+
+
+# -------------------- 唯一编号重要资产模型（ENH-001 / ENH-002） --------------------
+
+
+class AssetChangeRecord(BaseModel):
+    """单次资产变更审计记录。"""
+
+    round: int = Field(default=0, description="发生回合")
+    field: str = Field(default="status", description="变更字段：create/owner/location/status/equipped/modifiers")
+    old_value: str = Field(default="", description="变更前值")
+    new_value: str = Field(default="", description="变更后值")
+    reason: str = Field(default="", description="变更原因")
+    timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
+
+
+class TrackedAsset(BaseModel):
+    """重要资产记录（分配唯一编号 AST-xxxx，追踪归属、位置、状态与装备加成）。"""
+
+    asset_id: str = Field(default="", description="唯一资产编号（如 AST-0001）")
+    name: str = Field(..., description="资产名称")
+    category: Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"] = Field(
+        default="item", description="资产类别"
+    )
+    owner: str = Field(default="", description="当前归属角色或势力")
+    location: str = Field(default="随身", description="当前所在位置")
+    status: str = Field(default="完好", description="当前状态（如 完好/受损/报废/丢失/寄放）")
+    equipped: bool = Field(default=False, description="是否处于装备/随手可用状态")
+    aliases: List[str] = Field(default_factory=list, description="别名（用于匹配检定目标）")
+    applicable_skills: List[str] = Field(
+        default_factory=list, description="适用的技能/武器类型（空则按名称与类别推断）"
+    )
+    modifiers: Dict[str, int] = Field(
+        default_factory=dict, description="检定修正（如 {'attack': 1, '电子安防': 2}）"
+    )
+    effect_key: str = Field(
+        default="", description="去重效应键（相同 effect_key 的装备加成仅取最高值不叠加）"
+    )
+    notes: str = Field(default="", description="备注说明")
+    history: List[AssetChangeRecord] = Field(default_factory=list, description="变更历史")
+
+
+class AssetUpdate(BaseModel):
+    """DM 输出的单条重要资产变更请求（必填 reason 记录原因）。"""
+
+    asset_id: str = Field(default="", description="已有资产编号（留空则按 name 查找或登记新资产）")
+    name: str = Field(default="", description="资产名称")
+    category: Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"] = "item"
+    owner: Optional[str] = None
+    location: Optional[str] = None
+    status: Optional[str] = None
+    equipped: Optional[bool] = None
+    modifiers: Optional[Dict[str, int]] = None
+    effect_key: Optional[str] = None
+    reason: str = Field(default="剧情变化", description="本次变更原因")
+
+
+# -------------------- 统一游戏时钟与日程工程模型（FEAT-002） --------------------
+
+
+class ScheduledAppointment(BaseModel):
+    """预约/日程事项。"""
+
+    id: str = Field(default_factory=_short_id)
+    title: str = Field(..., description="预约事项标题")
+    due_minute: int = Field(default=0, ge=0, description="到期时间（自第 1 天 00:00 起的累计分钟）")
+    location: str = Field(default="", description="地点")
+    counterparty: str = Field(default="", description="相关人物/势力")
+    status: Literal["pending", "due", "completed", "missed", "cancelled"] = "pending"
+    notes: str = Field(default="")
+
+
+class LongTermProject(BaseModel):
+    """需要耗费游戏时间的长期工程/治疗/改装/破解任务。"""
+
+    id: str = Field(default_factory=_short_id)
+    title: str = Field(..., description="工程名称")
+    required_minutes: int = Field(default=120, ge=1, description="所需总耗时（分钟）")
+    elapsed_minutes: int = Field(default=0, ge=0, description="已投入耗时（分钟）")
+    status: Literal["active", "paused", "completed"] = "active"
+    notes: str = Field(default="")
+
+
+class GameClock(BaseModel):
+    """统一游戏时钟（默认 2049-01-01 08:00，以累计分钟作为单一事实源）。"""
+
+    start_date: str = Field(default="2049-01-01", description="战役起始公历日期 YYYY-MM-DD")
+    total_minutes: int = Field(default=8 * 60, ge=0, description="自起始日 00:00 起的累计分钟数")
+    default_turn_minutes: int = Field(default=15, ge=0, le=1440, description="普通行动未声明耗时时的默认分钟数")
+    appointments: List[ScheduledAppointment] = Field(default_factory=list, description="预约/日程列表")
+    projects: List[LongTermProject] = Field(default_factory=list, description="长期工程列表")
+
+
+# -------------------- 个人终端与智能助理模型（FEAT-003） --------------------
+
+
+class TodoItem(BaseModel):
+    """个人终端待办事项。"""
+
+    id: str = Field(default_factory=_short_id)
+    title: str = Field(..., description="待办标题")
+    detail: str = Field(default="", description="补充说明")
+    priority: Literal["low", "normal", "high"] = "normal"
+    done: bool = False
+    due_minute: Optional[int] = Field(default=None, description="可选关联游戏时间（分钟）")
+    created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+
+
+class TerminalAssistantTurn(BaseModel):
+    """个人终端智能助理问答记录（纯只读查询，不消耗跑团回合）。"""
+
+    id: str = Field(default_factory=_short_id)
+    question: str = Field(..., description="玩家提问")
+    answer: str = Field(..., description="助理基于公开/本人已知信息给出的回答")
+    created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+
+
+class PersonalTerminalState(BaseModel):
+    """玩家随身个人终端状态。"""
+
+    todos: List[TodoItem] = Field(default_factory=list)
+    assistant_history: List[TerminalAssistantTurn] = Field(default_factory=list)
 
 
 class SheetChange(BaseModel):
@@ -180,6 +315,13 @@ class SessionPatch(BaseModel):
         default_factory=list,
         description="对已登记幕后势力时钟的进度/警觉度/征兆调整（严禁虚空编造未登记势力）",
     )
+    asset_updates: List[AssetUpdate] = Field(
+        default_factory=list,
+        description="重要资产归属/位置/状态变更（须说明原因）",
+    )
+    time_advance_minutes: Optional[int] = Field(
+        default=None, ge=0, le=10080, description="本轮行动消耗的游戏内分钟数（留空取默认步进）"
+    )
 
 
 class CampaignPrep(BaseModel):
@@ -234,6 +376,9 @@ class SessionState(BaseModel):
         default_factory=list, description="备团阶段选定重点查阅的基础 Wiki 页面标题"
     )
     prep_done: bool = Field(default=False, description="是否已完成开团前隐式备团")
+    prep_mode: PrepMode = Field(
+        default="structured", description="备团模式：structured（结构化三幕）或 open_world（开放世界局势沙盒）"
+    )
     phase: SessionPhase = Field(
         default="idle", description="LangGraph 交互门禁阶段：idle / awaiting_roll / ended"
     )
@@ -273,6 +418,14 @@ class SessionState(BaseModel):
     )
     pacer_state: PhasePacerState = Field(
         default_factory=PhasePacerState, description="相变节拍器公开状态（仅含归一化标量，无剧透）"
+    )
+    assets: List[TrackedAsset] = Field(
+        default_factory=list, description="唯一编号重要资产台账（含归属/位置/状态/变更历史）"
+    )
+    asset_seq: int = Field(default=0, ge=0, description="资产唯一编号自增序列")
+    game_clock: GameClock = Field(default_factory=GameClock, description="统一游戏时钟与日程工程")
+    terminal: PersonalTerminalState = Field(
+        default_factory=PersonalTerminalState, description="玩家个人终端（待办/助理问答）"
     )
     scene: SceneInfo = Field(default_factory=SceneInfo, description="当前场景信息")
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")

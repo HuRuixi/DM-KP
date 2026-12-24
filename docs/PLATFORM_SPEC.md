@@ -135,23 +135,31 @@
 
 ## 4. 可插拔架构管道（`src/trpg/pipeline/`）、LangGraph 状态图与软/硬门禁（`src/trpg/graph.py` + `src/trpg/session.py`）
 
-### 4.1 可插拔架构管道（9 个升级槽位 ABC）
-`TRPGPipeline` 聚合以下 9 个抽象接口（均可独立替换升级）：
-- `InputClassifier`（默认 `RuleBasedInputClassifier`）：识别 `/ooc`、显式 `correct` 与自然语言规则/技能/数值修正指令，赋予最高通行权。
+### 4.1 可插拔架构管道（11 个升级槽位 ABC）
+`TRPGPipeline` 聚合以下 11 个抽象接口（含共享反派时钟、低维状态轨迹与实验性相变节拍器，均可独立替换升级）：
+- `InputClassifier`（默认 `RuleBasedInputClassifier`）：识别 `/ooc`、显式 `correct` 与自然语言规则/技能/数值修正指令，**严格区分 `ooc_query`（只读问答，零状态变更且保留挂起检定如 `/ooc 保留检定，只问规则`）与 `correction`（强制纠错）**；内置角色扮演台词守卫防普通对话误触发场外修正（如「我告诉凯特，现在很安全」）。
 - `WorldStateProjector`（默认 `DefaultWorldStateProjector`）：投影结构化世界状态视图与 PC 可用技能白名单。
 - `DynamicWikiRetriever`（默认 `KeywordDynamicWikiRetriever`）：按场景、近期消息与待检定动态召回 Wiki（含 1 跳交叉链接扩展）。
-- `LongTermMemoryRetriever`（默认 `KeywordLongTermMemoryRetriever`）：检索 `MemoryEntry` 与已折叠历史原句。
+- `LongTermMemoryRetriever`（默认 `KeywordLongTermMemoryRetriever`）：检索 `MemoryEntry` 与已折叠历史原句；支持按 `visibility`（`public`/`witnessed`/`hearsay`/`private`）严格隔离角色记忆，并过滤 `ooc` 与非在场消息。
 - `MemoryMaintainer`（默认 `DefaultMemoryMaintainer`）：确定性沉淀修正/线索/重要检定记忆并维护滚动摘要折叠。
 - `ContextManager`（默认 `DefaultContextManager`）：汇聚五路输入、执行优先级预算裁剪、健康检查警告与私密段（`secrets`/`dm_outline`）脱敏。
-- `StateChangeValidator`（默认 `DefaultStateChangeValidator`）：基于规则集规范技能词表纠偏同义词、拦截虚空技能检定、禁止封闭规则集凭空创建新技能字段。
-- `CompanionScheduler`（默认 `DefaultCompanionScheduler`）：仅扫描最新玩家/DM 消息防自点名，加入连麦冷却与 OOC 静默，**彻底移除 `natural` 与单同伴 `pooled` 强制发言兜底**。
+- `StateChangeValidator`（默认 `DefaultStateChangeValidator`）：基于规则集规范技能词表纠偏同义词（如 `侦察`→`感知`/`侦查`）、处理武器别名映射（如 `步枪`→`长枪`）、检测世界变量覆写冲突与极性反转（`_var_history` 审计）、拦截虚空技能检定并标记 `needs_check_readjudication` 触发自动重裁定、禁止封闭规则集凭空创建新技能字段。
+- `CompanionScheduler`（默认 `DefaultCompanionScheduler`）：仅扫描最新玩家/DM 消息防自点名，加入在场判断（`is_character_present` 与否定/离场提及拦截）、修复 1 回合连麦冷却窗口（剥离本轮尾部 `user`+`dm` 后统计）与 OOC 静默，**彻底移除 `natural` 与单同伴 `pooled` 强制发言兜底**。
 - `AdversaryController`（默认 `DefaultAdversaryController`，复用共享内核 `src/writing_assistant/adversary.py` 的 `CoupledMapAdversaryEngine`）：**耦合反派 / 势力时钟（Villain's Map）**——势能连续累积 + 跨格冷却（防抢戏刷屏）、满格仅标记 `climax` 软升级（绝不锁门禁/判负）、锚定注册制 + 校验器拦截虚空势力与幅度 clamp、OOC 修正冻结自动步进、`to_public_dict()` 严格剥离 `secret_agenda` 与未揭露真名。
+- `TrajectoryObserver`（默认 `DeterministicTakensObserver`，复用 `src/writing_assistant/trajectory.py`）：低维可观测量 `(tension_s, involvement_x, location, mood)` 延迟轨迹观测，零 LLM 输出负担、OOC 修正静默纠偏。
+- `PhaseTransitionPacer`（默认 `MonteiroBifurcationPacer`，复用 `src/writing_assistant/pacer.py`）：实验性 Beta 双分岔相变节拍器（全局/会话/作品三层可关闭）。
 
-### 4.2 `TRPGSession.play(action: dict) -> Iterator[dict]`（LangGraph 22 节点驱动）
+### 4.2 `TRPGSession.play(action: dict) -> Iterator[dict]`（LangGraph 23 节点驱动）
 `action`：`{ "type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen"|"correct"|"dismiss_checks", "text"?: str, "character"?: str, "check_ids"?: List[str], "force"?: bool }`
 
-- 状态图串联 `entry_gate` → `context_assemble` → `dm_narrate` → `validate_patch` → `check_dispatch_gate` →（`context_assemble_followup` → `dm_followup` → `validate_followup_patch`）→ `pc_vital_gate` → `companion_schedule_gate` →（`companions_act` | 自然静默）→ `end_round` → `finalize`。
+- 状态图串联 `entry_gate` → `context_assemble` → `dm_narrate` → `validate_patch` →（`readjudicate_check`）→ `check_dispatch_gate` →（`context_assemble_followup` → `dm_followup` → `validate_followup_patch`）→ `pc_vital_gate` → `companion_schedule_gate` →（`companions_act` | 自然静默）→ `end_round` → `finalize`。
+- 当非法/幻觉检定被 `validate_patch` 拦截时，条件路由自动进入 `readjudicate_check` 节点重新裁定合理属性/技能检定，确保关键检定不会静默丢失。
+- **开放世界备团模式（`prep_mode="open_world"`）**：支持 DM/KP 按势力局势与自由委托推进沙盒战役，不强制安排三幕剧情。
 - **软/硬自适应门禁**：`SessionState.gate_mode` 默认 `"soft"`（待检定或终局下发新行动不死锁，发射 `gate_notice` 并自动解封推进）；切为 `"strict"` 后启用严格拦截（`gate_blocked`）。**OOC / 修正指令（`correct` / `/ooc` / 自然语言纠错）在任何模式下均享有最高通行权**。
+- **资产台账、装备修正去重、统一游戏时钟与个人终端**：
+  - `src/trpg/assets.py`：唯一编号资产台账（`AST-0001`、`AssetChangeRecord` 变更原因审计）与 `compute_equipment_modifiers`（按归属/可用性/位置/相关性结算并按 `effect_key` 去重取最高值，输出 `modifier_breakdown`）。
+  - `src/trpg/world_clock.py`：统一游戏时钟（`GameClock`、`ScheduledAppointment`、`LongTermProject`），按行动耗时推进日期、预约与工程进度。
+  - `src/trpg/terminal.py`：个人终端仪表盘、待办 CRUD 与零剧透智能助理（严格过滤 `secrets`/`dm_outline`/未揭露反派信息）。
 - `dismiss_checks` 可随时取消挂起检定；`regenerate` 会顺带清理当前挂起的争议检定。
 - 保留 `user_say` / `dm_continue` / `character_speak` / `regenerate_last` 薄封装与 `undo_last_turn()`。
 
@@ -196,7 +204,7 @@
 
 ### 6.1 平台基础（`api` worker）
 - `GET /api/health` → `{ ok, llm_configured, model, fake }`
-- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 状态图拓扑、软/硬门禁规则、9 个可升级组件清单与 Mermaid 定义）
+- `GET /api/trpg/graph` → `{ engine: "langgraph", phases, gate_modes, nodes, edges, gates, components, mermaid }`（LangGraph 23 节点状态图拓扑、软/硬门禁规则、11 个可升级组件清单与 Mermaid 定义）
 - `GET /api/sessions/{id}/inspector` → `{ session_id, gate_mode, phase, graph_trace, context_report, validation_report, adversary_enabled, adversary_clocks, trajectory_enabled, observable_trace, trajectory_strip, pacer_enabled, local_pacer_enabled, global_pacer_enabled, pacer, pacer_prompt, memory_count, recent_memories }`（上下文检查器与暗流时钟均已严格脱敏）
 - `PATCH /api/sessions/{id}/adversary/{clock_id}` body `{ action: "pause"|"resume"|"rewind"|"advance"|"resolve", step?: int }` → 玩家直接控制幕后态势时钟，返回脱敏状态。
 - `POST /api/sessions/{id}/trajectory/reset` → 一键清空会话的低维状态延迟轨迹（Takens 轨迹），消除历史节奏惯性。
@@ -208,6 +216,9 @@
 - `GET /api/settings/llm` → `{ model_id, base_url, has_key, key_masked, fake }`（**永不返回明文 Key**）
 - `PUT /api/settings/llm` body `{ model_id?, base_url?, api_key? }`（仅内存覆盖，不写磁盘）
 - `GET /api/rulesets` → `[{ id, name, gm_title, description }]`
+- `GET /api/rulesets/{id}/templates` → Cyberpunk RED 10 大职业建卡模板列表（`CPRED_ROLE_TEMPLATES`）
+- `POST /api/rulesets/{id}/sheet/template` body `{ name, role_id }` → 按职业模板生成 `CharacterSheet`
+- `POST /api/rulesets/{id}/sheet/validate` body `CharacterSheet` → 校验属性（62 点）与技能预算
 - `POST /api/rulesets/{id}/sheet/random` body `{ name }` → `CharacterSheet`
 - `GET /api/modules` → 模组摘要列表
 - `GET /api/modules/{id}` → 模组详情（注意：前端展示时不要剧透 `secrets`）
@@ -225,6 +236,11 @@
 - `PUT /api/sessions/{id}/wiki/pages/{page_id}` body = WikiPage 更新字段
 - `POST /api/sessions/{id}/wiki/maintain` → `{ changed, deleted, version }`
 - `POST /api/sessions/{id}/wiki/export-to-work` body `{ work_id?, title? }` → `{ work_id, title }`
+- **资产台账、游戏时钟、个人终端与角色记忆隔离接口**：
+  - `GET /api/sessions/{id}/assets` / `POST /api/sessions/{id}/assets` / `PATCH /api/sessions/{id}/assets/{asset_id}`（唯一编号 `AST-0001` 与变更原因审计）
+  - `GET /api/sessions/{id}/clock` / `PATCH /api/sessions/{id}/clock`（推进时间、预约与长期工程管理）
+  - `GET /api/sessions/{id}/terminal` / `POST /api/sessions/{id}/terminal/todos` / `PATCH /api/sessions/{id}/terminal/todos/{todo_id}` / `DELETE /api/sessions/{id}/terminal/todos/{todo_id}` / `POST /api/sessions/{id}/terminal/ask`（零剧透智能助理）
+  - `GET /api/sessions/{id}/characters/{char_name}/memories` / `POST /api/sessions/{id}/memories`（按 `witnessed`/`hearsay`/`private` 可见性读写与隔离）
 - **统一角色库与多格式角色导入（`server/routers/characters.py`，前缀 `/api/characters`，与 `/api/cards` 共享底层存储双向兼容）**：
   - `GET /api/characters`（支持 `?kind=&ruleset=&q=&tag=` 筛选）/ `POST /api/characters`
   - `GET /api/characters/{char_id}`（附带 `as_persona` 与 `as_wiki_page` 跨模块视图）/ `PUT /api/characters/{char_id}` / `DELETE /api/characters/{char_id}`

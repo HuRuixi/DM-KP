@@ -12,7 +12,8 @@ START -> entry_gate --(拦截)--> finalize -> END
                     --(speak)----------> manual_speak -----------------------> finalize
                     --(regenerate)-----> regenerate_last --------------------> finalize
 
-context_assemble -> dm_narrate -> validate_patch -> check_dispatch_gate
+context_assemble -> dm_narrate -> validate_patch --(需自动重裁)--> readjudicate_check -> check_dispatch_gate
+                                               --(正常)---------------------------------> check_dispatch_gate
 check_dispatch_gate --(玩家检定挂起)--> finalize
                     --(立即结算检定)--> context_assemble_followup -> dm_followup -> validate_followup_patch -> pc_vital_gate
                     --(无检定)---------------------------------------------------------------------------> pc_vital_gate
@@ -63,6 +64,9 @@ class TurnGraphState(TypedDict, total=False):
     gate_reason: str
     dm_messages: List[Dict[str, str]]
     patch: Optional[SessionPatch]
+    rejected_checks: List[CheckRequest]
+    needs_readjudication: bool
+    readjudicated: bool
     immediate_checks: List[CheckRequest]
     deferred_checks: List[CheckRequest]
     roll_targets: List[CheckRequest]
@@ -113,7 +117,12 @@ def sync_session_phase(session: "TRPGSession") -> None:
 def build_trpg_turn_graph(session: "TRPGSession"):
     """为指定 TRPGSession 构建并编译带软/硬门禁与完整架构环节的 LangGraph 状态图。"""
 
-    def _emit_notice(code: str, message: str, record_system: bool = True) -> None:
+    def _emit_notice(
+        code: str,
+        message: str,
+        record_system: bool = True,
+        ooc: bool = False,
+    ) -> None:
         _emit(
             {
                 "type": "gate_notice",
@@ -124,7 +133,8 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             }
         )
         if record_system:
-            note = session.add_system_note(message)
+            note_meta = {"ooc": True} if ooc else None
+            note = session.add_system_note(message, meta=note_meta)
             _emit({"type": "message", "message": note.model_dump()})
 
     # -------------------- 门禁 1：入口合法性、意图分类与软/硬自适应门禁 --------------------
@@ -180,6 +190,20 @@ def build_trpg_turn_graph(session: "TRPGSession"):
                 raw_text, state, explicit_intent=explicit
             )
 
+        is_readonly_query = parsed_input is not None and (
+            parsed_input.intent == "ooc_query" or bool(parsed_input.preserve_world_state)
+        )
+        # 只读 OOC 咨询拥有最高通行权：无论软/硬门禁均放行，且绝不清理 pending_checks 或解除终局
+        if is_readonly_query:
+            return {
+                "act_type": "say",
+                "parsed_input": parsed_input,
+                "gate_passed": True,
+                "gate_code": "ooc_query_bypass",
+                "gate_reason": "",
+                "trace": trace,
+            }
+
         is_correction = (
             act_type == "correct"
             or (parsed_input is not None and parsed_input.intent in ("correction", "ooc"))
@@ -193,6 +217,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
                 _emit_notice(
                     "session_reopened_by_ooc",
                     "已按修正指令解除终局锁定，交由主持人纠偏。",
+                    ooc=True,
                 )
             if state.pending_checks and (parsed_input is None or parsed_input.cancel_pending_checks):
                 names = "、".join(f"{c.actor}({c.target or c.kind})" for c in state.pending_checks)
@@ -201,6 +226,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
                 _emit_notice(
                     "pending_checks_cancelled_by_ooc",
                     f"已按修正指令取消待结算检定【{names}】，交由主持人重新裁定。",
+                    ooc=True,
                 )
             return {
                 "act_type": "say",
@@ -379,12 +405,18 @@ def build_trpg_turn_graph(session: "TRPGSession"):
 
     def record_user_action(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["record_user_action"]
-        session._save_snapshot()
         parsed = gstate.get("parsed_input")
+        is_readonly = parsed is not None and (
+            parsed.intent == "ooc_query" or bool(parsed.preserve_world_state)
+        )
+        if not is_readonly:
+            session._save_snapshot()
         raw_text = parsed.raw_text if parsed is not None else str((gstate.get("action") or {}).get("text", "")).strip()
         speaker = session.state.persona.name if session.state.mode == "扮演" else "导演"
         meta: Dict[str, Any] = {}
-        if parsed is not None and parsed.intent in ("correction", "ooc"):
+        if parsed is not None and (
+            parsed.intent in ("correction", "ooc", "ooc_query") or parsed.preserve_world_state
+        ):
             meta = {"ooc": True, "intent": parsed.intent}
         user_msg = session._append(speaker, "user", raw_text, meta=meta)
         _emit({"type": "message", "message": user_msg.model_dump()})
@@ -406,7 +438,10 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     def dm_narrate(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["dm_narrate"]
         patch: Optional[SessionPatch] = None
-        gen = session._stream_dm_raw(messages=gstate.get("dm_messages"))
+        gen = session._stream_dm_raw(
+            messages=gstate.get("dm_messages"),
+            parsed_input=gstate.get("parsed_input"),
+        )
         while True:
             try:
                 _emit(next(gen))
@@ -426,11 +461,52 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             _emit({"type": "validation_report", "report": vrep.to_public_dict()})
         for sys_msg in sys_msgs:
             _emit({"type": "message", "message": sys_msg.model_dump()})
-        return {"patch": validated_patch, "trace": trace}
+        return {
+            "patch": validated_patch,
+            "rejected_checks": list(vrep.rejected_checks),
+            "needs_readjudication": bool(vrep.needs_check_readjudication),
+            "trace": trace,
+        }
+
+    def route_after_validate(gstate: TurnGraphState) -> str:
+        parsed = gstate.get("parsed_input")
+        is_readonly = parsed is not None and (
+            parsed.intent == "ooc_query" or bool(parsed.preserve_world_state)
+        )
+        if (
+            not is_readonly
+            and gstate.get("needs_readjudication", False)
+            and not gstate.get("readjudicated", False)
+            and gstate.get("rejected_checks")
+        ):
+            return "readjudicate_check"
+        return "check_dispatch_gate"
+
+    def readjudicate_check(gstate: TurnGraphState) -> Dict[str, Any]:
+        trace = list(gstate.get("trace", [])) + ["readjudicate_check"]
+        rejected = list(gstate.get("rejected_checks") or [])
+        updated_patch, sys_msgs = session._readjudicate_rejected_checks(
+            rejected, gstate.get("patch"), parsed_input=gstate.get("parsed_input")
+        )
+        for sys_msg in sys_msgs:
+            _emit({"type": "message", "message": sys_msg.model_dump()})
+        return {
+            "patch": updated_patch,
+            "rejected_checks": [],
+            "needs_readjudication": False,
+            "readjudicated": True,
+            "trace": trace,
+        }
 
     # -------------------- 门禁 2：规则与骰子引擎分流（检定挂起 vs 立即结算） --------------------
     def check_dispatch_gate(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["check_dispatch_gate"]
+        parsed = gstate.get("parsed_input")
+        if parsed is not None and (
+            parsed.intent == "ooc_query" or bool(parsed.preserve_world_state)
+        ):
+            # 只读咨询不改动 phase、不派发检定
+            return {"immediate_checks": [], "deferred_checks": [], "trace": trace}
         patch = gstate.get("patch")
         reqs = list(patch.check_requests) if (patch is not None and patch.check_requests) else []
         if not reqs:
@@ -532,8 +608,10 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     def pc_vital_gate(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["pc_vital_gate"]
         parsed = gstate.get("parsed_input")
-        # 玩家刚发完 OOC 修正指令时，不自动重新锁回终局
-        if parsed is not None and parsed.intent in ("correction", "ooc"):
+        # 玩家刚发完 OOC 修正/只读咨询指令时，不自动重新锁回终局
+        if parsed is not None and (
+            parsed.intent in ("correction", "ooc", "ooc_query") or parsed.preserve_world_state
+        ):
             return {"pc_fallen": False, "pc_fallen_reason": "", "trace": trace}
         reason = _detect_pc_terminal_reason(session)
         if reason:
@@ -545,6 +623,12 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         return {"pc_fallen": False, "pc_fallen_reason": "", "trace": trace}
 
     def route_after_vital_gate(gstate: TurnGraphState) -> str:
+        parsed = gstate.get("parsed_input")
+        if parsed is not None and (
+            parsed.intent == "ooc_query" or bool(parsed.preserve_world_state)
+        ):
+            # 只读咨询跳过同伴调度与 end_round，不消耗回合也不推进任何时钟
+            return "finalize"
         act_type = gstate.get("act_type", "")
         if gstate.get("pc_fallen"):
             return "finalize" if act_type == "start" else "end_round"
@@ -639,6 +723,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     workflow.add_node("context_assemble", context_assemble)
     workflow.add_node("dm_narrate", dm_narrate)
     workflow.add_node("validate_patch", validate_patch)
+    workflow.add_node("readjudicate_check", readjudicate_check)
     workflow.add_node("check_dispatch_gate", check_dispatch_gate)
     workflow.add_node("resolve_pending_checks", resolve_pending_checks)
     workflow.add_node("context_assemble_followup", context_assemble_followup)
@@ -675,7 +760,15 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     workflow.add_edge("snapshot_continue", "context_assemble")
     workflow.add_edge("context_assemble", "dm_narrate")
     workflow.add_edge("dm_narrate", "validate_patch")
-    workflow.add_edge("validate_patch", "check_dispatch_gate")
+    workflow.add_conditional_edges(
+        "validate_patch",
+        route_after_validate,
+        {
+            "readjudicate_check": "readjudicate_check",
+            "check_dispatch_gate": "check_dispatch_gate",
+        },
+    )
+    workflow.add_edge("readjudicate_check", "check_dispatch_gate")
 
     workflow.add_conditional_edges(
         "check_dispatch_gate",

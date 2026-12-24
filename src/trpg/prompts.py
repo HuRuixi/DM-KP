@@ -8,6 +8,7 @@ DM：主提示（含规则与 <<<STATE>>> 协议） → 世界wiki → 战役场
 """
 
 import json
+import re
 from typing import List, Optional
 
 from writing_assistant import WorldWiki
@@ -30,6 +31,100 @@ from .rules import get_ruleset
 
 DEFAULT_CHARACTER_PROMPT = """你是一位入戏的角色扮演演员。严格以给定角色的身份、口吻、动机与知识说话和行动：
 不跳出角色，不预知角色不知道的信息，不代替其他角色或主持人说话。"""
+
+# 角色视角必须物理剔除的显式 OOC 前缀与内部系统校验/门禁提示（BUG-004）
+_CHAR_OOC_PREFIX_RE = re.compile(
+    r"^\s*(?:/(?:ooc|fix|correct|修正|纠正)|[\(\[（【]\s*(?:ooc|场外|修正|纠正)\s*[:：\]）】\)]*|\(\(|（（|(?:ooc|场外|修正|纠正)\s*[:：])",
+    flags=re.IGNORECASE,
+)
+_INTERNAL_SYS_NOISE = ("状态校验｜", "软门禁提醒", "门禁拦截", "只读 OOC 查询保护")
+
+
+def filter_messages_for_character(
+    messages: List[ChatMessage],
+    char_name: str,
+    state: Optional[SessionState] = None,
+) -> List[ChatMessage]:
+    """按角色视角物理隔离历史消息（BUG-004）：剔除 OOC、内部校验提示与不在场期间的消息。"""
+    filtered: List[ChatMessage] = []
+    for msg in messages:
+        # 1. 显式标记为 OOC 的消息
+        if msg.meta.get("ooc") is True:
+            continue
+        # 2. 内部校验/门禁系统提示
+        if msg.kind == "system":
+            if any(marker in (msg.content or "") for marker in _INTERNAL_SYS_NOISE):
+                continue
+        else:
+            # 3. 含显式 OOC/修正前缀的发言（兼容未打 meta 标记的旧会话历史）
+            if _CHAR_OOC_PREFIX_RE.match(msg.content or ""):
+                continue
+            # 4. 明确标注了在场名单且不含本角色的消息
+            present = msg.meta.get("present")
+            if isinstance(present, list) and len(present) > 0 and char_name not in present:
+                continue
+        filtered.append(msg)
+    return filtered
+
+
+def build_character_memory_context(
+    state: SessionState,
+    char_name: str,
+    max_chars: int = 700,
+) -> str:
+    """严格隔离构建单角色可见记忆上下文（ENH-003）：亲历 / 听闻 / 私人秘密三栏分离。
+
+    绝不泄漏 visibility=='ooc'、其他角色的 private 记忆或该角色未在场的 witnessed 记忆。
+    """
+    witnessed: List[str] = []
+    hearsay: List[str] = []
+    private: List[str] = []
+
+    for entry in reversed(state.memory_entries):
+        text = (entry.content or "").strip()
+        if not text:
+            continue
+        vis = getattr(entry, "visibility", "public") or "public"
+        if vis == "ooc" or entry.kind == "correction":
+            continue
+        if vis == "public":
+            witnessed.append(f"- {text}")
+        elif vis == "witnessed":
+            if char_name in (entry.witnesses or []):
+                witnessed.append(f"- {text}")
+        elif vis == "hearsay":
+            if char_name in (entry.known_by or []):
+                src = f"｜{entry.source_note}" if entry.source_note else ""
+                hearsay.append(f"- {text}（听闻，未必亲眼所见{src}）")
+        elif vis == "private":
+            if (entry.owner or "").strip() == char_name:
+                private.append(f"- {text}")
+
+    # 恢复时间正序展示并控制字符预算
+    sections: List[str] = []
+    used = 0
+
+    def _pack(title: str, lines: List[str]) -> None:
+        nonlocal used
+        if not lines or used >= max_chars:
+            return
+        chosen: List[str] = []
+        header = f"【{title}】"
+        cost = len(header) + 2
+        for line in lines:  # lines 为倒序（最新优先）
+            if used + cost + len(line) + 1 > max_chars and chosen:
+                break
+            chosen.append(line)
+            cost += len(line) + 1
+        if chosen:
+            chosen.reverse()
+            sections.append(header + "\n" + "\n".join(chosen))
+            used += cost
+
+    _pack("私人秘密/内心记忆", private)
+    _pack("亲历记忆", witnessed)
+    _pack("听闻/传闻", hearsay)
+    return "\n\n".join(sections)
 
 
 def _wiki_digest(wiki: Optional[WorldWiki], max_chars: int = 1200) -> str:
@@ -148,17 +243,31 @@ def _prepared_wiki_context(state: SessionState, max_chars: int = 1400) -> str:
 
 
 def build_prep_messages(state: SessionState) -> List[dict]:
-    """组装开团前隐式备团的 messages：构思私密故事大纲并挑选重点查阅的基础 Wiki 页面。"""
+    """组装开团前隐式备团的 messages：支持 structured（三幕结构）与 open_world（开放世界沙盒）两种模式。"""
     ruleset = get_ruleset(state.ruleset)
-    sys_prompt = (
-        f"你是一位资深桌面角色扮演主持人（{ruleset.gm_title}）。"
-        "战役即将开团，请你在幕后完成隐式备团（玩家看不到这些内容）：\n"
-        "1. 结合规则集、战役背景、私密设定、出场角色与已有世界 Wiki，构思一份紧凑实用的「故事大纲」（outline，300–500字），"
-        "包含：核心矛盾、三幕推进节点（开端/升级/高潮与结局条件）、关键线索链、主要 NPC/反派动机及若干自由分支应对。\n"
-        "2. 从下方世界 Wiki 目录中挑选 2–5 个本次战役最需要反复查阅的基础条目（key_wiki_pages，填准确页面标题）。\n"
-        "3. 若战役背景/私密设定/Wiki 中存在明确敌对势力或持续逼近的危机，可登记 0–2 条幕后时钟（adversary_clocks，须含公开代称 public_alias、表面目标 goal、幕后阴谋 secret_agenda、max_segments=6）；无明确反派时留空 []，严禁硬造。\n"
-        "注意：不要写开场旁白，只输出供你后续主持参考的幕后备团方案。"
-    )
+    if state.prep_mode == "open_world":
+        sys_prompt = (
+            f"你是一位资深沙盒跑团主持人（{ruleset.gm_title}）。"
+            "战役即将以【开放世界局势】模式开团，请你在幕后完成隐式备团（玩家看不到这些内容）：\n"
+            "1. 结合规则集、战役背景、私密设定、出场角色与已有世界 Wiki，构思一份非线性「开放世界局势简报」（outline，300–500字），"
+            "须包含：势力生态与当前动态、至少 3 条可自由承接或忽略的区域自由委托/传闻钩子、关键 NPC 日程与动机、潜在冲突触发点。"
+            "严禁预设强制三幕剧本、固定高潮或唯一主线结局；保持开放沙盒弹性，让世界随玩家选择自然演化。\n"
+            "2. 从下方世界 Wiki 目录中挑选 2–5 个本次战役最需要反复查阅的基础条目（key_wiki_pages，填准确页面标题）。\n"
+            "3. 若战役背景/私密设定/Wiki 中存在明确敌对势力或持续逼近的危机，可登记 0–2 条幕后时钟（adversary_clocks，须含公开代称 public_alias、表面目标 goal、幕后阴谋 secret_agenda、max_segments=6）；无明确反派时留空 []，严禁硬造。\n"
+            "注意：不要写开场旁白，只输出供你后续主持参考的幕后开放世界局势简报。"
+        )
+        user_tail = "\n\n请输出开放世界局势隐式备团结果。"
+    else:
+        sys_prompt = (
+            f"你是一位资深桌面角色扮演主持人（{ruleset.gm_title}）。"
+            "战役即将开团，请你在幕后完成隐式备团（玩家看不到这些内容）：\n"
+            "1. 结合规则集、战役背景、私密设定、出场角色与已有世界 Wiki，构思一份紧凑实用的「故事大纲」（outline，300–500字），"
+            "包含：核心矛盾、三幕推进节点（开端/升级/高潮与结局条件）、关键线索链、主要 NPC/反派动机及若干自由分支应对。\n"
+            "2. 从下方世界 Wiki 目录中挑选 2–5 个本次战役最需要反复查阅的基础条目（key_wiki_pages，填准确页面标题）。\n"
+            "3. 若战役背景/私密设定/Wiki 中存在明确敌对势力或持续逼近的危机，可登记 0–2 条幕后时钟（adversary_clocks，须含公开代称 public_alias、表面目标 goal、幕后阴谋 secret_agenda、max_segments=6）；无明确反派时留空 []，严禁硬造。\n"
+            "注意：不要写开场旁白，只输出供你后续主持参考的幕后备团方案。"
+        )
+        user_tail = "\n\n请输出隐式备团结果。"
     parts = [f"【冒险标题】{state.title}", f"【规则集】{ruleset.name}（{ruleset.gm_title}）"]
     if state.scenario.strip():
         parts.append(f"【战役背景（玩家可见）】\n{state.scenario.strip()}")
@@ -173,7 +282,7 @@ def build_prep_messages(state: SessionState) -> List[dict]:
         parts.append(f"【可用基础世界 Wiki 目录】\n{state.wiki.index_markdown()}")
     return [
         {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": "\n\n".join(parts) + "\n\n请输出隐式备团结果。"},
+        {"role": "user", "content": "\n\n".join(parts) + user_tail},
     ]
 
 
@@ -212,6 +321,9 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
         parts.append(f"【战役场景】\n{state.scenario.strip()}")
     if state.summary.strip():
         parts.append(f"【剧情摘要】\n{state.summary.strip()}")
+    mem_ctx = build_character_memory_context(state, card.name, max_chars=700)
+    if mem_ctx:
+        parts.append(mem_ctx)
     others = _characters_brief(state, exclude=card.name)
     if others:
         parts.append(f"【其他角色（他们不是你）】\n{others}")
@@ -219,7 +331,8 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
     if examples:
         parts.append(f"【发言示例】\n{examples}")
 
-    user_content = _history_text(_recent_messages(state))
+    filtered_history = filter_messages_for_character(_recent_messages(state), card.name, state=state)
+    user_content = _history_text(filtered_history)
     if card.depth_prompt.strip():
         user_content += f"\n\n【{card.name} 角色注】{_substitute(card.depth_prompt.strip(), card.name, user_name)}"
     if card.post_history_instructions.strip():
@@ -237,9 +350,11 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
 
 
 def build_summary_messages(existing_summary: str, messages: List[ChatMessage]) -> List[dict]:
-    """组装滚动剧情摘要折叠的 messages。"""
+    """组装滚动剧情摘要折叠的 messages（跳过 OOC/场外修正消息）。"""
     lines = []
     for msg in messages:
+        if msg.meta.get("ooc") is True:
+            continue
         if msg.kind == "system":
             lines.append(f"【系统】{msg.content}")
         else:

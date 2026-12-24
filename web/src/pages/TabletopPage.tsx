@@ -1,6 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import type { ChatMessage, CheckResult, GateMode, SpeakerStrategy } from '../api/types'
+import {
+  askTerminalAssistant,
+  createTerminalTodo,
+  deleteTerminalTodo,
+  getSessionTerminal,
+  patchSessionClock,
+  updateTerminalTodo,
+} from '../api/client'
+import type {
+  ChatMessage,
+  CheckResult,
+  GateMode,
+  SpeakerStrategy,
+  TerminalDashboard,
+} from '../api/types'
 import { CheckCard } from '../components/CheckCard'
 import { Markdown } from '../components/Markdown'
 import { SheetView } from '../components/SheetEditor'
@@ -57,10 +71,19 @@ export default function TabletopPage() {
 
   const [input, setInput] = useState('')
   const [oocMode, setOocMode] = useState(false)
-  const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary' | 'inspector'>('sheet')
+  const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary' | 'terminal' | 'inspector'>('sheet')
   const [wikiOpen, setWikiOpen] = useState(false)
   const [mobileSideOpen, setMobileSideOpen] = useState(false)
   const [customDice, setCustomDice] = useState('1d20+3')
+
+  // 个人终端面板状态（FEAT-002 / FEAT-003 / ENH-001）
+  const [terminal, setTerminal] = useState<TerminalDashboard | null>(null)
+  const [terminalLoading, setTerminalLoading] = useState(false)
+  const [terminalErr, setTerminalErr] = useState<string | null>(null)
+  const [newTodoTitle, setNewTodoTitle] = useState('')
+  const [askInput, setAskInput] = useState('')
+  const [asking, setAsking] = useState(false)
+  const [expandedAssetIds, setExpandedAssetIds] = useState<Record<string, boolean>>({})
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const autoStartedRef = useRef<string | null>(null)
@@ -101,6 +124,92 @@ export default function TabletopPage() {
       loadInspector()
     }
   }, [sideTab, state?.session_id, state?.round, messages.length, loadInspector])
+
+  const loadTerminal = useCallback(async () => {
+    if (!state?.session_id) return
+    setTerminalLoading(true)
+    setTerminalErr(null)
+    try {
+      const data = await getSessionTerminal(state.session_id)
+      setTerminal(data)
+    } catch (err) {
+      setTerminalErr(err instanceof Error ? err.message : '读取个人终端失败')
+    } finally {
+      setTerminalLoading(false)
+    }
+  }, [state?.session_id])
+
+  useEffect(() => {
+    if (sideTab === 'terminal' && state?.session_id) {
+      loadTerminal()
+    }
+  }, [sideTab, state?.session_id, state?.round, messages.length, loadTerminal])
+
+  const handleAdvanceClock = async (minutes: number) => {
+    if (!state?.session_id) return
+    setTerminalErr(null)
+    try {
+      await patchSessionClock(state.session_id, { advance_minutes: minutes })
+      await loadTerminal()
+    } catch (err) {
+      setTerminalErr(err instanceof Error ? err.message : '推进游戏时钟失败')
+    }
+  }
+
+  const handleAddTodo = async () => {
+    const title = newTodoTitle.trim()
+    if (!state?.session_id || !title) return
+    setTerminalErr(null)
+    try {
+      await createTerminalTodo(state.session_id, { title })
+      setNewTodoTitle('')
+      await loadTerminal()
+    } catch (err) {
+      setTerminalErr(err instanceof Error ? err.message : '新增待办失败')
+    }
+  }
+
+  const handleToggleTodo = async (todoId: string, done: boolean) => {
+    if (!state?.session_id) return
+    setTerminalErr(null)
+    try {
+      await updateTerminalTodo(state.session_id, todoId, { done })
+      await loadTerminal()
+    } catch (err) {
+      setTerminalErr(err instanceof Error ? err.message : '更新待办状态失败')
+    }
+  }
+
+  const handleDeleteTodo = async (todoId: string) => {
+    if (!state?.session_id) return
+    setTerminalErr(null)
+    try {
+      await deleteTerminalTodo(state.session_id, todoId)
+      await loadTerminal()
+    } catch (err) {
+      setTerminalErr(err instanceof Error ? err.message : '删除待办失败')
+    }
+  }
+
+  const handleAskTerminal = async () => {
+    const q = askInput.trim()
+    if (!state?.session_id || !q || asking) return
+    setAsking(true)
+    setTerminalErr(null)
+    try {
+      await askTerminalAssistant(state.session_id, q)
+      setAskInput('')
+      await loadTerminal()
+    } catch (err) {
+      setTerminalErr(err instanceof Error ? err.message : '智能助理查询失败')
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  const toggleAssetHistory = (assetId: string) => {
+    setExpandedAssetIds((prev) => ({ ...prev, [assetId]: !prev[assetId] }))
+  }
 
   const handleSend = () => {
     const text = input.trim()
@@ -592,10 +701,11 @@ export default function TabletopPage() {
 
       {/* 右侧角色 / 队伍 / 摘要侧栏 + 自由骰盘 */}
       <aside className={`tabletop-side${mobileSideOpen ? ' mobile-open' : ''}`}>
-        <div className="tabs">
+        <div className="tabs" style={{ overflowX: 'auto' }}>
           <button
             type="button"
             className={`tab-btn${sideTab === 'sheet' ? ' active' : ''}`}
+            style={{ padding: '9px 8px', fontSize: 11.5, whiteSpace: 'nowrap' }}
             onClick={() => setSideTab('sheet')}
           >
             角色卡
@@ -603,20 +713,31 @@ export default function TabletopPage() {
           <button
             type="button"
             className={`tab-btn${sideTab === 'party' ? ' active' : ''}`}
+            style={{ padding: '9px 8px', fontSize: 11.5, whiteSpace: 'nowrap' }}
             onClick={() => setSideTab('party')}
           >
-            队伍（{companions.length}）
+            队伍({companions.length})
           </button>
           <button
             type="button"
             className={`tab-btn${sideTab === 'summary' ? ' active' : ''}`}
+            style={{ padding: '9px 8px', fontSize: 11.5, whiteSpace: 'nowrap' }}
             onClick={() => setSideTab('summary')}
           >
             摘要
           </button>
           <button
             type="button"
+            className={`tab-btn${sideTab === 'terminal' ? ' active' : ''}`}
+            style={{ padding: '9px 8px', fontSize: 11.5, whiteSpace: 'nowrap' }}
+            onClick={() => setSideTab('terminal')}
+          >
+            终端
+          </button>
+          <button
+            type="button"
             className={`tab-btn${sideTab === 'inspector' ? ' active' : ''}`}
+            style={{ padding: '9px 8px', fontSize: 11.5, whiteSpace: 'nowrap' }}
             onClick={() => setSideTab('inspector')}
           >
             检视
@@ -789,6 +910,420 @@ export default function TabletopPage() {
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>
                   {state.scenario || '无'}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {sideTab === 'terminal' && (
+            <div className="stack" style={{ fontSize: 12, gap: 12 }}>
+              {terminalErr && (
+                <div className="alert alert-error" style={{ padding: '6px 8px', fontSize: 11.5 }}>
+                  <span>{terminalErr}</span>
+                </div>
+              )}
+
+              {/* 统一游戏时钟 */}
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <strong style={{ fontSize: 12.5 }}>🕒 统一游戏时钟</strong>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    disabled={terminalLoading}
+                    onClick={() => loadTerminal()}
+                  >
+                    {terminalLoading ? '刷新中' : '刷新'}
+                  </button>
+                </div>
+
+                {terminal?.game_clock ? (
+                  <>
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'rgba(252,61,33,0.08)',
+                        border: '1px solid rgba(252,61,33,0.25)',
+                      }}
+                    >
+                      <div className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: '#fff' }}>
+                        {terminal.game_clock.formatted}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        第 {terminal.game_clock.day_index} 天 · {terminal.game_clock.date} {terminal.game_clock.time}
+                        （默认步进 {terminal.game_clock.default_turn_minutes} 分钟）
+                      </div>
+                    </div>
+
+                    <div className="row-wrap" style={{ gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => handleAdvanceClock(15)}
+                      >
+                        +15分钟
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => handleAdvanceClock(60)}
+                      >
+                        +1小时
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => handleAdvanceClock(480)}
+                      >
+                        +8小时
+                      </button>
+                    </div>
+
+                    {(terminal.appointments ?? []).length > 0 && (
+                      <div className="stack" style={{ gap: 4, marginTop: 4 }}>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
+                          预约日程（{terminal.appointments.length}）
+                        </div>
+                        {terminal.appointments.map((apt) => (
+                          <div
+                            key={apt.id}
+                            style={{
+                              padding: '5px 7px',
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'rgba(255,255,255,0.03)',
+                              borderLeft: `2px solid ${
+                                apt.status === 'due'
+                                  ? '#f59e0b'
+                                  : apt.status === 'completed'
+                                    ? '#10b981'
+                                    : apt.status === 'missed'
+                                      ? '#ef4444'
+                                      : 'var(--accent)'
+                              }`,
+                            }}
+                          >
+                            <div className="row" style={{ justifyContent: 'space-between', gap: 4 }}>
+                              <strong style={{ fontSize: 11.5 }}>{apt.title}</strong>
+                              <span className="badge" style={{ fontSize: 9.5, padding: '0 4px' }}>
+                                {apt.status === 'due'
+                                  ? '已到期'
+                                  : apt.status === 'completed'
+                                    ? '已完成'
+                                    : apt.status === 'missed'
+                                      ? '已错过'
+                                      : apt.status === 'cancelled'
+                                        ? '已取消'
+                                        : '待办'}
+                              </span>
+                            </div>
+                            <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                              第 {Math.floor(apt.due_minute / 1440) + 1} 天{' '}
+                              {String(Math.floor((apt.due_minute % 1440) / 60)).padStart(2, '0')}:
+                              {String(apt.due_minute % 60).padStart(2, '0')}
+                              {apt.location ? ` · ${apt.location}` : ''}
+                              {apt.counterparty ? ` · ${apt.counterparty}` : ''}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {(terminal.projects ?? []).length > 0 && (
+                      <div className="stack" style={{ gap: 5, marginTop: 4 }}>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
+                          长期工程（{terminal.projects.length}）
+                        </div>
+                        {terminal.projects.map((proj) => {
+                          const req = Math.max(1, proj.required_minutes)
+                          const pct = Math.max(0, Math.min(100, Math.round((proj.elapsed_minutes / req) * 100)))
+                          return (
+                            <div
+                              key={proj.id}
+                              style={{
+                                padding: '5px 7px',
+                                borderRadius: 'var(--radius-sm)',
+                                background: 'rgba(255,255,255,0.03)',
+                              }}
+                              className="stack"
+                            >
+                              <div className="row" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
+                                <strong>{proj.title}</strong>
+                                <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                                  {proj.elapsed_minutes}/{proj.required_minutes}m ({pct}%)
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  height: 5,
+                                  borderRadius: 3,
+                                  background: 'rgba(255,255,255,0.08)',
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    width: `${pct}%`,
+                                    height: '100%',
+                                    background: proj.status === 'completed' ? '#10b981' : 'var(--accent)',
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="field-hint">{terminalLoading ? '加载时钟中...' : '暂无时钟数据。'}</div>
+                )}
+              </div>
+
+              {/* 待办清单 */}
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <strong style={{ fontSize: 12.5 }}>
+                  ☑ 待办清单（{(terminal?.todos ?? []).filter((t) => !t.done).length}）
+                </strong>
+                <div className="row" style={{ gap: 4 }}>
+                  <input
+                    className="input input-sm"
+                    style={{ flex: 1 }}
+                    value={newTodoTitle}
+                    onChange={(e) => setNewTodoTitle(e.target.value)}
+                    placeholder="快速新增待办..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleAddTodo()
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={!newTodoTitle.trim()}
+                    onClick={handleAddTodo}
+                  >
+                    添加
+                  </button>
+                </div>
+                {(terminal?.todos ?? []).length === 0 ? (
+                  <div className="field-hint">暂无待办事项。</div>
+                ) : (
+                  <div className="stack" style={{ gap: 4 }}>
+                    {(terminal?.todos ?? []).map((todo) => (
+                      <div
+                        key={todo.id}
+                        className="row"
+                        style={{
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '4px 6px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'rgba(255,255,255,0.03)',
+                          opacity: todo.done ? 0.6 : 1,
+                        }}
+                      >
+                        <label
+                          className="checkbox-row"
+                          style={{ flex: 1, minWidth: 0, cursor: 'pointer', fontSize: 11.5 }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={todo.done}
+                            onChange={(e) => handleToggleTodo(todo.id, e.target.checked)}
+                          />
+                          <span
+                            style={{
+                              textDecoration: todo.done ? 'line-through' : 'none',
+                              wordBreak: 'break-word',
+                            }}
+                          >
+                            {todo.title}
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          style={{ padding: '0 4px', fontSize: 11 }}
+                          onClick={() => handleDeleteTodo(todo.id)}
+                          title="删除待办"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 重要资产台账 */}
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <strong style={{ fontSize: 12.5 }}>
+                  🏷 重要资产台账（{(terminal?.assets ?? []).length}）
+                </strong>
+                {(terminal?.assets ?? []).length === 0 ? (
+                  <div className="field-hint">当前暂无登记编号的重要资产（AST-xxxx）。</div>
+                ) : (
+                  <div className="stack" style={{ gap: 6 }}>
+                    {(terminal?.assets ?? []).map((asset) => {
+                      const expanded = Boolean(expandedAssetIds[asset.asset_id])
+                      const modEntries = Object.entries(asset.modifiers ?? {})
+                      return (
+                        <div
+                          key={asset.asset_id}
+                          style={{
+                            padding: '6px 8px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'rgba(255,255,255,0.03)',
+                          }}
+                          className="stack"
+                        >
+                          <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 4 }}>
+                            <div className="row" style={{ gap: 4 }}>
+                              <span className="badge badge-accent mono" style={{ fontSize: 10, padding: '0 5px' }}>
+                                {asset.asset_id}
+                              </span>
+                              <strong style={{ fontSize: 12 }}>{asset.name}</strong>
+                            </div>
+                            <span
+                              className={`badge ${asset.equipped ? 'badge-success' : ''}`}
+                              style={{ fontSize: 9.5, padding: '0 4px' }}
+                            >
+                              {asset.equipped ? '已装备' : asset.status}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                            归属：{asset.owner || '未指定'} · 位置：{asset.location || '随身'} · 状态：{asset.status}
+                          </div>
+                          {modEntries.length > 0 && (
+                            <div className="row-wrap" style={{ gap: 4 }}>
+                              {modEntries.map(([k, v]) => (
+                                <span key={k} className="badge mono" style={{ fontSize: 10, padding: '0 4px' }}>
+                                  {k} {v >= 0 ? `+${v}` : v}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {(asset.history ?? []).length > 0 && (
+                            <div>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                style={{ padding: '0 4px', fontSize: 10.5 }}
+                                onClick={() => toggleAssetHistory(asset.asset_id)}
+                              >
+                                {expanded ? '▾ 收起变更历史' : `▸ 变更历史（${asset.history.length}）`}
+                              </button>
+                              {expanded && (
+                                <div className="stack" style={{ gap: 3, marginTop: 4 }}>
+                                  {asset.history.map((h, idx) => (
+                                    <div
+                                      key={idx}
+                                      style={{
+                                        fontSize: 10.5,
+                                        color: 'var(--text-muted)',
+                                        paddingLeft: 6,
+                                        borderLeft: '2px solid rgba(255,255,255,0.12)',
+                                      }}
+                                    >
+                                      R{h.round} [{h.field}] {h.old_value ? `${h.old_value} → ` : ''}
+                                      {h.new_value}
+                                      {h.reason ? `（${h.reason}）` : ''}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 智能助理问答 */}
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+                className="stack"
+              >
+                <div>
+                  <strong style={{ fontSize: 12.5 }}>🤖 智能助理问答</strong>
+                  <div className="field-hint" style={{ fontSize: 10.5, marginTop: 2 }}>
+                    不消耗回合，仅读取本人已知与公开信息
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 4 }}>
+                  <input
+                    className="input input-sm"
+                    style={{ flex: 1 }}
+                    value={askInput}
+                    onChange={(e) => setAskInput(e.target.value)}
+                    placeholder="询问当前时间、线索、装备或待办..."
+                    disabled={asking}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleAskTerminal()
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={asking || !askInput.trim()}
+                    onClick={handleAskTerminal}
+                  >
+                    {asking ? '...' : '提问'}
+                  </button>
+                </div>
+                {(terminal?.assistant_history ?? []).length > 0 && (
+                  <div className="stack" style={{ gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+                    {[...(terminal?.assistant_history ?? [])].reverse().map((turn) => (
+                      <div
+                        key={turn.id}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'rgba(255,255,255,0.03)',
+                          fontSize: 11.5,
+                        }}
+                        className="stack"
+                      >
+                        <div style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>
+                          问：{turn.question}
+                        </div>
+                        <div style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap' }}>
+                          {turn.answer}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

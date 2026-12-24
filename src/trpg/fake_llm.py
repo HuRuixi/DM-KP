@@ -87,6 +87,22 @@ class FakeLLMClient:
         is_dnd = "龙与地下城" in system_text or "dnd5e" in system_text.lower()
         is_cpred = "赛博朋克" in system_text or "cpred" in system_text.lower()
 
+        # 只读场外（OOC）规则/状态咨询：不推进剧情、全部状态变更留空
+        if "只读场外（OOC）规则或状态咨询" in system_text:
+            narration = "（场外说明）当前规则与状态均以左侧角色表、统一游戏时钟与世界规则为准；本次咨询不消耗回合与时间，不会改动任何状态。"
+            payload = {
+                "state_changes": [],
+                "sheet_changes": [],
+                "check_requests": [],
+                "suggested_actions": [],
+                "scene": {},
+                "adversary_updates": [],
+                "asset_updates": [],
+                "time_advance_minutes": None,
+                "wiki_notes": "",
+            }
+            return f"{narration}\n{_STATE_MARKER}\n{json.dumps(payload, ensure_ascii=False)}"
+
         # 判断是否刚收到检定结果（后续演绎）
         recent_tail = user_text[-350:]
         after_check = any(tag in recent_tail for tag in ("检定结果", "理智检定", "→ 成功", "→ 失败", "→ 大成功", "→ 大失败"))
@@ -204,6 +220,34 @@ class FakeLLMClient:
         snippet = user_text.strip().replace("\n", " ")[:120]
         return f"【前情提要】一行人在阴沉的环境中持续探索并发现若干异常线索。近期片段：{snippet}……"
 
+    def _build_readjudication_response(self, messages: List[Dict[str, str]]) -> str:
+        """为自动重裁节点返回使用合法规范技能/属性的检定 JSON。"""
+        combined = _extract_system(messages) + "\n" + _extract_last_user(messages)
+        actor_m = re.search(r"角色[：:]\s*([^\s｜|,，\n]+)", combined)
+        actor = actor_m.group(1).strip() if actor_m else "调查员"
+        is_coc = "克苏鲁" in combined or "coc7" in combined.lower() or "侦查" in combined
+        is_dnd = "龙与地下城" in combined or "dnd5e" in combined.lower() or "察觉" in combined
+        is_cpred = "赛博朋克" in combined or "cpred" in combined.lower() or "感知" in combined
+        if is_coc and "侦查" in combined:
+            req = {"actor": actor, "kind": "skill", "target": "侦查", "difficulty": "regular", "reason": "重裁后改用规范技能检定"}
+        elif is_dnd and "察觉" in combined:
+            req = {"actor": actor, "kind": "skill", "target": "察觉", "dc": 12, "reason": "重裁后改用规范技能检定"}
+        elif is_cpred and "感知" in combined:
+            req = {"actor": actor, "kind": "skill", "target": "感知", "dc": 13, "reason": "重裁后改用规范技能检定"}
+        elif "INT" in combined:
+            req = {"actor": actor, "kind": "attribute", "target": "INT", "dc": 12, "reason": "重裁后改用规范属性检定"}
+        else:
+            req = {"actor": actor, "kind": "custom", "target": "观察", "dc": 12, "reason": "重裁后改用通用检定"}
+        payload = {"check_requests": [req]}
+        return f"已按规范技能重新裁定检定。\n{_STATE_MARKER}\n{json.dumps(payload, ensure_ascii=False)}"
+
+    def _build_terminal_assistant_response(self, messages: List[Dict[str, str]]) -> str:
+        """为个人终端智能助理返回简洁非剧透的只读回答。"""
+        user_text = _extract_last_user(messages)
+        time_m = re.search(r"当前游戏时间[：:]\s*([^\n]+)", user_text)
+        time_hint = time_m.group(1).strip() if time_m else "当前时段"
+        return f"个人终端只读查询：当前游戏时间为 {time_hint}；已汇总你当前可见的待办、日程、工程与资产台账（不包含任何私密信息）。"
+
     # -------------------- 公共接口 --------------------
     def chat_completion(
         self,
@@ -214,7 +258,14 @@ class FakeLLMClient:
     ) -> str:
         system_text = _extract_system(messages)
         user_text = _extract_last_user(messages)
+        combined = system_text + "\n" + user_text
 
+        if "随身个人终端" in system_text:
+            self.calls.append("terminal_assistant")
+            return self._build_terminal_assistant_response(messages)
+        if "【检定自动重新裁定】" in system_text:
+            self.calls.append("readjudicate")
+            return self._build_readjudication_response(messages)
         if _is_summary_prompt(system_text, user_text):
             self.calls.append("summary")
             return self._build_summary_response(messages)
@@ -273,12 +324,21 @@ class FakeLLMClient:
             )
 
         if cls_name == "CampaignPrep":
-            return model_class(
-                outline=(
+            combined_prep = _extract_system(messages) + "\n" + user_text
+            if "开放世界局势" in combined_prep or "开放世界" in combined_prep or "沙盒" in combined_prep:
+                outline_text = (
+                    "【开放世界局势简报】当前处于自由沙盒模式，不强制预设起承转合剧本。\n"
+                    "【活跃势力态势】核心现场的异常波动与多方势力的试探正在同步发酵，等待玩家介入。\n"
+                    "【自由探索切口】可按意愿调查异常线索、接触相关势力、推进日程委托或休整筹备。"
+                )
+            else:
+                outline_text = (
                     "【第一幕·引入】主角在异常征兆下切入现场，收集初始线索并确认危险源头。\n"
                     "【第二幕·升级】线索指向幕后势力与隐藏代价，遭遇阻拦或理智/伤势考验。\n"
                     "【第三幕·收束】抵达核心地点做出抉择：硬闯、谈判或智取化解危机。"
-                ),
+                )
+            return model_class(
+                outline=outline_text,
                 key_wiki_pages=[],
                 adversary_clocks=[
                     {

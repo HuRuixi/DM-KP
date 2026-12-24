@@ -1,10 +1,12 @@
 """克苏鲁的呼唤 7e（精简）规则集：百分骰技能、奖惩骰、理智检定与疯狂提示。"""
 
+import difflib
 import random
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
+from ..assets import compute_equipment_modifiers, format_modifier_breakdown
 from ..dice import eval_value_expr, max_value_expr, roll, roll_d100_bonus_penalty
-from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange
+from ..models import CharacterSheet, CheckRequest, CheckResult, Resource, SheetChange, TrackedAsset
 from .base import Ruleset, _ensure_condition, _find_key_case_insensitive, apply_generic_change
 
 # 常用中文技能及基础值（原创精简表）
@@ -48,47 +50,155 @@ _ATTR_ALIAS: Dict[str, str] = {
 
 # 常用技能同义词映射（防幻觉自动纠偏）
 _COC_SKILL_ALIASES: Dict[str, str] = {
+    # 侦查
+    "侦察": "侦查",
+    "勘察": "侦查",
+    "勘查": "侦查",
+    "探查": "侦查",
+    "警戒": "侦查",
+    "盯梢": "侦查",
+    "巡查": "侦查",
     "观察": "侦查",
     "调查": "侦查",
     "搜索": "侦查",
     "察觉": "侦查",
     "搜查": "侦查",
+    "搜寻": "侦查",
+    "环顾": "侦查",
+    "扫视": "侦查",
+    # 聆听
+    "耳力": "聆听",
+    "窃听": "聆听",
     "听觉": "聆听",
     "倾听": "聆听",
     "偷听": "聆听",
+    # 锁匠
     "开锁": "锁匠",
     "撬锁": "锁匠",
+    "开锁术": "锁匠",
+    # 医学 / 急救
     "医术": "医学",
+    "外科": "医学",
+    "验尸": "医学",
+    "法医": "医学",
     "治疗": "急救",
     "包扎": "急救",
+    "止血": "急救",
+    "抢救": "急救",
+    "医疗": "急救",
+    # 斗殴
     "格斗": "斗殴",
     "肉搏": "斗殴",
     "徒手": "斗殴",
+    "拳头": "斗殴",
+    "拳击": "斗殴",
+    "近战": "斗殴",
+    "匕首": "斗殴",
+    "短刀": "斗殴",
+    "棍棒": "斗殴",
+    "冷兵器": "斗殴",
+    # 说服 / 话术
     "交涉": "说服",
     "游说": "说服",
     "劝说": "说服",
     "谈判": "说服",
+    "胁迫": "说服",
+    "威胁": "说服",
+    "威吓": "说服",
+    "恐吓": "说服",
     "骗术": "话术",
     "欺骗": "话术",
     "欺瞒": "话术",
+    "套话": "话术",
+    "忽悠": "话术",
+    "诈唬": "话术",
+    # 潜行 / 闪避
+    "匿踪": "潜行",
+    "隐蔽": "潜行",
+    "猫步": "潜行",
     "隐匿": "潜行",
     "潜伏": "潜行",
     "跟踪": "潜行",
+    "尾随": "潜行",
+    "躲闪": "闪避",
+    "躲避": "闪避",
+    "招架": "闪避",
+    "翻滚": "闪避",
+    "规避": "闪避",
+    "闪躲": "闪避",
+    # 射击
     "枪械": "射击",
     "手枪": "射击",
     "步枪": "射击",
+    "长步枪": "射击",
+    "突击步枪": "射击",
+    "狙击": "射击",
+    "狙击枪": "射击",
+    "霰弹枪": "射击",
+    "散弹枪": "射击",
+    "左轮": "射击",
+    "冲锋枪": "射击",
     "开枪": "射击",
+    "点射": "射击",
+    "弓": "射击",
+    "弩": "射击",
+    # 其余常用技能
     "图书馆": "图书馆使用",
     "查资料": "图书馆使用",
     "检索": "图书馆使用",
     "心理": "心理学",
     "洞察": "心理学",
     "读心": "心理学",
+    "察言观色": "心理学",
     "开车": "驾驶",
+    "飙车": "驾驶",
     "神秘": "神秘学",
     "神话": "克苏鲁神话",
     "历史学": "历史",
     "自然": "博物学",
+}
+
+# 武器/攻击目标 -> 规范战斗技能
+_COC_WEAPON_ALIASES: Dict[str, str] = {
+    "匕首": "斗殴",
+    "短刀": "斗殴",
+    "小刀": "斗殴",
+    "武士刀": "斗殴",
+    "长刀": "斗殴",
+    "斧": "斗殴",
+    "撬棍": "斗殴",
+    "棍棒": "斗殴",
+    "球棒": "斗殴",
+    "铁棍": "斗殴",
+    "拳头": "斗殴",
+    "徒手": "斗殴",
+    "斗殴": "斗殴",
+    "格斗": "斗殴",
+    "肉搏": "斗殴",
+    "拳击": "斗殴",
+    "踢": "斗殴",
+    "近战": "斗殴",
+    "冷兵器": "斗殴",
+    "步枪": "射击",
+    "突击步枪": "射击",
+    "狙击枪": "射击",
+    "狙击步枪": "射击",
+    "长步枪": "射击",
+    "卡宾枪": "射击",
+    "猎枪": "射击",
+    "手枪": "射击",
+    "重型手枪": "射击",
+    "左轮": "射击",
+    "霰弹枪": "射击",
+    "散弹枪": "射击",
+    "冲锋枪": "射击",
+    "机枪": "射击",
+    "弓": "射击",
+    "弩": "射击",
+    "射击": "射击",
+    "枪械": "射击",
+    "开枪": "射击",
+    "点射": "射击",
 }
 
 _DIFFICULTY_LABEL = {
@@ -174,6 +284,29 @@ class CoC7Ruleset(Ruleset):
             derived={"MOV": mov, "体格": build},
         )
 
+    def resolve_weapon_skill(
+        self,
+        target: str,
+        sheet: Optional[CharacterSheet] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """将武器/攻击目标解析为 CoC7 斗殴或射击。"""
+        cleaned = (target or "").strip()
+        if not cleaned:
+            return None, None
+        if cleaned in ("斗殴", "射击"):
+            return cleaned, "exact"
+        cleaned_l = cleaned.lower()
+        for alias_k, canonical in _COC_WEAPON_ALIASES.items():
+            if alias_k.lower() == cleaned_l:
+                return canonical, "alias"
+        for alias_k in sorted(_COC_WEAPON_ALIASES.keys(), key=len, reverse=True):
+            if len(alias_k) >= 2 and alias_k.lower() in cleaned_l:
+                return _COC_WEAPON_ALIASES[alias_k], "fuzzy"
+        matches = difflib.get_close_matches(cleaned, list(_COC_WEAPON_ALIASES.keys()), n=1, cutoff=0.6)
+        if matches:
+            return _COC_WEAPON_ALIASES[matches[0]], "fuzzy"
+        return None, None
+
     # -------------------- 检定结算 --------------------
     def _lookup_target(self, req: CheckRequest, sheet: Optional[CharacterSheet]) -> int:
         """解析基础目标值（优先技能，其次属性/资源，否则回退 dc 或默认 50）。"""
@@ -189,10 +322,20 @@ class CoC7Ruleset(Ruleset):
             return req.dc if req.dc is not None else 50
 
         target_name = req.target.strip()
+        if req.kind == "attack" and target_name:
+            w_skill, _ = self.resolve_weapon_skill(target_name, sheet)
+            if w_skill:
+                target_name = w_skill
+
         if sheet is not None and target_name:
             sk = _find_key_case_insensitive(sheet.skills, target_name)
             if sk is not None:
                 return sheet.skills[sk]
+            canon_sk, _ = self.resolve_canonical_skill(target_name, sheet)
+            if canon_sk is not None:
+                sk2 = _find_key_case_insensitive(sheet.skills, canon_sk)
+                if sk2 is not None:
+                    return sheet.skills[sk2]
             alias = _ATTR_ALIAS.get(target_name, target_name)
             ak = _find_key_case_insensitive(sheet.attributes, alias)
             if ak is not None:
@@ -230,14 +373,27 @@ class CoC7Ruleset(Ruleset):
         req: CheckRequest,
         sheet: Optional[CharacterSheet],
         rng: Optional[random.Random] = None,
+        assets: Optional[List[TrackedAsset]] = None,
+        scene_location: str = "",
     ) -> CheckResult:
         rng = rng or random.Random()
+
+        resolved_target = ""
+        if req.kind == "attack" and req.target:
+            resolved_target = self.resolve_weapon_skill(req.target, sheet)[0] or ""
+        elif req.kind == "skill" and req.target:
+            resolved_target = self.resolve_canonical_skill(req.target, sheet)[0] or ""
 
         # 伤害骰直接掷表达式
         if req.kind == "damage":
             expr = req.dice or "1d4"
             total, detail = roll(expr, rng=rng)
-            total += req.modifier
+            equip_bonus, breakdown = compute_equipment_modifiers(
+                req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+            )
+            total += req.modifier + equip_bonus
+            mod_text = f"{req.modifier:+d}" if req.modifier else ""
+            equip_note = format_modifier_breakdown(breakdown)
             return CheckResult(
                 request=req,
                 rolls=[total],
@@ -245,7 +401,8 @@ class CoC7Ruleset(Ruleset):
                 target_value=None,
                 outcome="success",
                 success=True,
-                detail=f"{req.actor} 伤害掷骰：{detail}{f'{req.modifier:+d}' if req.modifier else ''}（总计 {total}）",
+                detail=f"{req.actor} 伤害掷骰：{detail}{mod_text}（总计 {total}）{equip_note}",
+                modifier_breakdown=breakdown,
             )
 
         # 自定义骰
@@ -263,7 +420,13 @@ class CoC7Ruleset(Ruleset):
                 detail=f"{req.actor} 掷骰：{detail}{f'{req.modifier:+d}' if req.modifier else ''}",
             )
 
-        base_target = max(1, min(99, self._lookup_target(req, sheet) + req.modifier))
+        equip_bonus, breakdown = (0, [])
+        if req.kind != "sanity":
+            equip_bonus, breakdown = compute_equipment_modifiers(
+                req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+            )
+
+        base_target = max(1, min(99, self._lookup_target(req, sheet) + req.modifier + equip_bonus))
         bonus = 1 if req.advantage in ("bonus", "advantage") else 0
         penalty = 1 if req.advantage in ("penalty", "disadvantage") else 0
         rolled, candidates, roll_detail = roll_d100_bonus_penalty(bonus=bonus, penalty=penalty, rng=rng)
@@ -325,9 +488,10 @@ class CoC7Ruleset(Ruleset):
         }[outcome]
         diff_label = _DIFFICULTY_LABEL.get(req.difficulty, "常规")
         target_name = req.target or ("幸运" if req.kind == "luck" else "检定")
+        equip_note = format_modifier_breakdown(breakdown)
         detail = (
             f"{req.actor} {target_name}（{diff_label}，目标 {threshold}）："
-            f"{roll_detail} → {outcome_label}"
+            f"{roll_detail} → {outcome_label}{equip_note}"
         )
         return CheckResult(
             request=req,
@@ -337,6 +501,7 @@ class CoC7Ruleset(Ruleset):
             outcome=outcome,
             success=success,
             detail=detail,
+            modifier_breakdown=breakdown,
         )
 
     # -------------------- 数值变更 --------------------
