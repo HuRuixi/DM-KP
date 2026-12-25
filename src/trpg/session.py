@@ -38,6 +38,7 @@ from .pipeline import (
 )
 from .prompts import _substitute, build_prep_messages, build_summary_messages
 from .rules import get_ruleset
+from .state_policy import tracked_keys, variable_error, write_variable
 from .world_clock import advance_game_clock, infer_turn_minutes
 
 
@@ -65,6 +66,13 @@ def build_wiki_seed_text(
     if persona.description.strip():
         parts.append(f"【玩家角色 {persona.name}】\n{persona.description.strip()}")
     return "\n\n".join(parts)
+
+
+def save_turn_snapshot(state: SessionState) -> None:
+    """手动修改与回合共用撤销栈。"""
+    snap = {"message_count": len(state.messages),
+            "state_json": state.model_dump_json(exclude={"turn_snapshots"})}
+    state.turn_snapshots = [*state.turn_snapshots, snap][-TRPGSession.MAX_TURN_SNAPSHOTS:]
 
 
 class TRPGSession:
@@ -154,13 +162,7 @@ class TRPGSession:
     # -------------------- 撤销快照 --------------------
     def _save_snapshot(self) -> None:
         """保存当前状态快照（不含 turn_snapshots 防止指数膨胀）。"""
-        snap = {
-            "message_count": len(self.state.messages),
-            "state_json": self.state.model_dump_json(exclude={"turn_snapshots"}),
-        }
-        self.state.turn_snapshots.append(snap)
-        if len(self.state.turn_snapshots) > self.MAX_TURN_SNAPSHOTS:
-            self.state.turn_snapshots = self.state.turn_snapshots[-self.MAX_TURN_SNAPSHOTS :]
+        save_turn_snapshot(self.state)
 
     def undo_last_turn(self) -> bool:
         """撤销最近一步：恢复 turn_snapshots 末尾快照并弹出。"""
@@ -173,6 +175,7 @@ class TRPGSession:
         kept_messages = list(self.state.messages[: max(0, msg_count)])
 
         restored = SessionState(**json.loads(snap["state_json"]))
+        restored.asset_seq = max(self.state.asset_seq, restored.asset_seq)
         # 原地更新 self.state 保证外部持有的引用一致
         for field_name in SessionState.model_fields:
             if field_name in ("messages", "wiki", "turn_snapshots"):
@@ -206,17 +209,11 @@ class TRPGSession:
         """把状态补丁确定性写入 variables：field==variable 时写 variables[target]，
         其余写 variables[field][target]。返回已应用项的描述列表。"""
         applied: List[str] = []
+        names = tracked_keys(self.state)
         for change in patch.state_changes:
-            if not change.target.strip() or not change.field.strip():
+            if variable_error(self.state.variables, change, names):
                 continue
-            if change.field == "variable":
-                self.state.variables[change.target] = change.value
-            else:
-                slot = self.state.variables.setdefault(change.field, {})
-                if not isinstance(slot, dict):
-                    slot = {}
-                    self.state.variables[change.field] = slot
-                slot[change.target] = change.value
+            write_variable(self.state.variables, change, self.state.round)
             applied.append(f"{change.target}.{change.field}={change.value}")
         return applied
 
@@ -273,7 +270,8 @@ class TRPGSession:
     def _apply_dm_patch(self, patch: SessionPatch) -> List[ChatMessage]:
         """应用 DM 旁白与状态补丁（非流式封装路径使用）。"""
         msgs = [self._append("DM", "dm", patch.narration)]
-        msgs += self._apply_patch_meta(patch)
+        _, _, notes = self._validate_and_apply_patch(patch)
+        msgs += notes
         return msgs
 
     # -------------------- 检定结算 --------------------
@@ -284,7 +282,12 @@ class TRPGSession:
         try:
             params = inspect.signature(ruleset.resolve).parameters
             if "assets" in params:
-                kwargs["assets"] = self.state.assets
+                from .asset_identity import owner_binding
+                try:
+                    _, ref = owner_binding(self.state, req.actor or (sheet.name if sheet else ""))
+                    kwargs["assets"] = [a for a in self.state.assets if (a.holder_ref or a.owner_ref) in ("", ref)]
+                except ValueError:
+                    kwargs["assets"] = []
             if "scene_location" in params:
                 kwargs["scene_location"] = self.state.scene.location
         except (TypeError, ValueError):

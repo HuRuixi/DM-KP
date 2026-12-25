@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from writing_assistant import AdversaryUpdate, DeepSeekClient
 
 from .models import (
+    AssetUpdate,
     CheckRequest,
     SceneInfo,
     SessionPatch,
@@ -116,6 +117,7 @@ def build_session_patch(narration: str, data: Dict[str, Any]) -> SessionPatch:
         scene=scene,
         wiki_notes=wiki_notes,
         adversary_updates=adversary_updates,
+        asset_updates=_parse_list_models(data.get("asset_updates"), AssetUpdate),
     )
 
 

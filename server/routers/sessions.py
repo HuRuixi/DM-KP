@@ -20,6 +20,7 @@ from trpg import (
     import_characters_unified,
     roll,
 )
+from trpg.session import save_turn_snapshot
 from trpg.pipeline import DefaultPhasePacerController, DefaultTrajectoryController
 from trpg.rules import RULESETS
 from writing_assistant import PhasePacerState, WikiPage, WorldWiki, is_global_pacer_enabled
@@ -169,6 +170,7 @@ class CreateAssetRequest(BaseModel):
     modifiers: Dict[str, int] = Field(default_factory=dict)
     effect_key: str = ""
     notes: str = ""
+    holder: str = ""
     reason: str = "登记入册"
 
 
@@ -186,6 +188,7 @@ class UpdateAssetRequest(BaseModel):
     modifiers: Optional[Dict[str, int]] = None
     effect_key: Optional[str] = None
     notes: Optional[str] = None
+    holder: Optional[str] = None
     reason: str = Field(default="手动调整", description="变更原因")
 
 
@@ -955,6 +958,7 @@ def import_character_into_session(session_id: str, body: ImportSessionCharacterR
                 replaced = False
                 for idx, existing in enumerate(state.characters):
                     if existing.name == card.name:
+                        card.asset_actor_id = existing.asset_actor_id
                         state.characters[idx] = card
                         replaced = True
                         break
@@ -1002,11 +1006,13 @@ def create_session_asset(session_id: str, body: CreateAssetRequest) -> dict:
     try:
         store = get_trpg_store()
         state = _load_session_or_404(session_id)
+        save_turn_snapshot(state)
         asset = register_asset(
             state,
             name=body.name,
             category=body.category,
             owner=body.owner,
+            holder=body.holder,
             location=body.location,
             status=body.status,
             equipped=body.equipped,
@@ -1023,6 +1029,8 @@ def create_session_asset(session_id: str, body: CreateAssetRequest) -> dict:
             "asset": asset.model_dump(),
             "assets": [a.model_dump() for a in state.assets],
         }
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         lock.release()
 
@@ -1046,65 +1054,32 @@ def update_session_asset(session_id: str, asset_id: str, body: UpdateAssetReques
         reason = (body.reason or "").strip() or "手动调整"
         current_round = int(state.round or 0)
 
-        upd = AssetUpdate(
-            asset_id=existing.asset_id,
-            name=existing.name,
-            category=body.category or existing.category,
-            owner=body.owner,
-            location=body.location,
-            status=body.status,
-            equipped=body.equipped,
-            modifiers=body.modifiers,
-            effect_key=body.effect_key,
-            reason=reason,
-        )
+        save_turn_snapshot(state)
+        fields = body.model_dump(exclude_none=True, exclude={"name", "notes",
+                                "aliases", "applicable_skills", "reason"})
+        upd = AssetUpdate(op="update", asset_id=existing.asset_id, rename_to=body.name,
+                          reason=reason, **fields)
+        from trpg.assets import resolve_update
+        resolve_update(state, upd)
         apply_asset_updates(state, [upd], current_round=current_round)
-
-        if body.name is not None:
-            new_name = body.name.strip()
-            if new_name and new_name != existing.name:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="name",
-                        old_value=existing.name,
-                        new_value=new_name,
-                        reason=reason,
-                    )
-                )
-                existing.name = new_name
-        if body.category is not None and body.category != existing.category:
-            existing.history.append(
-                AssetChangeRecord(
-                    round=current_round,
-                    field="category",
-                    old_value=existing.category,
-                    new_value=body.category,
-                    reason=reason,
-                )
-            )
-            existing.category = body.category
-        if body.aliases is not None:
-            existing.aliases = [a.strip() for a in body.aliases if (a or "").strip()]
-        if body.applicable_skills is not None:
-            existing.applicable_skills = [s.strip() for s in body.applicable_skills if (s or "").strip()]
-        if body.notes is not None and body.notes != existing.notes:
-            existing.history.append(
-                AssetChangeRecord(
-                    round=current_round,
-                    field="notes",
-                    old_value=existing.notes,
-                    new_value=body.notes,
-                    reason=reason,
-                )
-            )
-            existing.notes = body.notes
+        for field in ("aliases", "applicable_skills", "notes"):
+            new = getattr(body, field)
+            if new is None:
+                continue
+            new = new.strip() if isinstance(new, str) else [v.strip() for v in new if v.strip()]
+            old = getattr(existing, field)
+            if old != new:
+                existing.history.append(AssetChangeRecord(round=current_round, field=field,
+                    old_value=str(old), new_value=str(new), reason=reason))
+                setattr(existing, field, new)
 
         store.save_session(state)
         return {
             "asset": existing.model_dump(),
             "assets": [a.model_dump() for a in state.assets],
         }
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         lock.release()
 
@@ -1123,6 +1098,9 @@ def delete_session_asset(session_id: str, asset_id: str) -> dict:
         existing = find_asset(state, asset_id=asset_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"未找到资产：{asset_id}")
+        if any(a.location.strip().casefold() == "@" + existing.asset_id.casefold() for a in state.assets):
+            raise HTTPException(status_code=409, detail="请先移出容器中的资产。")
+        save_turn_snapshot(state)
         state.assets = [a for a in state.assets if a.asset_id != existing.asset_id]
         store.save_session(state)
         return {

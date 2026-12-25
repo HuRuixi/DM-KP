@@ -1,15 +1,19 @@
 """重要资产台账与装备修正计算内核（ENH-001 / ENH-002）。
 
 职责：
-1. 为重要资产分配全局唯一递增编号（AST-0001 等）。
+1. 为重要资产分配会话内唯一递增编号（AST-0001 等）。
 2. 按编号、精确名称或别名（大小写不敏感）查找资产。
 3. 登记或增量更新资产，为每个发生变化的字段追加 AssetChangeRecord 审计记录。
 4. 为 DM prompt / 公开视图生成紧凑资产摘要。
 5. 根据归属、状态、物理位置、检定相关性与 effect_key 去重规则计算装备检定修正。
 """
 
+import re
+
 from typing import Any, Dict, List, Optional, Tuple
 
+from .state_policy import asset_keys, key
+from .asset_identity import owner_binding, validate_name, normalize_location
 from .models import AssetChangeRecord, AssetUpdate, CharacterSheet, CheckRequest, TrackedAsset
 
 # 不可用状态关键词（命中任一即视为当前无法提供装备加成）
@@ -37,7 +41,8 @@ def allocate_asset_id(state: Any) -> str:
         (getattr(a, "asset_id", "") or "").strip().upper()
         for a in (getattr(state, "assets", None) or [])
     }
-    seq = int(getattr(state, "asset_seq", 0) or 0)
+    seq = max([int(getattr(state, "asset_seq", 0) or 0)] +
+              [int(s[4:]) for s in existing_ids if re.fullmatch(r"AST-[0-9]{1,18}", s)])
     while True:
         seq += 1
         candidate = f"AST-{seq:04d}"
@@ -52,31 +57,60 @@ def find_asset(
     asset_id: str = "",
     name: str = "",
 ) -> Optional[TrackedAsset]:
-    """按编号、精确名称或别名（大小写不敏感）查找已登记资产。"""
-    assets: List[TrackedAsset] = list(getattr(state, "assets", None) or [])
-    aid = (asset_id or "").strip().lower()
-    nm = (name or "").strip().lower()
+    """只读查询。名称或别名存在歧义时返回 None；写入另走 resolve_update。"""
+    if not asset_id.strip() and not name.strip():
+        return None
+    matches = [a for a in state.assets if (
+        key(a.asset_id) == key(asset_id) if asset_id.strip() else key(name) in asset_keys(a)
+    )]
+    return matches[0] if len(matches) == 1 else None
 
+
+def container_path(assets, location, child_id="", *, index=None):
+    """位置 @AST-xxxx 指向容器。返回内至外的祖先，拒绝断链或成环。"""
+    path, seen = [], {key(child_id)}
+    if not key(location).startswith("@ast-"):
+        return path
+    by_id = index if index is not None else {key(a.asset_id): a for a in assets}
+    if len(by_id) != len(assets):
+        raise ValueError("资产编号重复，无法安全判定容器")
+    while key(location).startswith("@ast-"):
+        parent_id = key(location)[1:]
+        if parent_id in seen or parent_id not in by_id:
+            raise ValueError(f"容器循环或不存在：{location}")
+        seen.add(parent_id)
+        parent = by_id[parent_id]
+        path.append(parent)
+        location = parent.location
+    return path
+
+
+def resolve_update(state, upd):
+    """解析命令。新增由系统编号，修改须指定编号。"""
+    aid, name = upd.asset_id.strip(), upd.name.strip()
+    if upd.op == "create" and aid:
+        raise ValueError("新增不接收指定编号")
+    if upd.op == "update" and not aid:
+        raise ValueError("修改须提供资产编号")
+    existing = find_asset(state, asset_id=aid) if aid else None
     if aid:
-        for asset in assets:
-            if (asset.asset_id or "").strip().lower() == aid:
-                return asset
-
-    if nm:
-        # 优先精确匹配名称
-        for asset in assets:
-            if (asset.name or "").strip().lower() == nm:
-                return asset
-        # 其次匹配别名
-        for asset in assets:
-            for alias in asset.aliases or []:
-                if (alias or "").strip().lower() == nm:
-                    return asset
-
-    return None
-
-
-# -------------------- 登记与审计更新 --------------------
+        if not existing or (name and key(name) not in asset_keys(existing)):
+            raise ValueError("编号不存在、不唯一或与名称不符")
+    else:
+        validate_name(name)
+        if upd.rename_to is not None:
+            raise ValueError("新资产直接填写名称")
+    if upd.rename_to is not None:
+        validate_name(upd.rename_to)
+    if upd.owner is not None:
+        owner_binding(state, upd.owner)
+    if upd.holder is not None:
+        owner_binding(state, upd.holder)
+    if upd.location is not None:
+        container_path(state.assets, normalize_location(upd.location), aid)
+    if upd.status is not None and not upd.status.strip():
+        raise ValueError("状态不能为空")
+    return existing
 
 
 def _serialize_modifiers(mods: Optional[Dict[str, int]]) -> str:
@@ -101,12 +135,20 @@ def register_asset(
     notes: str = "",
     current_round: int = 0,
     reason: str = "登记入册",
+    holder: str = "",
 ) -> TrackedAsset:
     """登记一项新重要资产并分配唯一 AST-xxxx 编号。"""
+    validate_name(name)
+    clean_owner, ref = owner_binding(state, owner)
+    holder, holder_ref = owner_binding(state, holder)
+    clean_loc = normalize_location(location)
+    container_path(state.assets, clean_loc)
+    if not status.strip():
+        raise ValueError("状态不能为空")
+    equipped = bool(equipped and (ref or holder_ref) and not clean_loc.startswith("@AST-")
+                    and not any(k in status for k in UNAVAILABLE_STATUS_KEYWORDS))
     asset_id = allocate_asset_id(state)
     clean_name = (name or "").strip() or asset_id
-    clean_owner = (owner or "").strip()
-    clean_loc = (location or "").strip() or "随身"
     clean_status = (status or "").strip() or "完好"
     clean_mods = {str(k).strip(): int(v) for k, v in (modifiers or {}).items() if str(k).strip()}
     clean_reason = (reason or "").strip() or "登记入册"
@@ -120,7 +162,7 @@ def register_asset(
         old_value="",
         new_value=(
             f"{asset_id} {clean_name}（归属:{clean_owner or '无'}｜"
-            f"位置:{clean_loc}｜状态:{clean_status}｜"
+            f"领用:{holder or '无'}｜位置:{clean_loc}｜状态:{clean_status}｜"
             f"装备:{'是' if equipped else '否'}）"
         ),
         reason=clean_reason,
@@ -130,6 +172,9 @@ def register_asset(
         name=clean_name,
         category=cat,  # type: ignore[arg-type]
         owner=clean_owner,
+        owner_ref=ref,
+        holder=holder,
+        holder_ref=holder_ref,
         location=clean_loc,
         status=clean_status,
         equipped=bool(equipped),
@@ -155,18 +200,20 @@ def apply_asset_updates(
         return summaries
 
     for upd in updates:
-        aid = (upd.asset_id or "").strip()
         nm = (upd.name or "").strip()
-        if not aid and not nm:
-            continue
         reason = (upd.reason or "").strip() or "剧情变化"
 
-        existing = find_asset(state, asset_id=aid, name=nm)
+        try:
+            existing = resolve_update(state, upd)
+        except ValueError as exc:
+            summaries.append(f"拒绝资产变更：{exc}")
+            continue
         if existing is None:
             new_asset = register_asset(
                 state,
-                name=nm or aid,
-                category=upd.category,
+                name=nm,
+                category=upd.category or "item",
+                holder=upd.holder or "",
                 owner=upd.owner or "",
                 location=upd.location if upd.location is not None else "随身",
                 status=upd.status if upd.status is not None else "完好",
@@ -179,99 +226,43 @@ def apply_asset_updates(
             summaries.append(f"登记资产 {new_asset.asset_id}「{new_asset.name}」（{reason}）")
             continue
 
-        field_changes: List[str] = []
-
+        field_changes = []
+        changes = {}
+        if upd.rename_to is not None:
+            changes["name"] = upd.rename_to.strip()
+        if upd.category is not None:
+            changes["category"] = upd.category
         if upd.owner is not None:
-            new_owner = upd.owner.strip()
-            if new_owner != existing.owner:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="owner",
-                        old_value=existing.owner,
-                        new_value=new_owner,
-                        reason=reason,
-                    )
-                )
-                field_changes.append(f"归属:{existing.owner or '无'}→{new_owner or '无'}")
-                existing.owner = new_owner
-
+            changes["owner"], changes["owner_ref"] = owner_binding(state, upd.owner)
+        if upd.holder is not None:
+            changes["holder"], changes["holder_ref"] = owner_binding(state, upd.holder)
+        elif changes.get("owner_ref", existing.owner_ref) != existing.owner_ref:
+            changes.update(holder="", holder_ref="")
         if upd.location is not None:
-            new_loc = upd.location.strip()
-            if new_loc != existing.location:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="location",
-                        old_value=existing.location,
-                        new_value=new_loc,
-                        reason=reason,
-                    )
-                )
-                field_changes.append(f"位置:{existing.location or '无'}→{new_loc or '无'}")
-                existing.location = new_loc
-
+            changes["location"] = normalize_location(upd.location)
         if upd.status is not None:
-            new_status = upd.status.strip()
-            if new_status != existing.status:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="status",
-                        old_value=existing.status,
-                        new_value=new_status,
-                        reason=reason,
-                    )
-                )
-                field_changes.append(f"状态:{existing.status or '无'}→{new_status or '无'}")
-                existing.status = new_status
-
-        if upd.equipped is not None:
-            new_eq = bool(upd.equipped)
-            if new_eq != existing.equipped:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="equipped",
-                        old_value="是" if existing.equipped else "否",
-                        new_value="是" if new_eq else "否",
-                        reason=reason,
-                    )
-                )
-                field_changes.append(f"装备:{'是' if existing.equipped else '否'}→{'是' if new_eq else '否'}")
-                existing.equipped = new_eq
-
+            changes["status"] = upd.status.strip()
         if upd.modifiers is not None:
-            new_mods = {str(k).strip(): int(v) for k, v in upd.modifiers.items() if str(k).strip()}
-            if new_mods != existing.modifiers:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="modifiers",
-                        old_value=_serialize_modifiers(existing.modifiers),
-                        new_value=_serialize_modifiers(new_mods),
-                        reason=reason,
-                    )
-                )
-                field_changes.append(
-                    f"修正:{_serialize_modifiers(existing.modifiers)}→{_serialize_modifiers(new_mods)}"
-                )
-                existing.modifiers = new_mods
-
+            changes["modifiers"] = {k.strip(): v for k, v in upd.modifiers.items() if k.strip()}
         if upd.effect_key is not None:
-            new_ek = upd.effect_key.strip()
-            if new_ek != existing.effect_key:
-                existing.history.append(
-                    AssetChangeRecord(
-                        round=current_round,
-                        field="effect_key",
-                        old_value=existing.effect_key,
-                        new_value=new_ek,
-                        reason=reason,
-                    )
-                )
-                field_changes.append(f"效应键:{existing.effect_key or '无'}→{new_ek or '无'}")
-                existing.effect_key = new_ek
+            changes["effect_key"] = upd.effect_key.strip()
+        if upd.equipped is not None:
+            changes["equipped"] = upd.equipped
+        if (changes.get("owner_ref", existing.owner_ref) != existing.owner_ref
+                or changes.get("holder_ref", existing.holder_ref) != existing.holder_ref
+                or not (changes.get("owner", existing.owner) or changes.get("holder", existing.holder))
+                or key(changes.get("location", existing.location)).startswith("@ast-")
+                or any(k in changes.get("status", existing.status) for k in UNAVAILABLE_STATUS_KEYWORDS)):
+            changes["equipped"] = False
+        for field, value in changes.items():
+            old = getattr(existing, field)
+            if old == value:
+                continue
+            existing.history.append(AssetChangeRecord(
+                round=current_round, field=field, old_value=str(old), new_value=str(value), reason=reason))
+            setattr(existing, field, value)
+            if field not in ("owner_ref", "holder_ref"):
+                field_changes.append(f"{field}: {old}→{value}")
 
         if field_changes:
             summaries.append(
@@ -284,17 +275,50 @@ def apply_asset_updates(
 # -------------------- Prompt 摘要 --------------------
 
 
-def format_assets_brief(state: Any, max_items: int = 12) -> str:
+def describe_location(asset, assets):
+    """供只读终端展示，包括父容器编号和外层携带人。"""
+    try:
+        parents = container_path(assets, asset.location, asset.asset_id)
+    except ValueError:
+        return f"关系异常（{asset.location}）"
+    root = parents[-1] if parents else asset
+    place = root.location
+    if place in PORTABLE_LOCATIONS and (root.holder or root.owner):
+        place = f"{root.holder or root.owner}随身"
+    return " › ".join([place, *(f"{a.name}({a.asset_id})" for a in reversed(parents))])
+
+
+def format_assets_brief(state: Any, max_items: int = 12, query: str = "") -> str:
     """生成面向 DM prompt / 公开世界视图的紧凑重要资产台账摘要。"""
     assets: List[TrackedAsset] = list(getattr(state, "assets", None) or [])
     if not assets:
         return ""
     lines: List[str] = []
+    index = {key(a.asset_id): a for a in assets}
+    scene = key(state.scene.location)
+    text = key(query)
+
+    def priority(a):
+        try:
+            path = container_path(assets, a.location, a.asset_id, index=index)
+        except ValueError:
+            path = []
+        root = path[-1] if path else a
+        return (any(s in text for s in asset_keys(a)),
+                any(s in text for p in path for s in asset_keys(p)),
+                bool(scene and scene == key(root.location)), a.equipped,
+                a.history[-1].round if a.history else -1)
+
+    assets.sort(key=priority, reverse=True)
     for asset in assets[: max(1, max_items)]:
         parts = [f"{asset.asset_id} {asset.name}"]
         if asset.owner:
             parts.append(f"归属:{asset.owner}")
+        if asset.holder:
+            parts.append(f"领用:{asset.holder}")
         parts.append(f"位置:{asset.location or '随身'}")
+        if key(asset.location).startswith("@ast-"):
+            parts.append("路径:" + describe_location(asset, assets))
         parts.append(f"状态:{asset.status or '完好'}")
         if asset.equipped:
             parts.append("已装备")
@@ -320,13 +344,15 @@ def _is_asset_usable(asset: TrackedAsset) -> bool:
 def _is_location_available(asset: TrackedAsset, scene_location: str) -> bool:
     """判断资产当前是否随身或在当前场景可用。"""
     loc = (asset.location or "").strip()
+    if key(loc).startswith("@ast-"):
+        return False  # 尚在容器中，取出后才能使用
     if loc in PORTABLE_LOCATIONS:
         return True
     scene_loc = (scene_location or "").strip().lower()
     if not scene_loc:
         return False
     loc_lower = loc.lower()
-    return scene_loc in loc_lower or loc_lower in scene_loc
+    return scene_loc == loc_lower
 
 
 def _match_name_or_alias(asset: TrackedAsset, tokens: List[str]) -> bool:
@@ -411,7 +437,7 @@ def compute_equipment_modifiers(
 ) -> Tuple[int, List[Dict[str, Any]]]:
     """计算适用于本次检定的装备总修正与明细，并对相同 effect_key 去重取最高值。
 
-    兼容说明：普通 default_sheet.inventory 字符串物品不会凭空产生加值，
+    物品名称本身不会凭空产生加值，
     仅对显式登记且包含 modifiers 的 TrackedAsset 结算装备修正。
     """
     if not assets:
@@ -427,14 +453,9 @@ def compute_equipment_modifiers(
     grouped: Dict[str, List[Dict[str, Any]]] = {}
 
     for asset in assets:
-        if not asset.modifiers:
+        if not asset.modifiers or not asset.equipped or not actor_name:
             continue
-        owner_l = (asset.owner or "").strip().lower()
-        # 归属校验：仅属于当前检定角色，或无归属但该角色已装备
-        if owner_l:
-            if not actor_name or owner_l != actor_name:
-                continue
-        elif not asset.equipped:
+        if key(asset.holder or asset.owner) != key(actor_name):
             continue
 
         if not _is_asset_usable(asset):

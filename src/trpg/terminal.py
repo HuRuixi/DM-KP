@@ -8,6 +8,7 @@
 
 from typing import Any, Dict, List, Optional
 
+from .assets import describe_location
 from .models import MemoryEntry, SessionState, TerminalAssistantTurn, TodoItem
 from .world_clock import format_clock_brief, format_game_time
 
@@ -49,8 +50,8 @@ def _collect_sanitized_context(state: SessionState) -> Dict[str, Any]:
             "asset_id": a.asset_id,
             "name": a.name,
             "category": a.category,
-            "owner": a.owner,
-            "location": a.location,
+            "owner": a.owner + (f"（领用：{a.holder}）" if a.holder else ""),
+            "location": describe_location(a, state.assets),
             "status": a.status,
             "equipped": a.equipped,
             "modifiers": a.modifiers,

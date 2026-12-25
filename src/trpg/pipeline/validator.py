@@ -1,6 +1,10 @@
 """状态变更与检定校验器（防虚空技能、只读 OOC 保护、状态冲突检测与武器技能解析）。"""
 
+from copy import deepcopy
 from typing import Optional
+
+from ..assets import apply_asset_updates, resolve_update
+from ..state_policy import is_inventory_stat, tracked_keys, variable_error, write_variable
 
 from writing_assistant.adversary import find_matching_clock
 
@@ -26,7 +30,6 @@ from .interfaces import (
 # 任何规则集都允许通过 sheet_changes 变更的通用非技能字段
 _META_STAT_KEYS = {
     "condition", "conditions", "状态",
-    "inventory", "item", "items", "物品", "道具",
 }
 
 # 状态值极性翻转对（用于 DEF-002 状态冲突高亮告警）
@@ -457,6 +460,32 @@ class DefaultStateChangeValidator(StateChangeValidator):
         if report.rejected_checks and not report.valid_checks:
             report.needs_check_readjudication = True
 
+        # 先在影子台账上按提交顺序检查，捕获同一轮形成的容器循环。
+        shadow = state
+        names = tracked_keys(state)
+        if patch.asset_updates:
+            shadow = state.model_copy(update={"assets": deepcopy(state.assets),
+                                              "characters": deepcopy(state.characters)})
+            for upd in patch.asset_updates:
+                try:
+                    if upd.modifiers is not None or upd.effect_key is not None:
+                        raise ValueError("数值修正与效果键只能由人工或规则系统维护")
+                    if upd.asset_id and not any(
+                            a.asset_id.casefold() == upd.asset_id.strip().casefold() for a in state.assets):
+                        raise ValueError("请先取得已提交的资产编号")
+                    existing = resolve_update(shadow, upd)
+                    if not upd.reason.strip() or upd.reason.strip() == "剧情变化":
+                        raise ValueError("请说明具体事件依据")
+                    if existing and upd.status and _is_sharp_asset_flip(existing.status, upd.status):
+                        report.issues.append(ValidationIssue(category="asset_update", severity="warning",
+                            message=f"资产状态剧变提醒：{existing.asset_id} {existing.status} → {upd.status}（{upd.reason}）"))
+                    apply_asset_updates(shadow, [upd], current_round=state.round)
+                    report.valid_asset_updates.append(upd)
+                except ValueError as exc:
+                    report.issues.append(ValidationIssue(category="asset_update", severity="rejected",
+                        message=f"拒绝资产变更「{upd.asset_id or upd.name}」：{exc}", original=upd.model_dump()))
+            names = tracked_keys(shadow)
+
         # -------------------- 2. 校验 sheet_changes --------------------
         for change in patch.sheet_changes:
             actor = self._resolve_actor_name(state, change.actor)
@@ -487,7 +516,11 @@ class DefaultStateChangeValidator(StateChangeValidator):
                 continue
             updated_change = change.model_copy(update={"actor": actor})
 
-            # 通用状态/物品字段直接放行
+            if is_inventory_stat(stat):
+                report.issues.append(ValidationIssue(category="sheet_change", severity="rejected",
+                    message="实物变更请用 asset_updates", original=change.model_dump()))
+                continue
+            # 通用状态字段直接放行
             if stat.lower() in _META_STAT_KEYS:
                 report.valid_sheet_changes.append(updated_change)
                 continue
@@ -564,20 +597,17 @@ class DefaultStateChangeValidator(StateChangeValidator):
         # -------------------- 3. 校验 state_changes（含 DEF-002 冲突检测与审计） --------------------
         is_correction = parsed_input is not None and parsed_input.intent in ("correction", "ooc")
         known_actors = {state.persona.name.strip()} | {c.name.strip() for c in state.characters}
+        pending = deepcopy(state.variables) if patch.state_changes else {}
         for sp in patch.state_changes:
             target = (sp.target or "").strip()
             field = (sp.field or "").strip()
             if not target or not field:
                 continue
-            if target.startswith("_") or field.startswith("_"):
-                report.issues.append(
-                    ValidationIssue(
-                        category="state_change",
-                        severity="rejected",
-                        message=f"拦截内部保留字段写入：{target}.{field}。",
-                        original=sp.model_dump(),
-                    )
-                )
+            sp = sp.model_copy(update={"field": field, "target": target})
+            error = variable_error(pending, sp, names)
+            if error:
+                report.issues.append(ValidationIssue(category="state_change", severity="rejected",
+                    message=f"拦截 {target}.{field}：{error}", original=sp.model_dump()))
                 continue
             if field == "status" and "死亡" in str(sp.value) and target not in known_actors:
                 report.issues.append(
@@ -589,44 +619,19 @@ class DefaultStateChangeValidator(StateChangeValidator):
                     )
                 )
 
-            # DEF-002：检测非修正回合下的已有状态覆盖与极性冲突，并记录内部审计轨迹
-            if not is_correction:
-                old_val = None
-                if field == "variable":
-                    old_val = state.variables.get(target)
-                else:
-                    slot = state.variables.get(field)
-                    if isinstance(slot, dict):
-                        old_val = slot.get(target)
-                old_str = "" if old_val is None else str(old_val).strip()
-                new_str = str(sp.value).strip()
-                if old_str and old_str != new_str:
-                    prefix = "状态冲突" if _is_polarity_flip(old_str, new_str) else "状态覆盖提醒"
-                    report.issues.append(
-                        ValidationIssue(
-                            category="state_change",
-                            severity="warning",
-                            message=f"{prefix}：「{target}」的 {field} 原值为「{old_str}」，将被覆盖为「{new_str}」。",
-                            original=old_str,
-                            normalized=new_str,
-                        )
-                    )
-                    hist = state.variables.get("_var_history")
-                    if not isinstance(hist, list):
-                        hist = []
-                        state.variables["_var_history"] = hist
-                    hist.append(
-                        {
-                            "round": state.round,
-                            "target": target,
-                            "field": field,
-                            "old": old_str,
-                            "new": new_str,
-                        }
-                    )
-                    if len(hist) > 50:
-                        state.variables["_var_history"] = hist[-50:]
-
+            group = pending if field == "variable" else pending.get(field, {})
+            old = group.get(target)
+            if old is not None and str(old) != sp.value and not is_correction:
+                flip = _is_polarity_flip(str(old), sp.value)
+                prefix = "状态冲突" if flip else "状态覆盖提醒"
+                report.issues.append(ValidationIssue(category="state_change", severity="warning",
+                    message=f"{prefix}：「{target}」的 {field} 原值「{old}」，提议「{sp.value}」。",
+                    original=old, normalized=sp.value))
+                if (flip or field == "variable") and sp.reason.strip() in ("", "剧情变化"):
+                    report.issues.append(ValidationIssue(category="state_change", severity="rejected",
+                        message=f"保留「{target}」原值，缺少变更原因。", original=sp.model_dump()))
+                    continue
+            write_variable(pending, sp, state.round, audit=False)
             report.valid_state_changes.append(sp)
 
         # -------------------- 4. 校验 adversary_updates（严防虚空造新反派时钟） --------------------
@@ -676,39 +681,6 @@ class DefaultStateChangeValidator(StateChangeValidator):
                 norm_upd.alertness_delta = clamped_a
             report.valid_adversary_updates.append(norm_upd)
 
-        # -------------------- 5. 校验 asset_updates（ENH-001） --------------------
-        for aupd in patch.asset_updates:
-            aid = (aupd.asset_id or "").strip()
-            name = (aupd.name or "").strip()
-            if not aid and not name:
-                report.issues.append(
-                    ValidationIssue(
-                        category="asset_update",
-                        severity="rejected",
-                        message="拦截资产更新：缺少资产编号（asset_id）与名称（name）。",
-                        original=aupd.model_dump(),
-                    )
-                )
-                continue
-            existing = None
-            for asset in state.assets:
-                if aid and asset.asset_id.strip().lower() == aid.lower():
-                    existing = asset
-                    break
-                if name and asset.name.strip().lower() == name.lower():
-                    existing = asset
-                    break
-            if existing is not None and aupd.status and _is_sharp_asset_flip(existing.status, aupd.status):
-                report.issues.append(
-                    ValidationIssue(
-                        category="asset_update",
-                        severity="warning",
-                        message=f"资产状态剧变提醒：「{existing.asset_id} {existing.name}」状态将从「{existing.status}」变为「{aupd.status}」（原因：{aupd.reason}）。",
-                        original=existing.status,
-                        normalized=aupd.status,
-                    )
-                )
-            report.valid_asset_updates.append(aupd)
 
         # -------------------- 6. 校验 scene --------------------
         if patch.scene is not None:

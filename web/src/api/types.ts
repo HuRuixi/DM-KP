@@ -151,6 +151,9 @@ export interface AssetChangeRecord {
 }
 
 export interface TrackedAsset {
+  holder?: string
+  holder_ref?: string
+  owner_ref?: string
   asset_id: string
   name: string
   category: AssetCategory
@@ -166,7 +169,9 @@ export interface TrackedAsset {
   history: AssetChangeRecord[]
 }
 
+
 export interface CreateAssetRequest {
+  holder?: string
   name: string
   category?: AssetCategory
   owner?: string
@@ -182,6 +187,7 @@ export interface CreateAssetRequest {
 }
 
 export interface UpdateAssetRequest {
+  holder?: string
   name?: string
   category?: AssetCategory
   owner?: string

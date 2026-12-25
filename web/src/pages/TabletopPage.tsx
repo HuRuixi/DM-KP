@@ -15,6 +15,7 @@ import type {
   SpeakerStrategy,
   TerminalDashboard,
 } from '../api/types'
+import { AssetManager, locationText } from '../components/AssetManager'
 import { CheckCard } from '../components/CheckCard'
 import { Markdown } from '../components/Markdown'
 import { SheetView } from '../components/SheetEditor'
@@ -1183,6 +1184,9 @@ export default function TabletopPage() {
                 <strong style={{ fontSize: 12.5 }}>
                   🏷 重要资产台账（{(terminal?.assets ?? []).length}）
                 </strong>
+                <AssetManager key={state.session_id + ':' + state.round} state={state}
+                  disabled={isStreaming || isLoading || terminalLoading}
+                  refresh={async () => { await loadSession(state.session_id); await loadTerminal() }} />
                 {(terminal?.assets ?? []).length === 0 ? (
                   <div className="field-hint">当前暂无登记编号的重要资产（AST-xxxx）。</div>
                 ) : (
@@ -1215,7 +1219,7 @@ export default function TabletopPage() {
                             </span>
                           </div>
                           <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                            归属：{asset.owner || '未指定'} · 位置：{asset.location || '随身'} · 状态：{asset.status}
+                            归属：{asset.owner || '未指定'} · 领用：{asset.holder || '无'} · 位置：{locationText(asset, terminal?.assets ?? [])} · 状态：{asset.status}
                           </div>
                           {modEntries.length > 0 && (
                             <div className="row-wrap" style={{ gap: 4 }}>

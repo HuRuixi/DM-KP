@@ -128,6 +128,9 @@ class TrackedAsset(BaseModel):
     category: Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"] = Field(
         default="item", description="资产类别"
     )
+    holder: str = Field(default="", description="领用人，留空由所有者保管")
+    holder_ref: str = ""
+    owner_ref: str = Field(default="", description="会话内归属引用；owner 是兼容显示名")
     owner: str = Field(default="", description="当前归属角色或势力")
     location: str = Field(default="随身", description="当前所在位置")
     status: str = Field(default="完好", description="当前状态（如 完好/受损/报废/丢失/寄放）")
@@ -149,9 +152,12 @@ class TrackedAsset(BaseModel):
 class AssetUpdate(BaseModel):
     """DM 输出的单条重要资产变更请求（必填 reason 记录原因）。"""
 
-    asset_id: str = Field(default="", description="已有资产编号（留空则按 name 查找或登记新资产）")
+    op: Literal["create", "update"] = "update"
+    asset_id: str = Field(default="", description="修改必须指定已有编号")
+    rename_to: Optional[str] = None
+    holder: Optional[str] = None
     name: str = Field(default="", description="资产名称")
-    category: Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"] = "item"
+    category: Optional[Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"]] = None
     owner: Optional[str] = None
     location: Optional[str] = None
     status: Optional[str] = None
@@ -232,7 +238,7 @@ class SheetChange(BaseModel):
     """对角色表的确定性数值/状态变更。"""
 
     actor: str = Field(..., description="角色名")
-    stat: str = Field(..., description="资源/属性/技能/物品/状态名（如 HP/SAN/conditions/inventory）")
+    stat: str = Field(..., description="资源/属性/技能/状态名（如 HP/SAN/conditions）")
     op: Literal["add", "set"] = Field(default="add", description="操作类型：增减或直接设置")
     value: str = Field(..., description="整数字符串或骰子表达式（如 -1d6 / +2 / 轻伤）")
 
@@ -249,6 +255,7 @@ class SceneInfo(BaseModel):
 class CharacterCard(BaseModel):
     """角色卡：制造一个角色 Agent 所需的全部人设素材（同时兼容统一角色库元数据）。"""
 
+    asset_actor_id: str = Field(default="", description="会话内持有者标识")
     id: str = Field(default="", description="角色库唯一 ID（留空时按角色名派生）")
     name: str = Field(..., description="角色名")
     kind: CharacterKind = Field(default="any", description="角色定位：pc / companion / npc / any")
@@ -299,6 +306,7 @@ class StatePatch(BaseModel):
     target: str = Field(..., description="目标：角色名 / party / world 等")
     field: str = Field(..., description="字段：status/location/inventory/relationship/variable 等")
     value: str = Field(..., description="新值")
+    reason: str = Field(default="", description="改变既有事实的事件依据")
 
 
 class SessionPatch(BaseModel):

@@ -85,6 +85,8 @@ class TRPGStore:
 
     def save_session(self, state: SessionState) -> None:
         """保存会话：session.json + messages.jsonl + wiki/ 目录（若有 wiki）。"""
+        from .asset_identity import sync_actor_names
+        sync_actor_names(state)
         d = self.session_dir(state.session_id)
         d.mkdir(parents=True, exist_ok=True)
         (d / "session.json").write_text(state.model_dump_json(indent=2), encoding="utf-8")

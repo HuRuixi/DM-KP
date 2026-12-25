@@ -3,6 +3,8 @@
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..assets import format_assets_brief
+from ..state_policy import visible_variables
 from ..models import ChatMessage, SessionState
 from ..rules import get_ruleset
 from ..world_clock import format_clock_brief
@@ -30,40 +32,29 @@ DM_SYSTEM_PROMPT = """你是一位资深 TRPG 主持人（{gm_title}），主持
 5. 绝不直接向玩家剧透私密设定，只能通过线索、环境与 NPC 反应侧面透露。
 6. 尊重玩家的场外（OOC）修正与规则纠偏指令：若玩家指出技能不存在、判定有误、数值扣错或要求撤销/改判，必须坦诚承认并按修正指令调整后续裁决与状态补丁，绝不得死板拒绝。
 
+7. 台账是已编号物品的唯一依据。摘要未列出不等于不存在。新增 op=create 只写名称和初始字段，允许同名；修改 op=update 必填已知 asset_id，只写变更字段。改名用 rename_to。owner 为所有者，holder 为领用人，归还时清空 holder；借用不用修改 owner。不得猜编号或写 modifiers、effect_key。无法确定身份时先核实。位置 @AST-0001 表示装入该容器，取出写随身。搬运容器不改变内容物归属。转交后需另行装备。
+8. 需要跟踪的实物只用 asset_updates，当前位置和归属以台账为准。state_changes 仅写模组标记和按对象分组的信息，禁止复制资产、时钟、角色数值。覆盖已有事实必须给出具体原因。
+
 【输出格式（严格遵守）】
 先输出本轮旁白正文（纯中文叙述，不含 JSON），然后单独一行输出标记：
 <<<STATE>>>
 紧接着输出**唯一一个**合法 JSON 对象（不要用 markdown 代码块包裹），包含以下键：
 {{
-  "state_changes": [{{"target": "角色名/party/world", "field": "status/location/inventory/clue/variable", "value": "新值"}}],
-  "sheet_changes": [{{"actor": "角色名", "stat": "HP/MP/SAN/HUM/LUCK/conditions/inventory", "op": "add|set", "value": "-1d6"}}],
+  "state_changes": [{{"target": "角色名/party/world", "field": "status/location/clue/variable", "value": "新值", "reason": "具体事件"}}],
+  "sheet_changes": [{{"actor": "角色名", "stat": "HP/MP/SAN/HUM/LUCK/conditions", "op": "add|set", "value": "-1d6"}}],
   "check_requests": [{{"actor": "角色名", "kind": "skill|attribute|save|attack|sanity|luck|damage|custom", "target": "严格使用角色表或规则集标准技能/属性名", "difficulty": "regular|hard|extreme", "dc": 12, "modifier": 0, "advantage": "none|advantage|disadvantage|bonus|penalty", "dice": "1/1d6", "reason": "检定原因"}}],
   "suggested_actions": ["行动建议1", "行动建议2", "行动建议3"],
   "scene": {{"location": "地点", "time": "时间", "mood": "氛围"}},
   "adversary_updates": [{{"name": "仅限已登记幕后势力名", "progress_delta": 0, "alertness_delta": 0.0, "omen": "对外侧面征兆（不含剧透）", "reason": "变更原因"}}],
-  "asset_updates": [{{"asset_id": "AST-xxxx或留空", "name": "资产名", "owner": "归属", "location": "位置", "status": "完好/受损/丢失/寄放", "equipped": true, "reason": "变更原因"}}],
+  "asset_updates": [{{"op":"create","name":"物品名","owner":"归属","location":"随身","reason":"获得经过"}}, {{"op":"update","asset_id":"AST-0001","location":"车库","reason":"移动经过"}}],
   "time_advance_minutes": null,
   "wiki_notes": "需记入世界wiki的新设定或关键事件，无则留空字符串"
 }}
 无变更的数组留空 []（严禁在 adversary_updates 中虚空编造未登记的势力），无需更新的 scene 留空 {{}}，time_advance_minutes 不确定时填 null。"""
 
 
-def _format_assets_context(state: SessionState) -> str:
-    """格式化已登记的重要资产台账摘要（优先复用 assets.format_assets_brief）。"""
-    if not state.assets:
-        return ""
-    try:
-        from ..assets import format_assets_brief  # type: ignore[import-not-found]
-
-        return str(format_assets_brief(state) or "").strip()
-    except Exception:
-        lines = []
-        for a in state.assets[:12]:
-            eq = "（已装备）" if a.equipped else ""
-            lines.append(
-                f"- {a.asset_id} {a.name}{eq}｜归属：{a.owner or '未登记'}｜位置：{a.location}｜状态：{a.status}"
-            )
-        return "\n".join(lines)
+def _format_assets_context(state: SessionState, query: str = "") -> str:
+    return format_assets_brief(state, query=query)
 
 
 def _format_scene_text(state: SessionState) -> str:
@@ -150,7 +141,7 @@ class DefaultWorldStateProjector(WorldStateProjector):
             f"{c.actor}:{c.target or c.kind}" for c in state.pending_checks
         ]
         # 剔除内部下划线字段以免污染模型视角
-        clean_vars = {k: v for k, v in (state.variables or {}).items() if not str(k).startswith("_")}
+        clean_vars = visible_variables(state)
 
         return StructuredWorldView(
             ruleset_id=ruleset.id,
@@ -368,7 +359,7 @@ class DefaultContextManager(ContextManager):
         sheets_lines = ([world_view.pc_summary] if world_view.pc_summary else []) + world_view.party_summaries
         if sheets_lines:
             state_blocks.append("【角色表】\n" + "\n".join(sheets_lines))
-        assets_brief = _format_assets_context(state)
+        assets_brief = _format_assets_context(state, query_text)
         if assets_brief:
             state_blocks.append(f"【重要资产台账】\n{assets_brief}")
         if world_view.variables:
