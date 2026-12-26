@@ -69,24 +69,9 @@ def is_character_present(state: SessionState, card: CharacterCard) -> bool:
 
 
 def _latest_turn_mention_text(state: SessionState) -> str:
-    """仅抽取最近 1 条非 OOC 玩家消息 + 最近 1 条非 OOC DM 消息用于点名检测（绝不扫描同伴发言）。"""
-    parts: List[str] = []
-    last_user = ""
-    last_dm = ""
-    for msg in reversed(state.messages):
-        if msg.meta.get("ooc"):
-            continue
-        if msg.kind == "user" and not last_user:
-            last_user = msg.content
-        elif msg.kind == "dm" and not last_dm:
-            last_dm = msg.content
-        if last_user and last_dm:
-            break
-    if last_user:
-        parts.append(last_user)
-    if last_dm:
-        parts.append(last_dm)
-    return "\n".join(parts)
+    """旁白提名与角色自己的发言都不构成玩家点名。"""
+    return next((m.content for m in reversed(state.messages)
+                 if m.kind == 'user' and not m.meta.get('ooc')), '')
 
 
 def _name_variants(card: CharacterCard) -> List[str]:
@@ -95,7 +80,7 @@ def _name_variants(card: CharacterCard) -> List[str]:
         names.append(card.name.strip())
     for alias in card.aliases:
         cleaned = (alias or "").strip()
-        if cleaned and len(cleaned) >= 2 and cleaned not in names:
+        if cleaned and (len(cleaned) >= 2 or cleaned.isascii()) and cleaned not in names:
             names.append(cleaned)
     return names
 
@@ -130,20 +115,52 @@ def _is_negated_or_absent_mention(card: CharacterCard, text: str) -> bool:
     return found_any
 
 
-def _is_mentioned(card: CharacterCard, text: str) -> bool:
-    """检测角色是否被正向点名（排除“不在场/没来/别让听见/留在旅馆”等否定提及）。"""
-    if not text:
-        return False
+def _is_mentioned(card, text):
     for name in _name_variants(card):
-        idx = 0
-        while True:
-            pos = text.find(name, idx)
-            if pos < 0:
-                break
-            if not _occurrence_is_negated(text, pos, pos + len(name)):
+        pattern = re.escape(name)
+        if name.isascii():
+            pattern = r'(?<![A-Za-z0-9_])' + pattern + r'(?![A-Za-z0-9_])'
+        for match in re.finditer(pattern, text, re.I):
+            if _occurrence_is_negated(text, *match.span()):
+                continue
+            before, after = text[:match.start()].strip(), text[match.end():].strip()
+            if after.startswith(('的','不在','没有说话','没说话','正在','已经','站在','靠在')):
+                continue
+            if (not before or re.search(r'(?:叫住|问|对|朝|喊|呼叫|联系|拨给|看向|转向|[，：“])$',before)
+                    or after.startswith(('，你','你觉得','你看','你说'))):
                 return True
-            idx = pos + len(name)
     return False
+
+
+def conversation_target(state, parsed):
+    """明确的直接对话可绕过旁白。需要裁决、移动、交易的输入仍走完整回合。"""
+    if not parsed or parsed.intent != 'in_character' or state.pending_checks or state.mode != '扮演':
+        return None
+    text = parsed.clean_text.strip()
+    if not text or len(text)>160 or re.search(
+        r'检定|掷骰|射击|攻击|开枪|调查|侦察|付款|转账|签约|支付|拿出|取出|递给|打开|开门|穿上|启动车|开车去|走进|小时|分钟|提醒我|约好|记下|答应|明天.{0,6}点', text):
+        return None
+    live = [a for a in state.characters if a.name not in state.muted and not _is_dead_card(state,a)]
+    named = [a for a in live if _is_mentioned(a,text)]
+    if named:
+        if len(named) != 1:
+            return None
+        a = named[0]
+        remote = re.search(r'电话|通讯|呼叫|发消息|发短信|对讲',text)
+        if not is_character_present(state,a) and not remote:
+            return None
+        if remote or any(re.match(r'^[“「]?'+re.escape(n)+r'(?:[，,！!？?：:、。\s]|你|$)',text,re.I)
+                         for n in _name_variants(a)) or re.match(r'^我?(?:问|对|朝)',text):
+            return a
+        return None
+    if not re.match(r'^(?:[“「]|你|早啊|早安|新年快乐|哈哈|行啊|好啊|怎么啦|谢谢|那你|咱们)',text):
+        return None
+    recent = [x for x in reversed(state.messages) if not x.meta.get('ooc') and x.kind!='system']
+    if recent and recent[0].kind == 'user':
+        recent.pop(0)
+    if recent and recent[0].kind == 'character':
+        return next((a for a in live if a.name == recent[0].name and is_character_present(state,a)),None)
+    return None
 
 
 def _spoke_recently(
@@ -223,6 +240,9 @@ class DefaultCompanionScheduler(CompanionScheduler):
 
         mention_text = _latest_turn_mention_text(state)
 
+        if not any(_is_mentioned(a, mention_text) for a in active):
+            if re.search(r'独自|检查车|看表|查看终端|问店员|问老板|不必回答|保持安静',mention_text):
+                return []
         if strategy == "pooled":
             # 仅剩 1 名同伴时，不再强制每回合刷屏，需被点名或通过积极性掷骰
             if len(active) == 1:
@@ -243,7 +263,7 @@ class DefaultCompanionScheduler(CompanionScheduler):
             pool = [c for c in active if c.name not in recent] or active
             return [rng.choice(pool)]
 
-        # natural：仅扫描最新玩家与 DM 消息的正向点名 > 积极性掷骰（带跨回合冷却） > 允许自然静默
+        # natural：仅扫描最新玩家消息的正向点名 > 积极性掷骰（带跨回合冷却） > 允许自然静默
         speakers: List[CharacterCard] = []
         for c in active:
             if _is_mentioned(c, mention_text):

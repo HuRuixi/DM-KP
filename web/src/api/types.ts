@@ -150,7 +150,27 @@ export interface AssetChangeRecord {
   timestamp: string
 }
 
+export interface Product {
+  name: string
+  kind: string
+  implant: string
+  skill: string
+  damage: string
+  capacity: number
+  rof: number
+  price: number
+  quality: number
+  smart: boolean
+  stack: boolean
+  power: boolean
+  head: number
+  body: number
+}
 export interface TrackedAsset {
+  template_id?: string
+  quantity?: number
+  powered?: boolean
+  connected?: boolean
   holder?: string
   holder_ref?: string
   owner_ref?: string
@@ -272,6 +292,13 @@ export interface PatchGameClockRequest {
 /* ---------- 个人终端与智能助理（FEAT-003） ---------- */
 
 export interface TodoItem {
+  phase?: string
+  parent?: string
+  location?: string
+  asset_id?: string
+  project_id?: string
+  appointment_id?: string
+  actor_ref?: string
   id: string
   title: string
   detail: string
@@ -458,6 +485,8 @@ export type SpeakerStrategy = 'natural' | 'list' | 'pooled'
 
 /** 剥离 secrets 与 turn_snapshots 后的公开会话状态 */
 export interface PublicSessionState {
+  catalog?: Record<string,Product>
+  accounts?: { balances: Record<string,number>; entries: string[] }
   session_id: string
   title: string
   ruleset: string

@@ -58,6 +58,8 @@ def format_game_time(clock: GameClock) -> Dict[str, Any]:
     date_str = cur_date.isoformat()
     time_str = f"{hour:02d}:{minute:02d}"
     day_index = day_offset + 1
+    if clock.second:
+        time_str += f":{clock.second:02d}"
     formatted = f"{date_str} {time_str}（第{day_index}天）"
 
     upcoming_appointments: List[Dict[str, Any]] = []
@@ -84,6 +86,7 @@ def format_game_time(clock: GameClock) -> Dict[str, Any]:
         "time": time_str,
         "day_index": day_index,
         "total_minutes": total,
+        "total_seconds": total * 60 + clock.second,
         "default_turn_minutes": int(clock.default_turn_minutes),
         "formatted": formatted,
         "upcoming_appointments": upcoming_appointments,
@@ -186,3 +189,19 @@ def infer_turn_minutes(
             return 5
 
     return max(0, int(clock.default_turn_minutes))
+
+
+def turn_seconds(text, clock, patch):
+    """一次行动只结算一次。没有显式耗时的简短对话按秒估算。"""
+    if patch and patch.time_advance_seconds is not None:
+        return patch.time_advance_seconds
+    if patch and patch.time_advance_minutes is not None:
+        return patch.time_advance_minutes * 60
+    match = re.search(r'(?:等待|等了|休息|睡了?|跳过)\s*(\d+)\s*(秒|分钟|小时|天)', text)
+    if match:
+        return min(604800, int(match[1]) * {'秒':1,'分钟':60,'小时':3600,'天':86400}[match[2]])
+    if any(rx.search(text) for rx in (_REST_RE, _TRAVEL_RE, _INVESTIGATE_RE)):
+        return 60 * infer_turn_minutes(text, clock)
+    if text and (text.endswith(('？','?','”','！','!')) or re.search('说|聊|回答|问道|你好|早安',text)):
+        return max(4, min(90, len(text)//3 + 5))
+    return 60 * infer_turn_minutes(text, clock)

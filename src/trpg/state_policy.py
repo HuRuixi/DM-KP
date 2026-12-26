@@ -7,7 +7,7 @@ from .models import SessionState
 _GROUPS = {"status", "location", "presence", "clue", "relationship"}
 _ITEMS = {"inventory", "items", "item", "道具", "物品", "背包", "物品栏"}
 _RESERVED = (set(SessionState.model_fields) | _ITEMS | {
-    "asset", "asset_updates", "clock", "sheet", "skills", "attributes",
+    "asset", "asset_updates", "todos", "balances", "money", "funds", "余额", "资金", "time", "时间", "clock", "sheet", "skills", "attributes",
     "resources", "hp", "mp", "san", "hum", "luck", "资产", "资产台账", "游戏时钟",
 })
 

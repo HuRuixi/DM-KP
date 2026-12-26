@@ -14,7 +14,7 @@ from .world_clock import format_clock_brief, format_game_time
 
 MAX_ASSISTANT_HISTORY = 30
 _ALLOWED_PRIORITIES = ("low", "normal", "high")
-_ALLOWED_TODO_FIELDS = {"title", "detail", "priority", "done", "due_minute"}
+_ALLOWED_TODO_FIELDS = {"title", "detail", "priority", "done", "phase", "due_minute"}
 
 
 # -------------------- 可见记忆脱敏过滤 --------------------
@@ -65,7 +65,7 @@ def _collect_sanitized_context(state: SessionState) -> Dict[str, Any]:
         "clock_brief": format_clock_brief(state.game_clock),
         "scene": state.scene.model_dump(),
         "summary": (state.summary or "").strip(),
-        "todos": [t.model_dump() for t in state.terminal.todos],
+        "todos": [t.model_dump() for t in state.terminal.todos if t.phase not in ("已取消","已失效")],
         "appointments": [a.model_dump() for a in state.game_clock.appointments],
         "projects": [p.model_dump() for p in state.game_clock.projects],
         "assets": assets_data,
@@ -136,7 +136,7 @@ def _format_sanitized_prompt_context(data: Dict[str, Any]) -> str:
 def _local_terminal_fallback(question: str, data: Dict[str, Any]) -> str:
     """无可用 LLM 或调用异常时的确定性本地终端摘要兜底。"""
     q = (question or "").strip()
-    pending_todos = [t for t in data["todos"] if not t["done"]]
+    pending_todos = [t for t in data["todos"] if not t["done"] and t["phase"] not in ("已取消","已失效")]
     upcoming_appts = [a for a in data["appointments"] if a["status"] in ("pending", "due")]
     active_projs = [p for p in data["projects"] if p["status"] == "active"]
 
@@ -240,6 +240,9 @@ def update_todo(state: SessionState, todo_id: str, **updates: Any) -> Optional[T
                 item.detail = str(value).strip()
             elif key == "priority" and value in _ALLOWED_PRIORITIES:
                 item.priority = value  # type: ignore[assignment]
+            elif key == "phase" and value in ("计划中","待处理","进行中","等待中","已取消","已失效"):
+                item.phase = value
+                item.done = False
             elif key == "done" and value is not None:
                 item.done = bool(value)
             elif key == "due_minute":
@@ -251,6 +254,9 @@ def update_todo(state: SessionState, todo_id: str, **updates: Any) -> Optional[T
 def delete_todo(state: SessionState, todo_id: str) -> bool:
     """按 ID 删除待办事项，返回是否实际删除。"""
     target_id = (todo_id or "").strip()
+    for t in state.terminal.todos:
+        if t.parent == target_id:
+            t.parent = ""
     before = len(state.terminal.todos)
     state.terminal.todos = [t for t in state.terminal.todos if t.id != target_id]
     return len(state.terminal.todos) < before

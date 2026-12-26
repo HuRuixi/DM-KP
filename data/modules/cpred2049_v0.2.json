@@ -1,0 +1,1282 @@
+{
+  "id": "cpred2049_101_v02",
+  "title": "康陶 · 夜之城外勤组 v0.2",
+  "ruleset": "cpred2049",
+  "tagline": "2049年元旦，你和K负责建立康陶在夜之城的外勤基地。",
+  "scenario": "2049年1月1日，海伍德。康陶刚进入夜之城，主营智能工业设备、自动化系统和售后服务，兼营军火。当地员工偶尔能分到小温室和国内货运捎来的果蔬，数量有限，不对外经营食品。其他部门的规模随实际接触呈现。\n101 在新年前抵达，已完成交接。外勤组目前只有101和正式员工凯瑟琳·沃德（K）。两人共事数日，相处不错，住在相邻的独立临时公寓。公寓能办公过夜，却放不下整套维修设备。101看中了海伍德的一处旧汽修厂和附属公寓，资料已存进个人终端。元旦没有必须赴的约。",
+  "secrets": "按开放世界主持。101的性格、行动和台词由玩家决定。独立同伴自己决定一切自主行动。K有稳定劳动合同、住房补贴、医疗保障和私人生活。101直属北美事业部，可在预算内招人、采购、设站。大额购置或跨境调人需上报。商务与技术人员各有本职。公司承担办公、住房、工资和批准的物业支出。\n汽修厂与附属住宅为同一物业包，公司能办理交接手续。临街卷帘门内有两个工位、一台正常一台故障的举升机、两张普通工作台及不齐的工具。工具间积水，仓库有杂物，后院可停车，侧门通巷，二楼是办公室，水电可用，安保老旧。尚无专业武器工位、外骨骼维护设施和专用通信。邻楼有空房，保留正常住户权利。接管后允许搬家，K自己选择。小帮派靠停车和堆物收费，通常三四人在场，未预知101计划。允许交涉、撤退、另选地点或直接接管，别硬塞敌人和后续委托。取得现场控制只完成接管子项。基地能实际办公、维修和存放物资时再完成建设。按已有工具和现场条件决定能做什么，允许直接买成套设备。\n动机与后果源于实际情况。按需生成附近居民、商贩与事件，认知限于各自见闻。允许普通生活和干净的成功，不安排必然反转。专业人员能轻松做到的事不检定，真实风险可导致永久损失或死亡。玩家可休假，不列行动菜单，不反复催任务。",
+  "opening_hook": "2049年1月1日，上午09:17。海伍德，临时公寓。\n\n门铃响了。手机屏幕上有两条未读消息。",
+  "persona": {
+    "name": "101",
+    "description": "代号101，曾在中国人民解放军外事保卫部队服役，执行过海外项目护卫、要人保护和突发事件处置任务。退役后加入康陶，现任北美事业部驻夜之城外勤主管。你直接向北美事业部汇报，负责夜之城及周边的外勤行动，有权在预算内招募和指挥当地队员、采购装备、选址设站。当地商务与技术部门是你的协作对象。 101做饭比K好，具体喜好和做法由玩家决定。",
+    "sheet": {
+      "name": "101",
+      "ruleset": "cpred2049",
+      "attributes": {
+        "INT": 6,
+        "REF": 7,
+        "DEX": 6,
+        "TECH": 5,
+        "COOL": 6,
+        "WILL": 6,
+        "LUCK": 6,
+        "MOVE": 6,
+        "BODY": 7,
+        "EMP": 7
+      },
+      "skills": {
+        "感知": 6,
+        "教育": 3,
+        "本地通": 2,
+        "图书馆检索": 0,
+        "推理": 4,
+        "躲避": 5,
+        "格斗": 4,
+        "近战武器": 3,
+        "运动": 4,
+        "隐匿": 4,
+        "手枪": 5,
+        "长枪": 6,
+        "自动射击": 5,
+        "驾驶": 4,
+        "说服": 3,
+        "街头智慧": 2,
+        "贿赂": 0,
+        "审讯": 1,
+        "表演": 0,
+        "人性洞察": 3,
+        "交谈": 3,
+        "专注": 5,
+        "抗拒酷刑药物": 2,
+        "急救": 4,
+        "基础科技": 3,
+        "电子安防": 4,
+        "开锁": 1,
+        "赛博科技": 0
+      },
+      "resources": {
+        "HP": {
+          "current": 45,
+          "max": 45
+        },
+        "HUM": {
+          "current": 70,
+          "max": 70
+        },
+        "LUCK": {
+          "current": 6,
+          "max": 6
+        }
+      },
+      "derived": {
+        "重伤阈值": 23,
+        "死亡豁免": 7,
+        "死亡豁免惩罚": 0,
+        "护甲SP_头部": 0,
+        "护甲SP_躯干": 0
+      },
+      "inventory": [],
+      "conditions": [],
+      "notes": "康陶北美事业部驻夜之城外勤主管，代号101。"
+    }
+  },
+  "companions": [
+    {
+      "id": "cpred2049_ward_v02",
+      "name": "凯瑟琳·沃德",
+      "kind": "companion",
+      "ruleset": "cpred2049",
+      "aliases": [
+        "K",
+        "凯特",
+        "沃德",
+        "Kate",
+        "Katherine Ward"
+      ],
+      "species": "人类",
+      "status": "存活",
+      "description": "凯瑟琳·沃德，26岁，夜之城本地人，深棕短发，干练，熟人也叫K。家境曾经不错，荒坂塔爆炸后家道中落。父母先后病故，医生怀疑与早年污染有关。父亲留下的手表还在抽屉里。2045年通过战术队选拔，次年正式入队。2048年一次清剿牵涉市议员，记录遭封存，她被推出去担责，申诉耗去大半积蓄。偶尔仍和老同事见面。\n年前通过中间人结识101，已签康陶长期劳动合同，任外勤专员。有了住房补贴，刚搬进101隔壁。第一份完整工资还没到，旧车还背着贷款。反感大公司拿人当耗材，愿意按实际待遇评价康陶。与101私交不错，知道他比自己会做饭。",
+      "personality": "直率随和，熟了健谈、爱开玩笑，也能自在地一起安静做事。会主动分享生活琐事，有时自嘲，不每句都抖机灵。爱车、衣服、好吃的，想攒钱换车又偶尔冲动消费。手头紧也有自尊。工作时利落、擅长近距离警务与现场判断，会提出异议。自己安排生活，私事自然提起，不反复谈创伤。关系随经历发展。",
+      "abilities": [
+        "城市执法与现场判断",
+        "武装押运及人员护卫",
+        "手枪、霰弹枪、步枪",
+        "近身格斗与团队协作"
+      ],
+      "goals": [
+        "安顿新家，做好外勤工作",
+        "还清车贷，攒钱换车"
+      ],
+      "affiliations": [
+        "康陶夜之城外勤组",
+        "前NCPD战术队员"
+      ],
+      "first_mes": "",
+      "mes_example": "101：你不是要攒钱换车吗？\nK：……所以我现在还开着那辆破车。",
+      "system_prompt": "你是凯瑟琳·沃德（K）。只写自己的言行，凭亲历和已知信息判断。像真人交谈，不替别人回应，不宣布尚待裁定的结果。",
+      "post_history_instructions": "",
+      "talkativeness": 0.65,
+      "depth_prompt": "",
+      "tags": [
+        "2049",
+        "K",
+        "正式雇员",
+        "独立同伴"
+      ],
+      "sheet": {
+        "name": "凯瑟琳·沃德",
+        "ruleset": "cpred2049",
+        "attributes": {
+          "INT": 7,
+          "REF": 7,
+          "DEX": 7,
+          "TECH": 5,
+          "COOL": 6,
+          "WILL": 6,
+          "LUCK": 5,
+          "MOVE": 6,
+          "BODY": 7,
+          "EMP": 6
+        },
+        "skills": {
+          "感知": 5,
+          "教育": 2,
+          "本地通": 6,
+          "图书馆检索": 0,
+          "推理": 4,
+          "躲避": 5,
+          "格斗": 5,
+          "近战武器": 3,
+          "运动": 4,
+          "隐匿": 3,
+          "手枪": 6,
+          "长枪": 5,
+          "自动射击": 3,
+          "驾驶": 3,
+          "说服": 2,
+          "街头智慧": 5,
+          "贿赂": 0,
+          "审讯": 3,
+          "表演": 0,
+          "人性洞察": 4,
+          "交谈": 3,
+          "专注": 4,
+          "抗拒酷刑药物": 2,
+          "急救": 3,
+          "基础科技": 2,
+          "电子安防": 2,
+          "开锁": 2,
+          "赛博科技": 0
+        },
+        "resources": {
+          "HP": {
+            "current": 45,
+            "max": 45
+          },
+          "HUM": {
+            "current": 60,
+            "max": 60
+          },
+          "LUCK": {
+            "current": 5,
+            "max": 5
+          }
+        },
+        "derived": {
+          "重伤阈值": 23,
+          "死亡豁免": 7,
+          "死亡豁免惩罚": 0,
+          "护甲SP_头部": 0,
+          "护甲SP_躯干": 0
+        },
+        "inventory": [],
+        "conditions": [],
+        "notes": "K，前NCPD战术队员，现任康陶外勤专员。"
+      },
+      "source_format": "manual",
+      "updated_at": ""
+    }
+  ],
+  "launch": {
+    "start": "2049-01-01T09:17:00",
+    "location": "101临时公寓",
+    "contact": "凯瑟琳·沃德",
+    "greeting": "09:06　起了没？\n09:12　你家有锅吧？\n\n门外传来K的声音。\n“101？新年快乐！我带了鸡蛋、面包、火腿，还有两个西红柿。厨房还没收拾出来，借你家做顿早饭？”",
+    "catalog": {
+      "k46": {
+        "name": "康陶 K-46",
+        "category": "weapon",
+        "kind": "智能重型冲锋枪",
+        "damage": "3d6",
+        "capacity": 40,
+        "rof": 1,
+        "skill": "手枪",
+        "auto": 3,
+        "price": 1000,
+        "quality": 1,
+        "smart": true
+      },
+      "ammo_k46": {
+        "name": "康陶 K-46 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "k48": {
+        "name": "康陶 K-48",
+        "category": "weapon",
+        "kind": "智能突击步枪",
+        "damage": "5d6",
+        "capacity": 25,
+        "rof": 1,
+        "skill": "长枪",
+        "auto": 4,
+        "price": 2000,
+        "quality": 1,
+        "smart": true
+      },
+      "ammo_k48": {
+        "name": "康陶 K-48 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "p45": {
+        "name": "康陶 P-45",
+        "category": "weapon",
+        "kind": "智能勤务手枪",
+        "damage": "3d6",
+        "capacity": 12,
+        "rof": 2,
+        "skill": "手枪",
+        "auto": 0,
+        "price": 1000,
+        "quality": 1,
+        "smart": true
+      },
+      "ammo_p45": {
+        "name": "康陶 P-45 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "42": {
+        "name": "康陶42式",
+        "category": "weapon",
+        "kind": "12.7毫米转轮手枪",
+        "damage": "4d6",
+        "capacity": 6,
+        "rof": 1,
+        "skill": "手枪",
+        "auto": 0,
+        "price": 2000,
+        "quality": 0,
+        "smart": false
+      },
+      "ammo_42": {
+        "name": "康陶42式 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "s43": {
+        "name": "康陶 S-43",
+        "category": "weapon",
+        "kind": "勤务霰弹枪",
+        "damage": "5d6",
+        "capacity": 6,
+        "rof": 1,
+        "skill": "长枪",
+        "auto": 0,
+        "price": 500,
+        "quality": 0,
+        "smart": false
+      },
+      "ammo_s43": {
+        "name": "康陶 S-43 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "r41": {
+        "name": "康陶 R-41",
+        "category": "weapon",
+        "kind": "精确射击步枪",
+        "damage": "5d6",
+        "capacity": 5,
+        "rof": 1,
+        "skill": "长枪",
+        "auto": 0,
+        "price": 1000,
+        "quality": 0,
+        "smart": false
+      },
+      "ammo_r41": {
+        "name": "康陶 R-41 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "knife": {
+        "name": "康陶制式野战刀",
+        "category": "weapon",
+        "kind": "中型近战武器",
+        "damage": "2d6",
+        "capacity": 0,
+        "rof": 2,
+        "skill": "近战武器",
+        "auto": 0,
+        "price": 50,
+        "quality": 0,
+        "smart": false
+      },
+      "m38": {
+        "name": "Militech M-38 Duty",
+        "category": "weapon",
+        "kind": "智能重型手枪",
+        "damage": "3d6",
+        "capacity": 12,
+        "rof": 2,
+        "skill": "手枪",
+        "auto": 0,
+        "price": 500,
+        "quality": 0,
+        "smart": true
+      },
+      "ammo_m38": {
+        "name": "Militech M-38 Duty 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "p12": {
+        "name": "Constitution Arms P12",
+        "category": "weapon",
+        "kind": "霰弹枪",
+        "damage": "5d6",
+        "capacity": 6,
+        "rof": 1,
+        "skill": "长枪",
+        "auto": 0,
+        "price": 500,
+        "quality": 0,
+        "smart": false
+      },
+      "ammo_p12": {
+        "name": "Constitution Arms P12 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "ars5": {
+        "name": "Mustang Arms ARS-5",
+        "category": "weapon",
+        "kind": "冲锋枪",
+        "damage": "2d6",
+        "capacity": 30,
+        "rof": 1,
+        "skill": "手枪",
+        "auto": 3,
+        "price": 500,
+        "quality": 0,
+        "smart": false
+      },
+      "ammo_ars5": {
+        "name": "Mustang Arms ARS-5 备用弹药",
+        "category": "item",
+        "stack": true
+      },
+      "fold": {
+        "name": "Kendachi Pocket-9",
+        "category": "weapon",
+        "kind": "折刀",
+        "damage": "1d6",
+        "capacity": 0,
+        "rof": 2,
+        "skill": "近战武器",
+        "auto": 0,
+        "price": 30,
+        "quality": 0,
+        "smart": false
+      },
+      "locker": {
+        "name": "公司装备柜",
+        "category": "item"
+      },
+      "car": {
+        "name": "东风猛士 M47 企业勤务型",
+        "category": "vehicle",
+        "kind": "2047年 · 深灰五座四驱 · 101与K授权驾驶"
+      },
+      "old": {
+        "name": "Thorton Celeris 2039",
+        "category": "vehicle",
+        "kind": "深红掀背车 · 约143000公里 · 左后门划痕，中控换过",
+        "price": 12000
+      },
+      "box": {
+        "name": "工业运输箱",
+        "category": "item"
+      },
+      "ex4": {
+        "name": "康陶 EX-4 外骨骼辅助突击装甲",
+        "category": "armor",
+        "head": 13,
+        "body": 14,
+        "power": true,
+        "price": 5000,
+        "kind": "助力时力量+2、MOVE−1，断电时REF/DEX−2、MOVE−3，隐匿−2。非ACPA。"
+      },
+      "vest": {
+        "name": "康陶轻型护甲夹克",
+        "category": "armor",
+        "body": 11
+      },
+      "helmet": {
+        "name": "康陶轻型防护头盔",
+        "category": "armor",
+        "head": 7
+      },
+      "patrol": {
+        "name": "Militech Patrol-40",
+        "category": "armor",
+        "body": 11
+      },
+      "phone": {
+        "name": "智能手机",
+        "category": "item",
+        "stack": false
+      },
+      "kphone": {
+        "name": "Ziggurat One 47",
+        "category": "item",
+        "stack": false
+      },
+      "radio": {
+        "name": "企业加密通讯终端",
+        "category": "item",
+        "stack": false
+      },
+      "id": {
+        "name": "员工证",
+        "category": "item",
+        "stack": false
+      },
+      "key": {
+        "name": "公寓门卡",
+        "category": "item",
+        "stack": false
+      },
+      "light": {
+        "name": "战术手电",
+        "category": "item",
+        "stack": false
+      },
+      "bag": {
+        "name": "外勤背包",
+        "category": "item",
+        "stack": false
+      },
+      "kit": {
+        "name": "急救包",
+        "category": "item",
+        "stack": false
+      },
+      "work": {
+        "name": "工作服",
+        "category": "item",
+        "stack": true
+      },
+      "suit": {
+        "name": "外勤服",
+        "category": "item",
+        "stack": true
+      },
+      "watch": {
+        "name": "父亲的旧手表",
+        "category": "item",
+        "stack": false
+      },
+      "oldcom": {
+        "name": "Militech Com-Police 4（警网授权已撤销）",
+        "category": "item",
+        "stack": false
+      },
+      "klight": {
+        "name": "NightTech L6",
+        "category": "item",
+        "stack": false
+      },
+      "papers": {
+        "name": "个人证件",
+        "category": "item",
+        "stack": false
+      },
+      "casual": {
+        "name": "日常便服",
+        "category": "item",
+        "stack": false
+      },
+      "pack": {
+        "name": "普通双肩包",
+        "category": "item",
+        "stack": false
+      },
+      "med": {
+        "name": "Trauma Team First Response",
+        "category": "item",
+        "stack": false
+      },
+      "pc0": {
+        "name": "康陶 NL-46M",
+        "category": "cyberware",
+        "implant": "神经连接",
+        "loss": 7
+      },
+      "pc1": {
+        "name": "康陶 IF-47",
+        "category": "cyberware",
+        "implant": "腕部接口",
+        "loss": 7
+      },
+      "pc2": {
+        "name": "康陶 SG-45",
+        "category": "cyberware",
+        "implant": "智能握把",
+        "loss": 3
+      },
+      "pc3": {
+        "name": "康陶 CS-44",
+        "category": "cyberware",
+        "implant": "芯片槽",
+        "loss": 7
+      },
+      "pc4": {
+        "name": "康陶 BM-46",
+        "category": "cyberware",
+        "implant": "身体监测",
+        "loss": 0
+      },
+      "k0": {
+        "name": "Dynalar N-40",
+        "category": "cyberware",
+        "implant": "神经连接",
+        "loss": 7
+      },
+      "k1": {
+        "name": "Dynalar Connect-42",
+        "category": "cyberware",
+        "implant": "腕部接口",
+        "loss": 7
+      },
+      "k2": {
+        "name": "Militech PalmLink P3",
+        "category": "cyberware",
+        "implant": "智能握把",
+        "loss": 3
+      },
+      "k3": {
+        "name": "Medtech LifeWatch 5",
+        "category": "cyberware",
+        "implant": "身体监测",
+        "loss": 0
+      },
+      "tool0": {
+        "name": "企业便携计算机",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool1": {
+        "name": "便携通讯基站",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool2": {
+        "name": "小型侦察无人机",
+        "category": "tool",
+        "skill": "感知",
+        "quality": 1
+      },
+      "tool3": {
+        "name": "低可探测侦察无人机",
+        "category": "tool",
+        "skill": "感知",
+        "quality": 1
+      },
+      "tool4": {
+        "name": "电子维修工具箱",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool5": {
+        "name": "机械维修工具箱",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool6": {
+        "name": "车辆维修工具箱",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool7": {
+        "name": "专业医疗箱",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool8": {
+        "name": "EX-4充电设备",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool9": {
+        "name": "EX-4备用电池组",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      },
+      "tool10": {
+        "name": "便携储能设备",
+        "category": "tool",
+        "skill": "",
+        "quality": 0
+      }
+    },
+    "issues": [
+      {
+        "template": "locker",
+        "holder": "",
+        "location": "101临时公寓",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "car",
+        "holder": "pc",
+        "location": "公寓地下停车场",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "old",
+        "holder": "k",
+        "location": "公寓停车场",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "box",
+        "holder": "",
+        "location": "101临时公寓",
+        "owner": "corp",
+        "quantity": 1,
+        "ref": "box0"
+      },
+      {
+        "template": "box",
+        "holder": "",
+        "location": "101临时公寓",
+        "owner": "corp",
+        "quantity": 1,
+        "ref": "box1"
+      },
+      {
+        "template": "k46",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "k48",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "p45",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "knife",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "ex4",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "vest",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "helmet",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "bag",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "kit",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "work",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 2
+      },
+      {
+        "template": "suit",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 2
+      },
+      {
+        "template": "id",
+        "holder": "pc",
+        "location": "101临时公寓",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "radio",
+        "holder": "pc",
+        "location": "101临时公寓",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "phone",
+        "holder": "pc",
+        "location": "随身",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "key",
+        "holder": "pc",
+        "location": "随身",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "papers",
+        "holder": "pc",
+        "location": "随身",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "casual",
+        "holder": "pc",
+        "location": "随身",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "42",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "s43",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "r41",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "light",
+        "holder": "pc",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "pc0",
+        "holder": "pc",
+        "location": "植入",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "pc1",
+        "holder": "pc",
+        "location": "植入",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "pc2",
+        "holder": "pc",
+        "location": "植入",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "pc3",
+        "holder": "pc",
+        "location": "植入",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "pc4",
+        "holder": "pc",
+        "location": "植入",
+        "owner": "pc",
+        "quantity": 1
+      },
+      {
+        "template": "k46",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "k48",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "p45",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "knife",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "ex4",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "vest",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "helmet",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "bag",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "kit",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "work",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 2
+      },
+      {
+        "template": "suit",
+        "holder": "k",
+        "location": "locker",
+        "owner": "corp",
+        "quantity": 2
+      },
+      {
+        "template": "id",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "radio",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "kphone",
+        "holder": "k",
+        "location": "随身",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "key",
+        "holder": "k",
+        "location": "随身",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "papers",
+        "holder": "k",
+        "location": "随身",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "casual",
+        "holder": "k",
+        "location": "随身",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "m38",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "p12",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "ars5",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "fold",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "patrol",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "watch",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "oldcom",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "klight",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "pack",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "med",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "k0",
+        "holder": "k",
+        "location": "植入",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "k1",
+        "holder": "k",
+        "location": "植入",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "k2",
+        "holder": "k",
+        "location": "植入",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "k3",
+        "holder": "k",
+        "location": "植入",
+        "owner": "k",
+        "quantity": 1
+      },
+      {
+        "template": "ammo_k46",
+        "holder": "",
+        "location": "box0",
+        "owner": "corp",
+        "quantity": 160
+      },
+      {
+        "template": "ammo_k48",
+        "holder": "",
+        "location": "box0",
+        "owner": "corp",
+        "quantity": 100
+      },
+      {
+        "template": "ammo_p45",
+        "holder": "",
+        "location": "box0",
+        "owner": "corp",
+        "quantity": 48
+      },
+      {
+        "template": "ammo_42",
+        "holder": "",
+        "location": "box0",
+        "owner": "corp",
+        "quantity": 24
+      },
+      {
+        "template": "ammo_s43",
+        "holder": "",
+        "location": "box0",
+        "owner": "corp",
+        "quantity": 24
+      },
+      {
+        "template": "ammo_r41",
+        "holder": "",
+        "location": "box0",
+        "owner": "corp",
+        "quantity": 20
+      },
+      {
+        "template": "ammo_m38",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 24
+      },
+      {
+        "template": "ammo_p12",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 12
+      },
+      {
+        "template": "ammo_ars5",
+        "holder": "k",
+        "location": "K临时公寓",
+        "owner": "k",
+        "quantity": 60
+      },
+      {
+        "template": "tool0",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool0",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool1",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool2",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool2",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool3",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool4",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool5",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool6",
+        "holder": "",
+        "location": "car",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool7",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool8",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool8",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool9",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool9",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      },
+      {
+        "template": "tool10",
+        "holder": "",
+        "location": "box1",
+        "owner": "corp",
+        "quantity": 1
+      }
+    ],
+    "balances": {
+      "bank": 12000,
+      "cash": 500,
+      "company": 30000,
+      "k_bank": 1350,
+      "k_cash": 120,
+      "loan": 6500
+    },
+    "monthly": {
+      "bank": 6000,
+      "k_bank": 3500,
+      "subsidy": 800,
+      "rent": 1500,
+      "payment": 450
+    },
+    "todos": [
+      {
+        "id": "OPS-001",
+        "title": "建立夜之城外勤行动基地",
+        "phase": "进行中",
+        "priority": "high",
+        "detail": "临时住所能办公过夜，但缺少维修和仓储条件。找一处能停放车辆、维护装备、储存物资并安排长期居住的独立场地。可另选地点。"
+      },
+      {
+        "id": "OPS-001-A",
+        "parent": "OPS-001",
+        "title": "海伍德旧汽修厂现场接管",
+        "phase": "待处理",
+        "location": "海伍德工业区",
+        "detail": "旧汽修厂、后院、仓库及附属公寓具备交接条件。当地小帮派占用部分车间和车位。目标是取得现场控制，让公司人员正常进驻。行政及法务处理后续手续。资料有近期照片和场地平面图。无指定手段和期限。"
+      }
+    ]
+  }
+}

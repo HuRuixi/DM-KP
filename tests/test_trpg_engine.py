@@ -668,7 +668,7 @@ def test_modules_loading_and_secrets_redaction():
         assert full.persona.sheet is not None
         if full.id in ("coc7_fog_lighthouse", "dnd5e_ember_crypt", "cpred_neon_debt"):
             assert len(full.companions) >= 1
-    landing = load_module("cpred2049_101_v01")
+    landing = load_module("cpred2049_101_v02")
     assert landing is not None and len(landing.companions) == 1
     assert landing.companions[0].name == "凯瑟琳·沃德"
     assert load_module("does_not_exist") is None
@@ -1334,25 +1334,25 @@ def test_cpred2049_variant_and_default_wiki():
     # cpred2049 的开局模组：新规则集下可见，静态内容完整，开局不崩溃
     from trpg.modules import load_module
 
-    landing = load_module("cpred2049_101_v01")
+    landing = load_module("cpred2049_101_v02")
     assert landing is not None
     assert landing.ruleset == "cpred2049"
-    assert landing.title == "康陶利剑 · 101 V0.1"
+    assert landing.title == "康陶 · 夜之城外勤组 v0.2"
     assert landing.persona.name == "101"
     assert "外事保卫部队" in landing.persona.description
     assert landing.persona.sheet is not None
     assert landing.persona.sheet.ruleset == "cpred2049"
-    assert landing.persona.sheet.skills["长枪"] == 3
+    assert landing.persona.sheet.skills["长枪"] == 6
     assert landing.persona.sheet.skills["驾驶"] == 4
+    assert not landing.persona.sheet.inventory and landing.launch["issues"]
     assert landing.persona.sheet.resources["HP"].max == 45
-    assert landing.persona.sheet.inventory == ["微型冲锋枪", "短刀", "随身电子设备"]
     assert len(landing.companions) == 1
     kira = landing.companions[0]
     assert kira.name == "凯瑟琳·沃德" and kira.ruleset == "cpred2049"
     assert kira.sheet is not None and kira.sheet.ruleset == "cpred2049"
-    assert "NCPD" in kira.description and kira.sheet.skills["自动射击"] == 4
-    assert "抵达海伍德" in landing.secrets and "汽修厂" in landing.secrets
-    assert "海伍德工业区" in landing.scenario and "凯瑟琳·沃德" in landing.secrets
+    assert "NCPD" in kira.sheet.notes and kira.sheet.skills["自动射击"] == 3
+    assert "汽修厂" in landing.launch["todos"][1]["title"]
+    assert "海伍德工业区" in landing.launch["todos"][1]["location"] and "2049年1月1日" in landing.scenario
     landing_state = SessionState(
         title=landing.title,
         ruleset=landing.ruleset,

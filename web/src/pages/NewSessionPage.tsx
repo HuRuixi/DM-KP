@@ -160,6 +160,10 @@ export default function NewSessionPage() {
       const detail = await getModule(modId)
       // 严禁读取或保存 secrets，后端创建会话时根据 module_id 自动加载
       setModuleDetail(detail)
+      if (modId === 'cpred2049_101_v02') {
+        setPrepMode('open_world')
+        setSeedWiki(false)
+      }
       setTitle(detail.title)
       setScenario(detail.scenario)
       if (detail.persona) {

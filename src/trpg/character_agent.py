@@ -136,12 +136,16 @@ class CharacterAgent:
                 break
             hold = _hold_len_for_markers(buf, markers)
             safe_end = len(buf) - hold
+            if state.catalog:
+                safe_end = min(safe_end, buf.find("<<<ACTION>>>") if "<<<ACTION>>>" in buf else len(buf)-11)
             if safe_end > emitted:
                 yield ("token", buf[emitted:safe_end])
                 emitted = safe_end
 
         if not stopped and emitted < len(buf):
-            yield ("token", buf[emitted:])
+            tail = buf.split("<<<ACTION>>>",1)[0] if state.catalog else buf
+            if len(tail) > emitted:
+                yield ("token", tail[emitted:])
 
         cut_text = _truncate_crosstalk(buf.strip(), state, card.name)
         final_text, steps = sanitize_output(

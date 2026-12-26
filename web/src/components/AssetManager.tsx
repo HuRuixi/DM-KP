@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { createSessionAsset, deleteSessionAsset, updateSessionAsset } from '../api/client'
+import { terminalOperation, createSessionAsset, deleteSessionAsset, updateSessionAsset } from '../api/client'
 import type { AssetCategory, PublicSessionState, TrackedAsset } from '../api/types'
 
 const categories: Record<AssetCategory, string> = {
@@ -74,15 +74,38 @@ export function AssetManager({ state, disabled, refresh }: Props) {
     } finally { setBusy(false) }
   }
 
+  const product = state.catalog?.[current?.template_id ?? '']
+  async function operate(op: string) {
+    if (locked || !current) return
+    const count = op === 'consume' ? Number(window.prompt('消耗数量', '1')) : 1
+    if (!count) return
+    setBusy(true)
+    setError('')
+    try {
+      await terminalOperation(state.session_id, op, current.asset_id, count)
+      await refresh()
+    } catch(e) { setError(e instanceof Error ? e.message : '操作失败') }
+    finally { setBusy(false) }
+  }
   const inside = /^@AST-/i.test(current?.location ?? '')
   return <div className="stack" style={{ gap: 8 }}>
     <select className="select" aria-label="管理资产" disabled={locked} value={target}
       onChange={e => { setTarget(e.target.value); setError('') }}>
       <option value="">管理资产…</option>
       <option value="new">＋ 新增资产</option>
-      {assets.map(a => <option key={a.asset_id} value={a.asset_id}>{a.asset_id} · {a.name} · {a.owner || '无归属'}</option>)}
+      {assets.map(a => <option key={a.asset_id} value={a.asset_id}>{a.asset_id} · {a.name} · {a.holder || a.owner || '无归属'}{a.equipped ? ' · 已启用' : ''}</option>)}
     </select>
-    {target && (current || target === 'new') && <form className="stack" key={target} onSubmit={submit}>
+    {product && current && <div className="stack" style={{fontSize:12,gap:6}}>
+      <strong>{product.name} · {product.kind || product.implant || current.category}</strong>
+      <span>{locationText(current, assets)} · {current.status} {product.price ? ' · ' + product.price + ' eb' : ''}</span>
+      {product.damage && <span>{product.skill} · {product.damage} · ROF {product.rof} · 容量 {product.capacity} · 品质 +{product.quality}</span>}
+      {!!(product.head || product.body) && <span>头部 SP {product.head} · 躯干 SP {product.body}</span>}
+      {product.stack && <button disabled={locked || !current.quantity} className="btn btn-sm" onClick={()=>operate('consume')}>消耗 · 余 {current.quantity}</button>}
+      {product.power && <button disabled={locked} className="btn btn-sm" onClick={()=>operate('power')}>{current.powered?'关闭助力':'恢复助力'}</button>}
+      {product.smart && <button disabled={locked || !current.equipped} className="btn btn-sm" onClick={()=>operate('connect')}>{current.connected?'断开智能连接':'接入智能武器（需启用）'}</button>}
+      {product.implant && <span>已植入 · 不可通过普通物品栏转移</span>}
+    </div>}
+    {!product?.implant && target && (current || target === 'new') && <form className="stack" key={target} onSubmit={submit}>
       <fieldset className="stack" disabled={locked} style={{ border: 0, padding: 0, minWidth: 0, gap: 7 }}>
         <label>名称<input className="input" required name="name" defaultValue={current?.name} /></label>
         <label>类别<select className="select" name="category" defaultValue={current?.category ?? 'item'}>

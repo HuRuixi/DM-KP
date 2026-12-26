@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   askTerminalAssistant,
+  patchSession,
   createTerminalTodo,
   deleteTerminalTodo,
   getSessionTerminal,
@@ -15,6 +16,7 @@ import type {
   SpeakerStrategy,
   TerminalDashboard,
 } from '../api/types'
+import { AccountsPanel } from "../components/AccountsPanel"
 import { AssetManager, locationText } from '../components/AssetManager'
 import { CheckCard } from '../components/CheckCard'
 import { HumanizerPanel } from '../components/HumanizerPanel'
@@ -199,6 +201,7 @@ export default function TabletopPage() {
     setTerminalErr(null)
     try {
       await patchSessionClock(state.session_id, { advance_minutes: minutes })
+      await loadSession(state.session_id)
       await loadTerminal()
     } catch (err) {
       setTerminalErr(err instanceof Error ? err.message : '推进游戏时钟失败')
@@ -1292,6 +1295,18 @@ export default function TabletopPage() {
                 )}
               </div>
 
+              <AccountsPanel state={state} refresh={async()=>{await loadSession(state.session_id); await loadTerminal()}} />
+              <label className="field-hint">有新记录时，每隔以下回合维护 Wiki
+                <select className="select" value={state.wiki_maintain_interval} disabled={isStreaming}
+                  onChange={async e=>{
+                    try {
+                      await patchSession(state.session_id,{wiki_maintain_interval:Number(e.target.value)})
+                      await loadSession(state.session_id)
+                    } catch(err){ setTerminalErr(String(err)) }
+                  }}>
+                  {[...new Set([1,5,10,15,20,30,50,state.wiki_maintain_interval])].map(n=><option value={n} key={n}>{n}</option>)}
+                </select>
+              </label>
               {/* 待办清单 */}
               <div
                 style={{
@@ -1303,7 +1318,7 @@ export default function TabletopPage() {
                 className="stack"
               >
                 <strong style={{ fontSize: 12.5 }}>
-                  ☑ 待办清单（{(terminal?.todos ?? []).filter((t) => !t.done).length}）
+                  ☑ 工作与事务（{(terminal?.todos ?? []).filter((t) => !t.done && !['已取消','已失效'].includes(t.phase??'')).length}）
                 </strong>
                 <div className="row" style={{ gap: 4 }}>
                   <input
@@ -1332,7 +1347,7 @@ export default function TabletopPage() {
                     {(terminal?.todos ?? []).map((todo) => (
                       <div
                         key={todo.id}
-                        className="row"
+                        className="stack"
                         style={{
                           justifyContent: 'space-between',
                           gap: 6,
@@ -1360,6 +1375,27 @@ export default function TabletopPage() {
                             {todo.title}
                           </span>
                         </label>
+                        <div className="field-hint">{todo.parent && '↳ ' + todo.parent + ' · '}{todo.id} · {todo.done?'已完成':todo.phase}
+                          {todo.location && ' · '+todo.location} {todo.asset_id}
+                        </div>
+                        {todo.detail && <div style={{fontSize:12,lineHeight:1.65}}>{todo.detail}</div>}
+                        <div className="row-wrap">
+                          {!todo.done && <select className="select" aria-label="事务状态" value={todo.phase}
+                            onChange={async e=>{
+                              try { await updateTerminalTodo(state.session_id,todo.id,{phase:e.target.value}); await loadTerminal() }
+                              catch(err){ setTerminalErr(String(err)) }
+                            }}>
+                            {['计划中','待处理','进行中','等待中','已取消','已失效'].map(v=><option key={v}>{v}</option>)}
+                          </select>}
+                          <button className="btn btn-sm" onClick={async()=>{
+                            const title = window.prompt('事项名称',todo.title)?.trim()
+                            if(!title) return
+                            const detail = window.prompt('事项说明',todo.detail)
+                            if(detail === null) return
+                            try {await updateTerminalTodo(state.session_id,todo.id,{title,detail}); await loadTerminal()}
+                            catch(err){setTerminalErr(String(err))}
+                          }}>编辑</button>
+                        </div>
                         <button
                           type="button"
                           className="btn btn-ghost btn-xs"

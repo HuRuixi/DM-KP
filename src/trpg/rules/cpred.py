@@ -139,7 +139,7 @@ _CPRED_SKILL_ALIASES: Dict[str, str] = {
     "散弹枪": "长枪",
     "卡宾枪": "长枪",
     "猎枪": "长枪",
-    "冲锋枪": "自动射击",
+    "冲锋枪": "手枪",
     "机枪": "自动射击",
     "自动步枪": "自动射击",
     "连发": "自动射击",
@@ -247,7 +247,7 @@ _CPRED_WEAPON_ALIASES: Dict[str, str] = {
     "点射": "手枪",
     # 自动射击
     "自动射击": "自动射击",
-    "冲锋枪": "自动射击",
+    "冲锋枪": "手枪",
     "机枪": "自动射击",
     "轻机枪": "自动射击",
     "重机枪": "自动射击",
@@ -456,6 +456,10 @@ class CyberpunkRedRuleset(Ruleset):
         cleaned = (target or "").strip()
         if not cleaned:
             return None, None
+        if any(x in cleaned for x in ("扫射", "自动射击", "全自动", "连发")):
+            return "自动射击", "alias"
+        if "冲锋枪" in cleaned:
+            return "手枪", "alias"
         if cleaned in _WEAPON_SKILLS:
             return cleaned, "exact"
         cleaned_l = cleaned.lower()
@@ -678,6 +682,13 @@ class CyberpunkRedRuleset(Ruleset):
             rolls = [d10]
             roll_desc = f"1d10[{d10}]"
 
+        if sheet and '有效力量' in sheet.derived:
+            adj = sheet.derived
+            physical = {k:sheet.attributes[k] + adj.get(k+'修正',0) for k in ('REF','DEX')}
+            physical['MOVE'] = sheet.attributes['MOVE'] + adj['移动修正']
+            if req.kind == 'attribute' and req.target.upper() in ('BODY','体格','力量'):
+                physical['BODY'] = adj['有效力量']
+            sheet = sheet.model_copy(update={'attributes':{**sheet.attributes,**physical}})
         bonus, bonus_desc, _ = self._bonus_for(req, sheet)
         wound_pen, wound_label = _wound_penalty(sheet)
         equip_bonus, breakdown = compute_equipment_modifiers(

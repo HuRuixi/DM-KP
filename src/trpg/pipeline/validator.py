@@ -253,6 +253,18 @@ class DefaultStateChangeValidator(StateChangeValidator):
 
             sheet = self._find_sheet(state, actor)
             updated = req.model_copy(update={"actor": actor})
+            if updated.kind == 'attack' and state.catalog:
+                for item in state.assets:
+                    template = state.catalog.get(item.template_id)
+                    if not template or template.category != 'weapon':
+                        continue
+                    if updated.target.strip() not in (item.asset_id, item.name):
+                        continue
+                    if (item.holder or item.owner) != actor or not item.equipped:
+                        continue
+                    auto = template.auto and any(x in req.reason for x in ('扫射','自动射击','连发'))
+                    updated.target = '自动射击' if auto else template.skill
+                    break
 
             # 伤害 / 自定义骰 / 理智检定表达式合法性校验
             if updated.kind == "damage" and updated.dice and not self._is_valid_dice_expr(updated.dice):

@@ -70,6 +70,7 @@ class TurnGraphState(TypedDict, total=False):
     immediate_checks: List[CheckRequest]
     deferred_checks: List[CheckRequest]
     roll_targets: List[CheckRequest]
+    fixed_opening: bool
     scheduled_companions: List[CharacterCard]
     pc_fallen: bool
     pc_fallen_reason: str
@@ -372,6 +373,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         return {"trace": trace}
 
     def dismiss_checks(gstate: TurnGraphState) -> Dict[str, Any]:
+        session.state.pending_seconds = None
         trace = list(gstate.get("trace", [])) + ["dismiss_checks"]
         if session.state.pending_checks:
             names = "、".join(f"{c.actor}({c.target or c.kind})" for c in session.state.pending_checks)
@@ -395,6 +397,17 @@ def build_trpg_turn_graph(session: "TRPGSession"):
 
     def opening_companions(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["opening_companions"]
+        if session.state.catalog:
+            from .modules import load_module
+            mod = load_module(session.state.module_id)
+            if mod and mod.launch:
+                for name, kind, line in [('DM','dm',mod.opening_hook),
+                        (mod.launch['contact'],'character',mod.launch['greeting'])]:
+                    if kind == 'character' and (not session._find_card(name) or name in session.state.muted):
+                        continue
+                    msg = session._append(name, kind, line)
+                    _emit({'type':'message','message':msg.model_dump()})
+                return {"fixed_opening":True, "trace":trace}
         user_name = session.state.persona.name
         for card in session.state.characters:
             if card.first_mes.strip():
@@ -420,6 +433,14 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             meta = {"ooc": True, "intent": parsed.intent}
         user_msg = session._append(speaker, "user", raw_text, meta=meta)
         _emit({"type": "message", "message": user_msg.model_dump()})
+        from .pipeline.scheduler import conversation_target
+        from .pipeline.scheduler import DefaultCompanionScheduler
+        card = (conversation_target(session.state, parsed)
+                if type(session.pipeline.scheduler) is DefaultCompanionScheduler
+                and session.state.speaker_strategy == "natural" else None)
+        if card and not _detect_pc_terminal_reason(session):
+            return {"trace":trace, "scheduled_companions":[card],
+                    "patch":SessionPatch(time_advance_seconds=max(5,len(raw_text)//3+5))}
         return {"trace": trace}
 
     def snapshot_continue(gstate: TurnGraphState) -> Dict[str, Any]:
@@ -509,6 +530,10 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             return {"immediate_checks": [], "deferred_checks": [], "trace": trace}
         patch = gstate.get("patch")
         reqs = list(patch.check_requests) if (patch is not None and patch.check_requests) else []
+        if reqs and gstate.get("act_type") != "start" and not session._is_any_ooc(parsed):
+            from .world_clock import turn_seconds
+            session.state.pending_seconds = turn_seconds(
+                parsed.clean_text if parsed else "", session.state.game_clock, patch)
         if not reqs:
             session.state.phase = "idle"
             return {"immediate_checks": [], "deferred_checks": [], "trace": trace}
@@ -792,8 +817,12 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     )
 
     workflow.add_edge("campaign_prep", "opening_companions")
-    workflow.add_edge("opening_companions", "context_assemble")
-    workflow.add_edge("record_user_action", "context_assemble")
+    workflow.add_conditional_edges("opening_companions",
+        lambda st: "finalize" if st.get("fixed_opening") else "context_assemble",
+        ["finalize","context_assemble"])
+    workflow.add_conditional_edges("record_user_action",
+        lambda st: "companions_act" if st.get("scheduled_companions") else "context_assemble",
+        ["companions_act","context_assemble"])
     workflow.add_edge("snapshot_continue", "context_assemble")
     workflow.add_edge("context_assemble", "dm_narrate")
     workflow.add_edge("dm_narrate", "validate_patch")

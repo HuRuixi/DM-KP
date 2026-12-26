@@ -331,3 +331,5 @@ __all__ = [
     "apply_wiki_timed_effects",
     "filter_protected_memories",
 ]
+
+__version__ = "0.2.0"

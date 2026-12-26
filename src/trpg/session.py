@@ -265,11 +265,15 @@ class TRPGSession:
             except ImportError:
                 pass
 
+        from .operations import record_work, sync_work
+        from .gear import project_gear
+        project_gear(self.state)
+        for event in record_work(self.state, patch.work_updates):
+            msgs.append(self.add_system_note('事务更新 · ' + event))
+        sync_work(self.state)
         if patch.scene is not None:
             if patch.scene.location:
                 self.state.scene.location = patch.scene.location
-            if patch.scene.time:
-                self.state.scene.time = patch.scene.time
             if patch.scene.mood:
                 self.state.scene.mood = patch.scene.mood
 
@@ -458,6 +462,8 @@ class TRPGSession:
             adversary_updates=vrep.valid_adversary_updates,
             asset_updates=vrep.valid_asset_updates,
             time_advance_minutes=patch.time_advance_minutes,
+            time_advance_seconds=patch.time_advance_seconds,
+            work_updates=patch.work_updates,
         )
         sys_msgs = self._apply_patch_meta(validated_patch)
         if vrep.issues:
@@ -724,6 +730,16 @@ class TRPGSession:
                 yield {"type": "token", "id": msg.id, "text": payload}
             elif kind == "text":
                 final_text = payload
+        if self.state.catalog and "<<<ACTION>>>" in final_text:
+            from .gear import character_action
+            final_text, _, command = final_text.partition("<<<ACTION>>>")
+            final_text = final_text.strip()
+            if not reuse_message_id and not prev_swipes:
+                try:
+                    msg.meta["action"] = character_action(self.state,card,command)
+                except (ValueError,TypeError,KeyError):
+                    msg.meta["action"] = "动作未通过归属或可用性检查"
+                final_text += "\n〔" + msg.meta["action"] + "〕"
         msg.content = final_text
         reasoning_text = "".join(reasoning_buf).strip() or getattr(self.character_agent, "last_reasoning", "")
         if reasoning_text:
@@ -819,6 +835,10 @@ class TRPGSession:
                     }
             except Exception as e:
                 yield {"type": "progress", "text": f"初始 wiki 生成跳过：{e}"}
+
+        if self.state.catalog and self.state.prep_mode == "open_world":
+            self.state.prep_done = True
+            return
 
         # 3. 隐式生成故事大纲并确定重点查阅的 Wiki 页面（不向玩家泄露大纲内容）
         if not self.state.prep_done:
@@ -1021,13 +1041,18 @@ class TRPGSession:
                     if m.kind == "user" and not m.meta.get("ooc"):
                         action_text = m.content
                         break
-            declared_min = patch.time_advance_minutes if patch is not None else None
-            minutes = infer_turn_minutes(action_text, self.state.game_clock, declared_minutes=declared_min)
-            if minutes > 0:
-                clk_res = advance_game_clock(
-                    self.state.game_clock, minutes, reason=action_text[:40]
-                )
-                self.state.scene.time = clk_res["new_formatted"]
+            from .operations import settle, sync_work
+            from .world_clock import turn_seconds
+            clock = self.state.game_clock
+            elapsed = self.state.pending_seconds
+            self.state.pending_seconds = None
+            if elapsed is None:
+                elapsed = turn_seconds(action_text, clock, patch)
+            minutes, clock.second = divmod(clock.second + elapsed, 60)
+            clk_res = advance_game_clock(clock, minutes, reason=action_text[:40])
+            settle(self.state)
+            sync_work(self.state)
+            if minutes:
                 clock_alerts: List[str] = []
                 for appt in clk_res["due_appointments"]:
                     clock_alerts.append(f"预约到期「{appt['title']}」")

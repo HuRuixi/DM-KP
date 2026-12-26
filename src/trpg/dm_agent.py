@@ -109,7 +109,15 @@ def build_session_patch(narration: str, data: Dict[str, Any]) -> SessionPatch:
     if not isinstance(wiki_notes, str):
         wiki_notes = ""
 
+    from .models import WorkChange
+    def duration(key, limit):
+        value = data.get(key)
+        return value if type(value) is int and 0 <= value <= limit else None
+
     return SessionPatch(
+        time_advance_minutes=duration("time_advance_minutes", 10080),
+        time_advance_seconds=duration("time_advance_seconds", 604800),
+        work_updates=_parse_list_models(data.get("work_updates"), WorkChange),
         narration=clean_narration,
         state_changes=state_changes,
         sheet_changes=sheet_changes,
@@ -215,6 +223,7 @@ class DMAgent:
             narration,
             config=cfg,
             pc_name=state.persona.name,
+            other_names=[n for a in state.characters for n in (a.name,*a.aliases)],
             is_ooc=is_ooc,
         )
         self.last_reasoning = reasoning.strip()
@@ -275,6 +284,7 @@ class DMAgent:
             narration,
             config=cfg,
             pc_name=state.persona.name,
+            other_names=[n for a in state.characters for n in (a.name,*a.aliases)],
             is_ooc=is_ooc,
         )
         self.last_reasoning = "".join(reasoning_parts).strip()

@@ -252,6 +252,7 @@ class UpdateTodoRequest(BaseModel):
     title: Optional[str] = None
     detail: Optional[str] = None
     priority: Optional[Literal["low", "normal", "high"]] = None
+    phase: Optional[Literal["计划中","待处理","进行中","等待中","已取消","已失效"]] = None
     done: Optional[bool] = None
     due_minute: Optional[int] = None
 
@@ -520,6 +521,17 @@ def create_session(body: CreateSessionRequest) -> dict:
         variables=variables,
         wiki=wiki,
     )
+    if module_id:
+        from trpg.modules import load_module
+        from trpg.gear import launch_campaign
+        mod = load_module(module_id)
+        if mod and mod.launch:
+            if state.ruleset != mod.ruleset:
+                raise HTTPException(422, '本模组需要匹配的规则集')
+            try:
+                launch_campaign(state, mod)
+            except (KeyError, ValueError) as exc:
+                raise HTTPException(422, f'初始化失败，请选用模组原配角色：{exc}') from exc
     session_id = get_trpg_store().create_session(state)
     return {
         "session_id": session_id,
@@ -1347,6 +1359,10 @@ def delete_session_asset(session_id: str, asset_id: str) -> dict:
         existing = find_asset(state, asset_id=asset_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"未找到资产：{asset_id}")
+        if existing.template_id and state.catalog[existing.template_id].implant:
+            raise HTTPException(409, '不能直接删除植入物')
+        if any(t.asset_id == asset_id for t in state.terminal.todos):
+            raise HTTPException(409, '仍有事务引用这件资产')
         if any(a.location.strip().casefold() == "@" + existing.asset_id.casefold() for a in state.assets):
             raise HTTPException(status_code=409, detail="请先移出容器中的资产。")
         save_turn_snapshot(state)
@@ -1396,10 +1412,13 @@ def patch_session_clock(session_id: str, body: ClockPatchRequest) -> dict:
         if body.default_turn_minutes is not None:
             clock.default_turn_minutes = int(body.default_turn_minutes)
         if body.total_minutes is not None:
+            clock.second = 0
             clock.total_minutes = max(0, int(body.total_minutes))
         if body.advance_minutes is not None:
             advance_result = advance_game_clock(clock, int(body.advance_minutes), reason=body.reason)
 
+        from trpg.operations import settle
+        settle(state)
         if body.add_appointment is not None:
             raw_appt = body.add_appointment
             title = str(raw_appt.get("title") or "").strip()
@@ -1503,6 +1522,7 @@ def create_terminal_todo(session_id: str, body: CreateTodoRequest) -> dict:
         store = get_trpg_store()
         state = _load_session_or_404(session_id)
         try:
+            save_turn_snapshot(state)
             todo = add_todo(
                 state,
                 title=body.title,
@@ -1533,6 +1553,7 @@ def update_terminal_todo(session_id: str, todo_id: str, body: UpdateTodoRequest)
         store = get_trpg_store()
         state = _load_session_or_404(session_id)
         updates = body.model_dump(exclude_none=True)
+        save_turn_snapshot(state)
         todo = update_todo(state, todo_id, **updates)
         if todo is None:
             raise HTTPException(status_code=404, detail=f"未找到待办：{todo_id}")
@@ -1672,5 +1693,35 @@ def create_session_memory(session_id: str, body: CreateMemoryRequest) -> dict:
             "memory": entry.model_dump(),
             "count": len(state.memory_entries),
         }
+    finally:
+        lock.release()
+
+
+class TerminalOperation(BaseModel):
+    op: Literal['post', 'power', 'connect', 'consume']
+    target: str = Field(min_length=1, max_length=80)
+    amount: int = Field(default=1, ge=-10000000, le=10000000)
+    reason: str = Field(default='', max_length=160)
+
+
+@router.post('/{session_id}/terminal/operations')
+def terminal_operation(session_id: str, body: TerminalOperation) -> dict:
+    """只允许玩家经手动界面提交记账、设备控制与消耗操作。"""
+    from trpg.gear import operate
+    from trpg.operations import post
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, '请等本回合结束')
+    try:
+        state = _load_session_or_404(session_id)
+        save_turn_snapshot(state)
+        if body.op == 'post':
+            post(state, body.target, body.amount, body.reason)
+        else:
+            operate(state, body.target, body.op, body.amount)
+        get_trpg_store().save_session(state)
+        return {'ok': True}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     finally:
         lock.release()

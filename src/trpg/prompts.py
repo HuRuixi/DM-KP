@@ -312,6 +312,12 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
     user_name = state.persona.name
 
     parts = [system_prompt]
+    if state.catalog:
+        items = [a.asset_id+' '+a.name+' '+a.location for a in state.assets
+                 if (a.holder_ref or a.owner_ref) == card.asset_actor_id and a.location!='植入']
+        parts.append("本人可管理的物品（不表示都在手边）："+"；".join(items[:24]))
+        parts.append('只决定自己的动作和台词。受阻或有风险时只描述尝试。实际穿脱本人随身装备可在正文末另起一行附加 <<<ACTION>>>{"id":"AST-0001","op":"equip"}，卸下用 unequip。勿猜编号。')
+
     wiki_text = _wiki_digest(state.wiki, max_chars=900)
     if wiki_text:
         parts.append(wiki_text)

@@ -493,9 +493,13 @@ class DefaultMemoryMaintainer(MemoryMaintainer):
         if (
             session.wiki_agent is not None
             and state.wiki is not None
+            and any(n.strip() for n in state.pending_wiki_notes)
             and state.round % interval == 0
         ):
+            from time import perf_counter
+            start = perf_counter()
             changed, deleted = session.maintain_wiki()
+            yield {"type":"progress","text":f"Wiki 维护耗时 {perf_counter()-start:.2f} 秒"}
             if changed or deleted:
                 yield {"type": "wiki_updated", "changed": changed, "deleted": deleted}
 

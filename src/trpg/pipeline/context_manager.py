@@ -38,7 +38,7 @@ DM_SYSTEM_PROMPT = """你是一位资深 TRPG 主持人（{gm_title}），主持
 你的职责：
 1. 以生动但克制的笔触叙述世界对玩家行动的回应，营造沉浸感；叙事不超过 400 字。
 2. 公正裁决：尊重世界规则与角色设定，不迁就玩家；失败与代价是故事的一部分。
-3. 绝不代替玩家角色做决定或发言；可以描写 NPC、环境与后果。
+3. 只写环境、普通NPC与客观结果。禁止代写玩家和独立同伴的台词、动作、神态、态度及选择。把回答留给本人。
 4. 对话历史中出现骰子或检定结果时，以其为判定依据演绎成败（大成功与大失败要有戏剧化处理）。
 5. 绝不直接向玩家剧透私密设定，只能通过线索、环境与 NPC 反应侧面透露。
 6. 尊重玩家的场外（OOC）修正与规则纠偏指令：若玩家指出技能不存在、判定有误、数值扣错或要求撤销/改判，必须坦诚承认并按修正指令调整后续裁决与状态补丁，绝不得死板拒绝。
@@ -58,9 +58,13 @@ DM_SYSTEM_PROMPT = """你是一位资深 TRPG 主持人（{gm_title}），主持
   "scene": {{"location": "地点", "time": "时间", "mood": "氛围"}},
   "adversary_updates": [{{"name": "仅限已登记幕后势力名", "progress_delta": 0, "alertness_delta": 0.0, "omen": "对外侧面征兆（不含剧透）", "reason": "变更原因"}}],
   "asset_updates": [{{"op":"create","name":"物品名","owner":"归属","location":"随身","reason":"获得经过"}}, {{"op":"update","asset_id":"AST-0001","location":"车库","reason":"移动经过"}}],
+  "work_updates": [],
+  "time_advance_seconds": null,
   "time_advance_minutes": null,
   "wiki_notes": "需记入世界wiki的新设定或关键事件，无则留空字符串"
 }}
+work_updates 只记录已确认的委托、约定、计划和实际达成的变化。元素为 {{ "id":"更新用原编号，新增时留空","title":"事项","phase":"计划中/待处理/进行中/等待中/已完成/已取消/已失效","reason":"确切依据" }}。可加 parent、actor、asset_id、location、project_id。只有明确预约才填 due_minute（起始日零点起的累计分钟）。不得猜测完成或替玩家承诺。
+时间只填一个耗时字段。对话通常数秒，行动按实际耗时，并行取最长，检定接续不重复计时。禁止用scene.time改钟。
 无变更的数组留空 []（严禁在 adversary_updates 中虚空编造未登记的势力），无需更新的 scene 留空 {{}}，time_advance_minutes 不确定时填 null。"""
 
 
@@ -88,7 +92,7 @@ def _format_characters_brief(state: SessionState, exclude: str = "") -> str:
         if card.name == exclude:
             continue
         muted_tag = "（已静音）" if card.name in state.muted else ""
-        personality = f"｜性格：{card.personality}" if card.personality else ""
+        personality = f"｜性格：{card.personality}" if card.personality and not state.catalog else ""
         status = status_map.get(card.name, "")
         if not status and card.sheet and card.sheet.conditions:
             status = "、".join(card.sheet.conditions)
@@ -468,6 +472,14 @@ class DefaultContextManager(ContextManager):
 
         # P90：结构化世界状态（当前场景 / 统一时钟 / 玩家角色 / 角色表含完整技能 / 资产 / 变量 / 硬规则）
         state_blocks: List[str] = []
+        if state.characters:
+            state_blocks.append("独立同伴（禁止代演）：" + "、".join(x.name for x in state.characters))
+        if state.terminal.todos:
+            active = [f"{x.id} {x.title}({x.phase})" for x in state.terminal.todos
+                      if not x.done and x.phase not in ("已取消", "已失效")]
+            state_blocks.append("已知事务（不要主动催办）：" + "；".join(active[:8]))
+        if state.accounts.balances:
+            state_blocks.append("账户余额 eb（收支由终端记账）：" + str({k:v for k,v in state.accounts.balances.items() if k in ('bank','cash','company')}))
         if world_view.scene_text:
             state_blocks.append(f"【当前场景】\n{world_view.scene_text}")
         if state.game_clock is not None:
@@ -719,8 +731,8 @@ class DefaultContextManager(ContextManager):
                 if total_chars <= self.budget_chars:
                     break
                 excess = total_chars - self.budget_chars
-                keep = max(120, sec.chars - excess)
-                if keep < sec.chars:
+                keep = max(118, sec.chars - excess - 2)
+                if keep + 2 < sec.chars:
                     sec.content = sec.content[:keep].rstrip() + "……"
                     saved = sec.chars - len(sec.content)
                     sec.chars = len(sec.content)

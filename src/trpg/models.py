@@ -122,9 +122,40 @@ class AssetChangeRecord(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
 
 
+class Product(BaseModel):
+    name: str
+    category: str = 'item'
+    kind: str = ''
+    skill: str = ''
+    damage: str = ''
+    capacity: int = Field(default=0, ge=0)
+    rof: int = 0
+    auto: int = 0
+    quality: int = 0
+    smart: bool = False
+    price: int = 0
+    stack: bool = False
+    implant: str = ''
+    loss: int = 0
+    head: int = 0
+    body: int = 0
+    power: bool = False
+
+
+class Accounts(BaseModel):
+    balances: Dict[str, int] = Field(default_factory=dict)
+    monthly: Dict[str, int] = Field(default_factory=dict)
+    settled_month: str = ''
+    entries: List[str] = Field(default_factory=list)
+
+
 class TrackedAsset(BaseModel):
     """重要资产记录（分配唯一编号 AST-xxxx，追踪归属、位置、状态与装备加成）。"""
 
+    template_id: str = ''
+    quantity: int = Field(default=1, ge=0)
+    powered: bool = True
+    connected: bool = False
     asset_id: str = Field(default="", description="唯一资产编号（如 AST-0001）")
     name: str = Field(..., description="资产名称")
     category: Literal["weapon", "armor", "tool", "cyberware", "vehicle", "item", "document"] = Field(
@@ -199,6 +230,7 @@ class GameClock(BaseModel):
     """统一游戏时钟（默认 2049-01-01 08:00，以累计分钟作为单一事实源）。"""
 
     start_date: str = Field(default="2049-01-01", description="战役起始公历日期 YYYY-MM-DD")
+    second: int = Field(default=0, ge=0, le=59)
     total_minutes: int = Field(default=8 * 60, ge=0, description="自起始日 00:00 起的累计分钟数")
     default_turn_minutes: int = Field(default=15, ge=0, le=1440, description="普通行动未声明耗时时的默认分钟数")
     appointments: List[ScheduledAppointment] = Field(default_factory=list, description="预约/日程列表")
@@ -215,6 +247,13 @@ class TodoItem(BaseModel):
     title: str = Field(..., description="待办标题")
     detail: str = Field(default="", description="补充说明")
     priority: Literal["low", "normal", "high"] = "normal"
+    parent: str = ''
+    location: str = ''
+    actor_ref: str = ''
+    asset_id: str = ''
+    appointment_id: str = ''
+    project_id: str = ''
+    phase: Literal['计划中','待处理','进行中','等待中','已取消','已失效'] = '待处理'
     done: bool = False
     due_minute: Optional[int] = Field(default=None, description="可选关联游戏时间（分钟）")
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
@@ -311,6 +350,20 @@ class StatePatch(BaseModel):
     reason: str = Field(default="", description="改变既有事实的事件依据")
 
 
+class WorkChange(BaseModel):
+    id: str = ''
+    title: str = Field(default='', max_length=120)
+    detail: str = Field(default='', max_length=800)
+    reason: str = Field(min_length=1, max_length=240)
+    phase: Literal['计划中','待处理','进行中','等待中','已取消','已失效','已完成'] = '待处理'
+    location: str = ''
+    actor: str = ''
+    parent: str = ''
+    asset_id: str = ''
+    project_id: str = ''
+    due_minute: Optional[int] = Field(default=None, ge=0, le=52560000)
+
+
 class SessionPatch(BaseModel):
     """DM 的结构化输出：旁白 + 状态补丁 + 角色表变更 + 检定请求 + 行动建议 + 场景。"""
 
@@ -329,6 +382,8 @@ class SessionPatch(BaseModel):
         default_factory=list,
         description="重要资产归属/位置/状态变更（须说明原因）",
     )
+    work_updates: List[WorkChange] = Field(default_factory=list)
+    time_advance_seconds: Optional[int] = Field(default=None, ge=0, le=604800)
     time_advance_minutes: Optional[int] = Field(
         default=None, ge=0, le=10080, description="本轮行动消耗的游戏内分钟数（留空取默认步进）"
     )
@@ -371,7 +426,7 @@ class SessionState(BaseModel):
     )
     variables: Dict[str, Any] = Field(default_factory=dict, description="游戏变量（数值/旗标/物品等）")
     round: int = 0
-    wiki_maintain_interval: int = Field(default=5, description="每 N 回合自动维护 wiki")
+    wiki_maintain_interval: int = Field(default=15, description="每 N 回合自动维护 wiki")
     pending_wiki_notes: List[str] = Field(default_factory=list, description="暂存待维护进 wiki 的 DM 笔记")
 
     # 平台扩展字段
@@ -442,6 +497,9 @@ class SessionState(BaseModel):
         default_factory=list, description="唯一编号重要资产台账（含归属/位置/状态/变更历史）"
     )
     asset_seq: int = Field(default=0, ge=0, description="资产唯一编号自增序列")
+    catalog: Dict[str, Product] = Field(default_factory=dict)
+    accounts: Accounts = Field(default_factory=Accounts)
+    pending_seconds: Optional[int] = None
     game_clock: GameClock = Field(default_factory=GameClock, description="统一游戏时钟与日程工程")
     terminal: PersonalTerminalState = Field(
         default_factory=PersonalTerminalState, description="玩家个人终端（待办/助理问答）"

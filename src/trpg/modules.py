@@ -20,6 +20,7 @@ class ModuleDef(BaseModel):
     tagline: str = Field(default="", description="一句话简介（玩家可见）")
     scenario: str = Field(default="", description="战役背景（玩家可见）")
     secrets: str = Field(default="", description="KP/DM 私密信息（严禁向玩家展示）")
+    launch: Dict[str, Any] = Field(default_factory=dict, exclude=True)
     opening_hook: str = Field(default="", description="开场引子")
     persona: Persona = Field(default_factory=Persona, description="预生成玩家角色（可含角色表）")
     companions: List[CharacterCard] = Field(default_factory=list, description="推荐 AI 同伴角色卡")

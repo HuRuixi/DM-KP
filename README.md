@@ -80,3 +80,5 @@ cd ..
 ## 🙏 致谢
 
 感谢 Datawhale 社区和 Hello-Agents 项目提供的 Agent 范式参考！
+
+[康陶 v0.2 安装与开团](docs/V0.2.md)

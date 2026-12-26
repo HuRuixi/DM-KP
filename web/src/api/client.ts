@@ -319,7 +319,7 @@ export const createTerminalTodo = (
 export const updateTerminalTodo = (
   sessionId: string,
   todoId: string,
-  body: { title?: string; detail?: string; priority?: 'low' | 'normal' | 'high'; done?: boolean; due_minute?: number | null },
+  body: { title?: string; detail?: string; priority?: 'low' | 'normal' | 'high'; phase?: string; done?: boolean; due_minute?: number | null },
 ) =>
   request<{ todo: TodoItem; todos: TodoItem[] }>(
     `/api/sessions/${encodeURIComponent(sessionId)}/terminal/todos/${encodeURIComponent(todoId)}`,
@@ -625,3 +625,8 @@ export async function streamTurn(
     flushBlock(buffer)
   }
 }
+
+export const terminalOperation = (id: string, op: string, target: string, amount = 1, reason = '') =>
+  request<{ok:boolean}>(`/api/sessions/${encodeURIComponent(id)}/terminal/operations`, {
+    method: 'POST', body: JSON.stringify({op, target, amount, reason}),
+  })

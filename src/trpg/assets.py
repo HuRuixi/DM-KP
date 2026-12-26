@@ -110,6 +110,8 @@ def resolve_update(state, upd):
         container_path(state.assets, normalize_location(upd.location), aid)
     if upd.status is not None and not upd.status.strip():
         raise ValueError("状态不能为空")
+    from .gear import validate_equipment
+    validate_equipment(state, existing, upd)
     return existing
 
 
@@ -254,6 +256,8 @@ def apply_asset_updates(
                 or key(changes.get("location", existing.location)).startswith("@ast-")
                 or any(k in changes.get("status", existing.status) for k in UNAVAILABLE_STATUS_KEYWORDS)):
             changes["equipped"] = False
+        if existing.template_id and changes.get("location", existing.location) not in ("随身","植入"):
+            changes["equipped"] = False
         for field, value in changes.items():
             old = getattr(existing, field)
             if old == value:
@@ -306,7 +310,7 @@ def format_assets_brief(state: Any, max_items: int = 12, query: str = "") -> str
         root = path[-1] if path else a
         return (any(s in text for s in asset_keys(a)),
                 any(s in text for p in path for s in asset_keys(p)),
-                bool(scene and scene == key(root.location)), a.equipped,
+                a.equipped, bool(scene and scene == key(root.location)),
                 a.history[-1].round if a.history else -1)
 
     assets.sort(key=priority, reverse=True)
@@ -314,6 +318,14 @@ def format_assets_brief(state: Any, max_items: int = 12, query: str = "") -> str
         parts = [f"{asset.asset_id} {asset.name}"]
         if asset.owner:
             parts.append(f"归属:{asset.owner}")
+        if asset.template_id and asset.template_id in state.catalog:
+            product = state.catalog[asset.template_id]
+            if product.damage:
+                parts.append(f"{product.skill} {product.damage} ROF{product.rof}")
+            if asset.connected:
+                parts.append('智能连接')
+        if asset.quantity != 1:
+            parts.append(f"数量:{asset.quantity}")
         if asset.holder:
             parts.append(f"领用:{asset.holder}")
         parts.append(f"位置:{asset.location or '随身'}")
