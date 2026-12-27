@@ -527,7 +527,7 @@ def test_play_npc_check_resolves_immediately():
             self.calls += 1
             if self.calls == 1:
                 text = (
-                    '同伴上前查看。\n<<<STATE>>>\n'
+                    '地板下方有一道狭窄的缝。\n<<<STATE>>>\n'
                     '{"check_requests":[{"actor":"沈阿棠","kind":"skill","target":"侦查"}]}'
                 )
             else:

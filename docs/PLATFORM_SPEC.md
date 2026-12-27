@@ -73,3 +73,9 @@ DM 先输出中文旁白，再单行输出 `<<<STATE>>>` 以及一个 JSON 对�
 ---
 
 服务边界、写作模块维护约定见 [写作索引](STUDIO.md)。跑团改动不要改写 Studio 的数据模型或接口。
+
+## V0.2.1 标准回合
+
+POST /api/sessions/{session_id}/turn 保留 say 和 text，另传 format 为 standard 和 target 为 dm 或 audience 中的 ref。未指定 format 仍用原自由路径。POST /api/sessions/{session_id}/input/preview 的正文含 text、target、people（公开 audience），仅做解析，返回 paint 与 segments 或 error。正式发送时重查当前角色目录。不可利用预览伪造收件人。
+
+世界输出每行使用【场景】、【NPC 姓名｜台词】、【NPC 姓名｜动作】、【通知】姓名、【静默】。状态仍走原有 STATE 协议。同伴使用【台词】、【动作】或【静默】，可追加一条 ACTION 命令。详见 [使用及限制](V0.2.1.md)。

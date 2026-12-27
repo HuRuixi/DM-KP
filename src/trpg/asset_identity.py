@@ -51,6 +51,11 @@ def owner_binding(state, text):
 def sync_actor_names(state):
     """保存角色引用，改名时同步资产上的显示名。"""
     roster = dict(actors(state))
+    used={c.tint for c in state.characters if c.tint>=0}
+    for c in state.characters:
+        if c.tint < 0:
+            c.tint=next(i for i in range(len(used)+1) if i not in used)
+            used.add(c.tint)
     for ref, actor in roster.items():
         if ref != "pc":
             actor.asset_actor_id = ref

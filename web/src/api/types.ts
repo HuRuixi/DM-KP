@@ -415,6 +415,9 @@ export interface SessionInspectorResponse {
 }
 
 export interface CharacterCard {
+  asset_actor_id?: string
+  tint?: number
+  activity?: {title:string;status:string;place:string;due:number;away:boolean}
   id?: string
   name: string
   kind?: CharacterKind
@@ -485,6 +488,7 @@ export type SpeakerStrategy = 'natural' | 'list' | 'pooled'
 
 /** 剥离 secrets 与 turn_snapshots 后的公开会话状态 */
 export interface PublicSessionState {
+  audience?: {name:string;ref:string;aliases:string[];color:number;available:boolean}[]
   catalog?: Record<string,Product>
   accounts?: { balances: Record<string,number>; entries: string[] }
   session_id: string
@@ -640,7 +644,7 @@ export interface SessionPatchRequest {
 
 export type TurnAction =
   | { type: 'start'; force?: boolean }
-  | { type: 'say'; text: string }
+  | { type: 'say'; text: string; format?: 'standard'|'free'; target?: string }
   | { type: 'correct'; text: string }
   | { type: 'dismiss_checks' }
   | { type: 'continue' }

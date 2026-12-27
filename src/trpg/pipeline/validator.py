@@ -491,6 +491,15 @@ class DefaultStateChangeValidator(StateChangeValidator):
                     if existing and upd.status and _is_sharp_asset_flip(existing.status, upd.status):
                         report.issues.append(ValidationIssue(category="asset_update", severity="warning",
                             message=f"资产状态剧变提醒：{existing.asset_id} {existing.status} → {upd.status}（{upd.reason}）"))
+                    if parsed_input and parsed_input.segments:
+                        from ..asset_identity import owner_binding
+                        def independent(label):
+                            return bool(label and owner_binding(state,label)[1].startswith("npc:"))
+                        if independent(upd.owner) or independent(upd.holder):
+                            raise ValueError("同伴须自行接收资产，不能由旁白代领")
+                        if existing and (existing.holder_ref or existing.owner_ref).startswith('npc:') and any(
+                            field is not None for field in [upd.holder,upd.owner,upd.equipped,upd.location]):
+                            raise ValueError("禁止由旁白操作同伴持有的物品")
                     apply_asset_updates(shadow, [upd], current_round=state.round)
                     report.valid_asset_updates.append(upd)
                 except ValueError as exc:

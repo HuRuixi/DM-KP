@@ -293,9 +293,24 @@ class SceneInfo(BaseModel):
 
 
 # -------------------- 角色卡、人设与消息 --------------------
+class Activity(BaseModel):
+    id: str
+    title: str
+    started: int
+    due: int
+    place: str
+    asset: str = ""
+    away: bool = False
+    paused: Optional[int] = None
+    status: Literal["active","paused","due","done","failed","cancelled"] = "active"
+
+
 class CharacterCard(BaseModel):
     """角色卡：制造一个角色 Agent 所需的全部人设素材（同时兼容统一角色库元数据）。"""
 
+    initiative: float = Field(default=0.45, ge=0, le=1)
+    tint: int = -1
+    activity: Optional[Activity] = None
     asset_actor_id: str = Field(default="", description="会话内持有者标识")
     id: str = Field(default="", description="角色库唯一 ID（留空时按角色名派生）")
     name: str = Field(..., description="角色名")
@@ -499,6 +514,8 @@ class SessionState(BaseModel):
     asset_seq: int = Field(default=0, ge=0, description="资产唯一编号自增序列")
     catalog: Dict[str, Product] = Field(default_factory=dict)
     accounts: Accounts = Field(default_factory=Accounts)
+    wallet_refs: Dict[str, List[str]] = Field(default_factory=dict)
+    pending_recipients: List[str] = Field(default_factory=list)
     pending_seconds: Optional[int] = None
     game_clock: GameClock = Field(default_factory=GameClock, description="统一游戏时钟与日程工程")
     terminal: PersonalTerminalState = Field(

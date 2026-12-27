@@ -93,7 +93,10 @@ class TRPGStore:
         sync_work(state)
         d = self.session_dir(state.session_id)
         d.mkdir(parents=True, exist_ok=True)
-        (d / "session.json").write_text(state.model_dump_json(indent=2), encoding="utf-8")
+        # Wiki 另存；撤销到首次创建之前时，不重新读回旧目录。
+        payload=state.model_dump(mode="json")
+        payload["_has_session_wiki"]=state.wiki is not None
+        (d / "session.json").write_text(json.dumps(payload,ensure_ascii=False,indent=2), encoding="utf-8")
         with (d / "messages.jsonl").open("w", encoding="utf-8") as f:
             for msg in state.messages:
                 f.write(msg.model_dump_json() + "\n")
@@ -112,7 +115,9 @@ class TRPGStore:
         if not (d / "session.json").exists():
             return None
         try:
-            state = SessionState(**json.loads((d / "session.json").read_text(encoding="utf-8")))
+            payload=json.loads((d / "session.json").read_text(encoding="utf-8"))
+            has_wiki=payload.pop("_has_session_wiki",True)
+            state=SessionState(**payload)
         except Exception:
             return None
         msg_path = d / "messages.jsonl"
@@ -126,7 +131,7 @@ class TRPGStore:
                 except Exception:
                     continue
         wiki_dir = d / "wiki"
-        if wiki_dir.is_dir():
+        if has_wiki and wiki_dir.is_dir():
             state.wiki = WorldWiki.from_directory(wiki_dir)
         return state
 

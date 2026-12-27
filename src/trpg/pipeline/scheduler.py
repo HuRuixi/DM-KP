@@ -33,6 +33,8 @@ def _is_dead_card(state: SessionState, card: CharacterCard) -> bool:
 
 def is_character_present(state: SessionState, card: CharacterCard) -> bool:
     """判定同伴当前是否在场且可参与交互/听见当前场景对话（DEF-001）。"""
+    if card.activity and card.activity.away and card.activity.status in ("active","paused","due"):
+        return False
     if _is_dead_card(state, card):
         return False
 

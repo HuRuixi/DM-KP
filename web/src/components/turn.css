@@ -1,0 +1,95 @@
+.turn-body,
+.turn-paint {
+  color: #e1e5ee;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.turn-action,
+.turn-info,
+.turn-body small {
+  color: #adbed6;
+}
+.turn-npc {
+  color: #efca9f;
+}
+.turn-mention {
+  background: #91adcd14;
+  border-radius: 4px;
+}
+.turn-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 7px;
+}
+.turn-bar,
+.turn-info {
+  color: #b3bfd0;
+  font-size: 13px;
+}
+.turn-bar select,
+.turn-bar button {
+  background: #1d2330;
+  color: #c7d1df;
+  border: 1px solid #41485b;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  max-width: 240px;
+  cursor: pointer;
+}
+.turn-bar :disabled {
+  opacity: 0.64;
+}
+.turn-editor {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: #141923;
+  border-radius: 8px;
+  border: 1px solid #3b4558;
+}
+.turn-editor:focus-within {
+  border-color: #849ec1;
+}
+.turn-editor textarea,
+.turn-paint {
+  margin: 0;
+  width: 100%;
+  height: 100px;
+  box-sizing: border-box;
+  display: block;
+  padding: 8px 12px;
+  border: none;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.75;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: scroll;
+  resize: none;
+  background: transparent;
+  tab-size: 4;
+  word-break: normal;
+  text-align: left;
+}
+.turn-paint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.turn-editor textarea {
+  position: relative;
+  color: #e1e5ee;
+  caret-color: #ecf2fc;
+  outline: none;
+}
+.turn-editor textarea.turn-colored {
+  color: transparent;
+}
+.turn-info {
+  padding-top: 5px;
+}

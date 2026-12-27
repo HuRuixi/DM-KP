@@ -261,6 +261,8 @@ def strip_private_state(state: SessionState) -> Dict[str, Any]:
     data["adversary_clocks"] = [c.to_public_dict() for c in (state.adversary_clocks or [])]
     data["has_wiki"] = state.wiki is not None
     data["wiki_page_count"] = len(state.wiki.pages) if state.wiki is not None else 0
+    from trpg.interaction import roster
+    data["audience"]=roster(state)
     data["can_undo"] = bool(getattr(state, "turn_snapshots", []))
     return data
 

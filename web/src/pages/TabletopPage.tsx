@@ -1,3 +1,4 @@
+import {TurnComposer,TurnBody,color} from '../components/TurnComposer'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -119,7 +120,7 @@ export default function TabletopPage() {
     clearWikiBadge,
   } = useTabletopStore()
 
-  const [input, setInput] = useState('')
+
   const [oocMode, setOocMode] = useState(false)
   const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary' | 'terminal' | 'inspector' | 'humanizer'>('sheet')
   const [branchingId, setBranchingId] = useState<string | null>(null)
@@ -261,24 +262,6 @@ export default function TabletopPage() {
 
   const toggleAssetHistory = (assetId: string) => {
     setExpandedAssetIds((prev) => ({ ...prev, [assetId]: !prev[assetId] }))
-  }
-
-  const handleSend = () => {
-    const text = input.trim()
-    if (!text || isStreaming) return
-    setInput('')
-    if (oocMode) {
-      runAction({ type: 'correct', text })
-    } else {
-      runAction({ type: 'say', text })
-    }
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSend()
-    }
   }
 
   const toggleMute = (charName: string) => {
@@ -501,7 +484,7 @@ export default function TabletopPage() {
                 return (
                   <article key={key} className="msg msg-dm">
                     <div className="msg-speaker">
-                      <span className="msg-speaker-name">{msg.name || gmTitle}</span>
+                      <span className="msg-speaker-name" style={{color:'#f1ca99'}}>{msg.name || gmTitle}</span>
                       <span>{gmTitle}</span>
                       {quality && (
                         <span
@@ -528,7 +511,7 @@ export default function TabletopPage() {
                         <div className="hz-reasoning-body">{reasoning}</div>
                       </details>
                     )}
-                    <Markdown text={msg.content} className="msg-body" />
+                    <TurnBody msg={msg} people={state.audience??[]} />
                     {msg.id && (
                       <div className="hz-msg-footer">
                         {swipes.length > 1 && (
@@ -580,7 +563,7 @@ export default function TabletopPage() {
                 return (
                   <article key={key} className="msg msg-character">
                     <div className="msg-speaker">
-                      <span className="msg-speaker-name">{msg.name}</span>
+                      <span className="msg-speaker-name" style={{color:color(state.audience?.find(p=>p.ref===msg.meta?.actor_ref||p.name===msg.name))}}>{msg.name}</span>
                       <span className="badge badge-info" style={{ padding: '0 6px', fontSize: 10 }}>
                         同伴
                       </span>
@@ -603,7 +586,7 @@ export default function TabletopPage() {
                         <div className="hz-reasoning-body">{reasoning}</div>
                       </details>
                     )}
-                    <Markdown text={msg.content} className="msg-body" />
+                    <TurnBody msg={msg} people={state.audience??[]} />
                     {msg.id && (
                       <div className="hz-msg-footer">
                         {swipes.length > 1 && (
@@ -661,7 +644,7 @@ export default function TabletopPage() {
                       )}
                       <span className="msg-speaker-name">{msg.name || state.persona.name}</span>
                     </div>
-                    <div className="msg-body">{msg.content}</div>
+                    <TurnBody msg={msg} people={state.audience??[]} />
                   </article>
                 )
               }
@@ -822,31 +805,7 @@ export default function TabletopPage() {
             </div>
           )}
 
-          <div className="composer-row">
-            <textarea
-              className="composer-textarea"
-              placeholder={
-                oocMode
-                  ? '输入场外修正指令（如：我没有这个技能，请改用侦查 / 刚才扣血有误请恢复 3 点 HP）...'
-                  : isActionGateLocked
-                    ? '严格门禁锁定中：可掷骰/解除锁定，或点击下方「🛠️ 修正/OOC」直接发送修正指令...'
-                    : `以「${state.persona.name}」视角描述行动，或以 /ooc 开头发送场外修正（Enter 发送）`
-              }
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={isStreaming || isActionGateLocked}
-            />
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ height: 44, padding: '0 20px' }}
-              disabled={isStreaming || isActionGateLocked || !input.trim()}
-              onClick={handleSend}
-            >
-              {isStreaming ? <span className="spinner" /> : oocMode ? '发送修正' : '发送'}
-            </button>
-          </div>
+          <TurnComposer key={state.session_id} state={state} locked={isStreaming||isActionGateLocked} ooc={oocMode} send={runAction} />
 
           <div className="composer-actions">
             <div className="row-wrap" style={{ gap: 6 }}>
@@ -1035,6 +994,7 @@ export default function TabletopPage() {
                           {c.personality}
                         </div>
                       )}
+                      {c.activity && <small>{c.activity.title} · {c.activity.place} · {({active:'进行中',paused:'暂停',due:'待结算',done:'完成',cancelled:'取消',failed:'失败'} as Record<string,string>)[c.activity.status]}</small>}
                       {c.sheet?.resources && Object.keys(c.sheet.resources).length > 0 && (
                         <div className="row-wrap" style={{ gap: 6 }}>
                           {Object.entries(c.sheet.resources).map(([k, r]) => (

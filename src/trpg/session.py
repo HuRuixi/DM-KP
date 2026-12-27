@@ -82,6 +82,11 @@ def save_turn_snapshot(state: SessionState) -> None:
     """手动修改与回合共用撤销栈。"""
     snap = {"message_count": len(state.messages),
             "state_json": state.model_dump_json(exclude={"turn_snapshots"})}
+    if state.wiki is not None:
+        import zlib,base64
+        snap['wiki_z']=base64.b64encode(zlib.compress(state.wiki.model_dump_json().encode(),1)).decode()
+    else:
+        snap['wiki_z']=''
     state.turn_snapshots = [*state.turn_snapshots, snap][-TRPGSession.MAX_TURN_SNAPSHOTS:]
 
 
@@ -108,6 +113,14 @@ class TRPGSession:
         self.character_agent = CharacterAgent(client)
         self.wiki_agent = wiki_agent  # 增量维护用；为 None 时跳过自动维护
         self.rng = rng or random.Random()
+        self.parts=[]
+        self.claims=set()
+        self.alerts=set()
+        self.requests=[]
+        self.quoting=False
+        self.price=None
+        self.acted=set()
+        self.parallel_seconds=0
         sync_session_phase(self)
         self._turn_graph = build_trpg_turn_graph(self)
 
@@ -147,6 +160,8 @@ class TRPGSession:
 
     def _append(self, name: str, kind: str, content: str, meta: Optional[Dict[str, Any]] = None) -> ChatMessage:
         m = dict(meta or {})
+        if kind=="system":
+            m.setdefault("present",self._present_characters())
         if kind in ("user", "dm", "character") and not m.get("ooc") and "present" not in m:
             m["present"] = self._present_characters()
         msg = ChatMessage(name=name, kind=kind, content=content, meta=m)
@@ -159,7 +174,9 @@ class TRPGSession:
 
     def _public_state(self) -> Dict[str, Any]:
         """导出可安全下发给前端的会话状态（剥离私密字段与未揭露的反派阴谋/真名）。"""
+        from .interaction import roster
         data = self.state.model_dump()
+        data["audience"]=roster(self.state)
         data.pop("secrets", None)
         data.pop("dm_outline", None)
         data.pop("turn_snapshots", None)
@@ -181,6 +198,10 @@ class TRPGSession:
         snap = self.state.turn_snapshots.pop()
         remaining_snaps = list(self.state.turn_snapshots)
         wiki = self.state.wiki
+        if 'wiki_z' in snap:
+            from .models import WorldWiki
+            import zlib,base64
+            wiki=WorldWiki.model_validate_json(zlib.decompress(base64.b64decode(snap['wiki_z']))) if snap['wiki_z'] else None
         msg_count = int(snap.get("message_count", len(self.state.messages)))
         kept_messages = list(self.state.messages[: max(0, msg_count)])
         replaced = snap.get("replaced_message")
@@ -254,6 +275,14 @@ class TRPGSession:
             msgs.append(self._append("系统", "system", "状态变更：" + "；".join(applied)))
 
         if patch.asset_updates:
+            unique=[]
+            for update in patch.asset_updates:
+                if getattr(self,'quoting',False) or (update.asset_id and update.asset_id.upper() in getattr(self,'claims',set())):
+                    msgs.append(self.add_system_note("资产操作冲突，跳过重复变更 "+update.asset_id))
+                    continue
+                if update.asset_id and hasattr(self,'claims'): self.claims.add(update.asset_id.upper())
+                unique.append(update)
+            patch.asset_updates=unique
             try:
                 from .assets import apply_asset_updates
 
@@ -491,11 +520,19 @@ class TRPGSession:
             msg_meta: Dict[str, Any] = {"ooc": True, "intent": parsed_input.intent}  # type: ignore[union-attr]
         else:
             msg_meta = {"present": self._present_characters()}
+        from .authority import dm_rules,approved_events,protect_dm
+        if not is_ooc:
+            if messages is None: messages,_=self._assemble_dm_context(parsed_input=parsed_input)
+            messages=[dict(x) for x in messages]
+            messages[0]["content"]+="\n"+dm_rules(self.state)
+            if getattr(self,'parts',[]):
+                messages[0]['content']+="\n对象编号："+json.dumps({c.asset_actor_id:c.name for c in self.state.characters},ensure_ascii=False)
+                messages[-1]["content"]+="\n本轮玩家声明（顺序及目标以此为准）："+json.dumps(self.parts,ensure_ascii=False)
         if reuse_message_id:
             msg = ChatMessage(id=reuse_message_id, name="DM", kind="dm", content="", meta=msg_meta)
         else:
             msg = ChatMessage(name="DM", kind="dm", content="", meta=msg_meta)
-        yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+        # 只在校验后发送正文
 
         # 1. 首稿实时流式输出
         first_patch: Optional[SessionPatch] = None
@@ -503,9 +540,9 @@ class TRPGSession:
         for kind, payload in self.dm.narrate_stream(self.state, messages=messages, is_ooc=is_ooc):
             if kind == "reasoning":
                 reasoning_buf.append(payload)
-                yield {"type": "reasoning", "id": msg.id, "text": payload}
+                continue
             elif kind == "token":
-                yield {"type": "token", "id": msg.id, "text": payload}
+                continue
             elif kind == "patch":
                 first_patch = payload
         if first_patch is None:
@@ -529,6 +566,7 @@ class TRPGSession:
         auto_swipe_on = bool(
             h_enabled
             and not is_ooc
+            and not getattr(self, "parts", [])  # 标准回合仅在权限校验失败时重试
             and hcfg.cowriting.auto_swipe_enabled
             and hcfg.cowriting.auto_swipe_max_retries > 0
         )
@@ -568,7 +606,21 @@ class TRPGSession:
             )
         chosen = attempts[best_local_idx]
         patch = chosen["patch"]
+        if not is_ooc:
+            patch,parts=protect_dm(self,patch,messages)
+            if patch is not chosen["patch"]:
+                chosen.update(patch=patch, reasoning="", steps=[], quality=None)
+            msg.meta['segments']=parts
+            if not parts: return patch
+            if getattr(self,'parts',[]):
+                attempts=[chosen]; best_local_idx=0
+            else:
+                from .authority import decode,display
+                for entry in attempts:
+                    try: entry["patch"].narration=display(decode(entry["patch"].narration,self.state)[0])
+                    except ValueError: entry["patch"].narration=patch.narration
         msg.content = patch.narration
+        yield from approved_events(msg)
         if chosen["reasoning"]:
             msg.meta["reasoning"] = chosen["reasoning"]
 
@@ -719,27 +771,42 @@ class TRPGSession:
                 content="",
                 meta=msg_meta,
             )
-        yield {"type": "message_start", "id": msg.id, "name": msg.name, "kind": msg.kind}
+        # 只在校验后发送正文
         final_text = ""
         reasoning_buf: List[str] = []
         for kind, payload in self.character_agent.act_stream(self.state, card):
             if kind == "reasoning":
                 reasoning_buf.append(payload)
-                yield {"type": "reasoning", "id": msg.id, "text": payload}
+                continue
             elif kind == "token":
-                yield {"type": "token", "id": msg.id, "text": payload}
+                continue
             elif kind == "text":
                 final_text = payload
-        if self.state.catalog and "<<<ACTION>>>" in final_text:
-            from .gear import character_action
-            final_text, _, command = final_text.partition("<<<ACTION>>>")
-            final_text = final_text.strip()
-            if not reuse_message_id and not prev_swipes:
-                try:
-                    msg.meta["action"] = character_action(self.state,card,command)
-                except (ValueError,TypeError,KeyError):
-                    msg.meta["action"] = "动作未通过归属或可用性检查"
-                final_text += "\n〔" + msg.meta["action"] + "〕"
+        from .authority import decode,display,approved_events
+        from .autonomy import command
+        self.acted.add(card.asset_actor_id)
+        for attempt in range(2):
+            text,_,cmd=final_text.partition("<<<ACTION>>>")
+            try:
+                parts,_,_=decode(text,self.state,card)
+                break
+            except ValueError:
+                if attempt: raise
+                final_text=self.character_agent.act(self.state,card)
+        if cmd:
+            try:
+                note=command(self,card,cmd)
+                msg.meta['action']=note
+            except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                yield {"type":"message","message":self.add_system_note("同伴操作未执行："+str(exc)).model_dump()}
+                return
+        if not parts:
+            if cmd: yield {"type":"message","message":self.add_system_note(card.name+" · "+note,meta={"private":card.asset_actor_id}).model_dump()}
+            return
+        msg.meta.update(segments=parts,actor_ref=card.asset_actor_id)
+        final_text=display(parts)
+        msg.content=final_text
+        yield from approved_events(msg)
         msg.content = final_text
         reasoning_text = "".join(reasoning_buf).strip() or getattr(self.character_agent, "last_reasoning", "")
         if reasoning_text:
@@ -906,7 +973,31 @@ class TRPGSession:
 
         action: {"type": "start"|"say"|"continue"|"roll"|"regenerate"|"speak"|"reopen"|"correct"|"dismiss_checks", ...}
         """
-        yield from run_trpg_turn(self, action)
+        from .asset_identity import sync_actor_names
+        from .autonomy import tick
+        self.parts=[]; self.alerts=set(); self.requests=[]; self.claims=set(); self.acted=set()
+        self.parallel_seconds=0
+        before=self.state.model_copy(deep=True)
+        try:
+            regenerating=action.get("type")=="regenerate"
+            if regenerating and self.state.turn_snapshots:
+                replay=self.state.turn_snapshots[-1].get("replay")
+                if replay:
+                    self.undo_last_turn()
+                    action=replay
+                elif any(x.get("replay") for x in self.state.turn_snapshots):
+                    yield {"type":"error","message":"最近操作不可重放，请先撤销手动修改"}
+                    return
+            sync_actor_names(self.state)
+            tick(self.state)
+            yield from run_trpg_turn(self, action)
+        except (Exception,GeneratorExit):
+            failed=self.state.messages[len(before.messages):]
+            for field in SessionState.model_fields:
+                setattr(self.state,field,getattr(before,field))
+            if not regenerating and action.get("format")!="standard":
+                self.state.messages.extend(x for x in failed if x.kind=="user")
+            raise
 
     # -------------------- 兼容旧版薄封装 --------------------
     def _consume_messages(self, events: Iterator[Dict[str, Any]]) -> List[ChatMessage]:
@@ -943,6 +1034,7 @@ class TRPGSession:
         if not isinstance(swipes, list) or not (0 <= index < len(swipes)):
             return None
         target.content = str(swipes[index])
+        target.meta.pop("segments",None)
         target.meta["swipe_index"] = index
         swipe_meta = target.meta.get("swipe_meta")
         if isinstance(swipe_meta, list) and index < len(swipe_meta) and isinstance(swipe_meta[index], dict):
@@ -1047,11 +1139,19 @@ class TRPGSession:
             elapsed = self.state.pending_seconds
             self.state.pending_seconds = None
             if elapsed is None:
-                elapsed = turn_seconds(action_text, clock, patch)
+                from .interaction import elapsed_text
+                elapsed = turn_seconds(elapsed_text(parsed_input,action_text), clock, patch)
+            elapsed=max(elapsed,getattr(self,"parallel_seconds",0))
             minutes, clock.second = divmod(clock.second + elapsed, 60)
             clk_res = advance_game_clock(clock, minutes, reason=action_text[:40])
             settle(self.state)
             sync_work(self.state)
+            from .autonomy import tick,resolve_requests,available
+            tick(self.state)
+            for c in self.state.characters:
+                if c.activity and c.activity.status=="due" and available(c,self.state) and c.asset_actor_id not in self.acted:
+                    yield from self._stream_single_character(c)
+                    yield from resolve_requests(self)
             if minutes:
                 clock_alerts: List[str] = []
                 for appt in clk_res["due_appointments"]:

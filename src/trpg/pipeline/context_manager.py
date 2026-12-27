@@ -699,7 +699,7 @@ class DefaultContextManager(ContextManager):
             )
         else:
             post_instr = (
-                f"【史后指令】先以 {ruleset.gm_title} 口吻叙述本轮旁白（不超过 400 字），"
+                f"【史后指令】按要求分行输出 {ruleset.gm_title} 的场景或普通人物片段（不超过 400 字，允许【静默】），"
                 f"再另起一行输出 {STATE_MARKER} 和唯一一个 JSON 补丁对象；"
                 "无状态变更则 state_changes/sheet_changes 留空，无需记录则 wiki_notes 留空，"
                 "发起技能检定时 target 必须来自合法技能清单，提供 2-4 条 suggested_actions 供玩家参考。"

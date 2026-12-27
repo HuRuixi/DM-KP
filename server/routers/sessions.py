@@ -657,6 +657,13 @@ def run_turn(session_id: str, action: Dict[str, Any]):
 
     # start 动作未显式传入 seed_wiki 时，沿用创建会话时记录的意图
     play_action = dict(action)
+    if action_type == "say" and action.get("format")=="standard":
+        from trpg.interaction import parse, roster
+        try:
+            parse(str(action.get("text","")),action.get("target","dm"),roster(state))
+        except (ValueError,TypeError) as exc:
+            lock.release()
+            raise HTTPException(422,str(exc))
     if action_type == "start" and "seed_wiki" not in play_action:
         if state.variables.pop("_seed_wiki", False):
             play_action["seed_wiki"] = True
@@ -779,6 +786,16 @@ def patch_session_humanizer(session_id: str, body: Dict[str, Any]) -> dict:
         }
     finally:
         lock.release()
+
+
+@router.post("/{session_id}/input/preview")
+def preview_input(session_id: str, body: Dict[str, Any]):
+    """仅按客户端传入的公开目录绘制预览，发送时从实际会话重新读取。"""
+    from trpg.interaction import parse
+    try:
+        return parse(body["text"],body.get("target","dm"),body["people"])
+    except (ValueError,KeyError,TypeError,AttributeError) as exc:
+        return {"error":str(exc)}
 
 
 @router.post("/{session_id}/messages/{message_id}/swipe")
@@ -1419,6 +1436,8 @@ def patch_session_clock(session_id: str, body: ClockPatchRequest) -> dict:
 
         from trpg.operations import settle
         settle(state)
+        from trpg.autonomy import tick
+        tick(state)
         if body.add_appointment is not None:
             raw_appt = body.add_appointment
             title = str(raw_appt.get("title") or "").strip()

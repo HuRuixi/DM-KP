@@ -52,11 +52,15 @@ def filter_messages_for_character(
     """按角色视角物理隔离历史消息（BUG-004）：剔除 OOC、内部校验提示与不在场期间的消息。"""
     filtered: List[ChatMessage] = []
     for msg in messages:
+        if msg.meta.get("private") and (not state or not any(c.asset_actor_id==msg.meta["private"] and c.name==char_name for c in state.characters)):
+            continue
         # 1. 显式标记为 OOC 的消息
         if msg.meta.get("ooc") is True:
             continue
         # 2. 内部校验/门禁系统提示
         if msg.kind == "system":
+            if "present" in msg.meta and char_name not in msg.meta["present"]: continue
+            if state and any(c.name==char_name and c.activity and c.activity.away and c.activity.status in ('active','paused','due') for c in state.characters): continue
             if any(marker in (msg.content or "") for marker in _INTERNAL_SYS_NOISE):
                 continue
         else:
@@ -311,24 +315,22 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
     system_prompt = card.system_prompt.strip() or DEFAULT_CHARACTER_PROMPT
     user_name = state.persona.name
 
-    parts = [system_prompt]
+    from .autonomy import brief
+    parts = [system_prompt,brief(state,card)]
     if state.catalog:
         items = [a.asset_id+' '+a.name+' '+a.location for a in state.assets
                  if (a.holder_ref or a.owner_ref) == card.asset_actor_id and a.location!='植入']
         parts.append("本人可管理的物品（不表示都在手边）："+"；".join(items[:24]))
         parts.append('只决定自己的动作和台词。受阻或有风险时只描述尝试。实际穿脱本人随身装备可在正文末另起一行附加 <<<ACTION>>>{"id":"AST-0001","op":"equip"}，卸下用 unequip。勿猜编号。')
 
-    wiki_text = _wiki_digest(state.wiki, max_chars=900)
-    if wiki_text:
-        parts.append(wiki_text)
+    # DM 的 Wiki 可能包含幕后情报，不直接放进角色上下文。
     card_block = f"【你是 {card.name}】\n{_substitute(card.description, card.name, user_name)}"
     if card.personality:
         card_block += f"\n性格：{card.personality}"
     parts.append(card_block)
     if state.scenario.strip():
         parts.append(f"【战役场景】\n{state.scenario.strip()}")
-    if state.summary.strip():
-        parts.append(f"【剧情摘要】\n{state.summary.strip()}")
+    # 全局摘要可能包含缺席场景；同伴只读取自己的记忆和可见消息。
     mem_ctx = build_character_memory_context(state, card.name, max_chars=700)
     if mem_ctx:
         parts.append(mem_ctx)
@@ -344,7 +346,15 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
     use_macros = hcfg.enabled and hcfg.memory.enable_deterministic_macros
 
     filtered_history = filter_messages_for_character(_recent_messages(state), card.name, state=state)
+    if card.activity and card.activity.away:
+        parts.append("当前在外，不得接收主场景对话。外出到期时用 finish 或 fail 结束并返回。")
+    if card.activity and card.activity.status=="due":
+        parts.append("活动已到期。须提交 finish、fail 或需裁决的 attempt；不得自行宣布未知世界事实。")
 
+    last=next((m for m in reversed(filtered_history) if m.kind=="user"),None)
+    if last and last.meta.get("segments"):
+        addressed=[x["text"] for x in last.meta["segments"] if card.asset_actor_id in x.get("to",[])]
+        parts.append("最近一句玩家输入中直接对你说的部分："+str(addressed)+"。其他人的对话只可旁听，不替他人回答。")
     # 可选回注仅属于本角色自己的最近 1 轮思考摘要（严禁泄漏他人或 DM 思考）
     if (
         hcfg.enabled
@@ -403,7 +413,7 @@ def build_character_messages(state: SessionState, card: CharacterCard) -> List[d
     # 防串戏 nudge（借鉴 SillyTavern 群聊 group nudge）
     user_content += (
         f"\n\n[Write the next reply only as {card.name}] "
-        f"仅以「{card.name}」的身份说一段话（台词或行动描述，不超过 150 字），"
+        f"仅以「{card.name}」身份输出【台词】或【动作】分行片段（可混合），也可只输出【静默】，"
         f"不要扮演其他角色，不要写旁白。"
     )
     return [

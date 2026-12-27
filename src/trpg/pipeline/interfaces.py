@@ -37,6 +37,8 @@ from ..models import (
 class ParsedPlayerInput(BaseModel):
     """玩家输入分类结果。"""
 
+    segments: List[dict] = Field(default_factory=list)
+    paint: List[dict] = Field(default_factory=list)
     raw_text: str = ""
     intent: Literal["in_character", "correction", "ooc_query", "ooc", "meta"] = "in_character"
     clean_text: str = ""

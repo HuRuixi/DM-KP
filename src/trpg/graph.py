@@ -187,9 +187,16 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             if not raw_text:
                 return _reject("empty_input", "输入内容不能为空", emit_state=False)
             explicit = "correction" if act_type == "correct" else None
-            parsed_input = session.pipeline.input_classifier.classify(
-                raw_text, state, explicit_intent=explicit
-            )
+            if act_type=="say" and action.get("format")=="standard":
+                from .interaction import classify
+                try:
+                    parsed_input=classify(session,action)
+                except (ValueError,TypeError) as exc:
+                    return _reject("invalid_input",str(exc))
+            else:
+                parsed_input = session.pipeline.input_classifier.classify(
+                    raw_text, state, explicit_intent=explicit
+                )
 
         is_readonly_query = parsed_input is not None and (
             parsed_input.intent == "ooc_query" or bool(parsed_input.preserve_world_state)
@@ -223,6 +230,8 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             if state.pending_checks and (parsed_input is None or parsed_input.cancel_pending_checks):
                 names = "、".join(f"{c.actor}({c.target or c.kind})" for c in state.pending_checks)
                 state.pending_checks = []
+                state.pending_recipients=[]
+                state.pending_seconds=None
                 state.phase = "idle"
                 _emit_notice(
                     "pending_checks_cancelled_by_ooc",
@@ -242,6 +251,8 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         if act_type == "regenerate":
             if state.pending_checks:
                 state.pending_checks = []
+                state.pending_recipients=[]
+                state.pending_seconds=None
                 state.phase = "idle"
                 _emit_notice("pending_checks_cleared_on_regen", "已清理待结算检定并重新生成上一条回复。")
             return {
@@ -275,6 +286,8 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             names = "、".join(f"{c.actor}({c.target or c.kind})" for c in state.pending_checks)
             if is_soft:
                 state.pending_checks = []
+                state.pending_recipients=[]
+                state.pending_seconds=None
                 state.phase = "idle"
                 _emit_notice(
                     "pending_checks_bypassed",
@@ -334,6 +347,9 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             card = session._find_card(char_name)
             if card is None:
                 return _reject("character_not_found", f"未找到角色：{char_name}")
+            from .pipeline.scheduler import is_character_present
+            if not is_character_present(state,card):
+                return _reject("character_absent","该角色不在场或无法行动")
             if session._is_dead(card):
                 return _reject("character_dead", f"角色「{char_name}」已死亡，无法发言")
 
@@ -373,6 +389,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         return {"trace": trace}
 
     def dismiss_checks(gstate: TurnGraphState) -> Dict[str, Any]:
+        session.state.pending_recipients=[]
         session.state.pending_seconds = None
         trace = list(gstate.get("trace", [])) + ["dismiss_checks"]
         if session.state.pending_checks:
@@ -431,8 +448,21 @@ def build_trpg_turn_graph(session: "TRPGSession"):
             parsed.intent in ("correction", "ooc", "ooc_query") or parsed.preserve_world_state
         ):
             meta = {"ooc": True, "intent": parsed.intent}
+        if parsed and parsed.segments:
+            meta.update(segments=parsed.segments,paint=parsed.paint)
+        if not is_readonly and parsed and (parsed.segments or (session.state.characters and not meta.get('ooc'))):
+            session.state.turn_snapshots[-1]["replay"]=dict(gstate["action"])
         user_msg = session._append(speaker, "user", raw_text, meta=meta)
         _emit({"type": "message", "message": user_msg.model_dump()})
+        if parsed and parsed.segments:
+            from .interaction import needs_world,recipients
+            from .autonomy import schedule
+            session.parts=parsed.segments
+            if not needs_world(parsed.segments) and not _detect_pc_terminal_reason(session):
+                return {"trace":trace,"scheduled_companions":schedule(session,parsed.segments),
+                        "patch":SessionPatch(time_advance_seconds=max(5,len(raw_text)//3+5))}
+            session.state.pending_recipients=recipients(parsed.segments)
+            return {"trace":trace}
         from .pipeline.scheduler import conversation_target
         from .pipeline.scheduler import DefaultCompanionScheduler
         card = (conversation_target(session.state, parsed)
@@ -446,6 +476,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     def snapshot_continue(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["snapshot_continue"]
         session._save_snapshot()
+        session.state.turn_snapshots[-1]["replay"]={"type":"continue"}
         return {"trace": trace}
 
     # -------------------- 上下文装配 -> DM 叙事 -> 状态变更校验 --------------------
@@ -532,8 +563,11 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         reqs = list(patch.check_requests) if (patch is not None and patch.check_requests) else []
         if reqs and gstate.get("act_type") != "start" and not session._is_any_ooc(parsed):
             from .world_clock import turn_seconds
+            session.state.pending_recipients=list(dict.fromkeys([*session.state.pending_recipients,*session.alerts,
+                *(c.asset_actor_id for c in session.state.characters if any(q.actor==c.name for q in reqs))]))
+            from .interaction import elapsed_text
             session.state.pending_seconds = turn_seconds(
-                parsed.clean_text if parsed else "", session.state.game_clock, patch)
+                elapsed_text(parsed), session.state.game_clock, patch)
         if not reqs:
             session.state.phase = "idle"
             return {"immediate_checks": [], "deferred_checks": [], "trace": trace}
@@ -582,6 +616,7 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         trace = list(gstate.get("trace", [])) + ["resolve_pending_checks"]
         targets = list(gstate.get("roll_targets") or [])
         session._save_snapshot()
+        session.state.turn_snapshots[-1]["replay"]=dict(gstate["action"])
         resolved_ids = {c.id for c in targets}
         session.state.pending_checks = [
             c for c in session.state.pending_checks if c.id not in resolved_ids
@@ -664,7 +699,14 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     # -------------------- 门禁 4：同伴调度门禁与独立角色 Agent --------------------
     def companion_schedule_gate(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["companion_schedule_gate"]
-        speakers = session._schedule(parsed_input=gstate.get("parsed_input"))
+        from .autonomy import schedule
+        if session._is_any_ooc(gstate.get("parsed_input")):
+            return {"scheduled_companions":[],"trace":trace}
+        if session.parts or session.state.pending_recipients or session.alerts:
+            speakers=schedule(session,session.parts,[*session.state.pending_recipients,*session.alerts])
+            session.state.pending_recipients=[]
+        else:
+            speakers = session._schedule(parsed_input=gstate.get("parsed_input"))
         return {"scheduled_companions": speakers, "trace": trace}
 
     def route_after_companion_gate(gstate: TurnGraphState) -> str:
@@ -674,8 +716,11 @@ def build_trpg_turn_graph(session: "TRPGSession"):
 
     def companions_act(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["companions_act"]
+        from .autonomy import resolve_requests
         for card in gstate.get("scheduled_companions") or []:
             for ev in session._stream_single_character(card):
+                _emit(ev)
+            for ev in resolve_requests(session):
                 _emit(ev)
         return {"trace": trace}
 
@@ -685,7 +730,12 @@ def build_trpg_turn_graph(session: "TRPGSession"):
         char_name = str((gstate.get("action") or {}).get("character", "")).strip()
         card = session._find_card(char_name)
         if card is not None:
+            from .autonomy import resolve_requests
+            session._save_snapshot()
+            session.state.turn_snapshots[-1]["replay"]=dict(gstate["action"])
             for ev in session._stream_single_character(card):
+                _emit(ev)
+            for ev in resolve_requests(session):
                 _emit(ev)
         return {"trace": trace}
 

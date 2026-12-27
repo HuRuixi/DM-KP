@@ -25,6 +25,7 @@ def launch_campaign(state, mod):
     state.catalog = {key: Product(**v) for key, v in cfg['catalog'].items()}
     state.accounts = Accounts(balances=cfg['balances'], monthly=cfg['monthly'],
                               settled_month=clock.start_date[:7])
+    state.wallet_refs[contact.asset_actor_id]=['k_cash','k_bank']
     state.terminal.todos = [TodoItem(**t, actor_ref=contact.asset_actor_id) for t in cfg['todos']]
     refs = {}
     for row in cfg['issues']:

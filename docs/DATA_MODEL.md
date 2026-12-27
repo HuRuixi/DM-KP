@@ -51,3 +51,7 @@
 ## 写入边界
 
 DM 用 asset_updates 登记或更新实物。sheet_changes 不接受物品栏变更。台账不解析或同步角色卡物品文本。开局发装由调用方处理，台账没有专门的初始化路径。
+
+## V0.2.1
+
+同伴接收者使用既有 asset_actor_id。tint、initiative、activity 归角色卡。活动时间为自开局日期零时起的秒数。wallet_refs 绑定账户键，不复制余额。audience 是派生公开目录。消息 meta.segments 记录有序片段，meta.paint 记录原文着色。私有撤销快照保存压缩 Wiki 及可重放动作，不下发到前端。

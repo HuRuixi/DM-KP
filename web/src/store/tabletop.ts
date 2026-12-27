@@ -320,6 +320,8 @@ export const useTabletopStore = create<TabletopStore>((set, get) => ({
 
     try {
       await streamTurn(sessionId, action, handleEvent, controller.signal)
+      if ((action.type === 'regenerate' || get().error) && get().sessionId === sessionId)
+        await get().refreshSessionState()
     } catch (err) {
       flushAllTokenQueues()
       if ((err as { name?: string })?.name !== 'AbortError') {

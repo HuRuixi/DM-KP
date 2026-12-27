@@ -34,3 +34,7 @@ DM-KP 使用 FastAPI、React 和 Python Pydantic。LangGraph 控制回合阶段�
 新功能先明确触发条件。施工跟随游戏分钟，装备修正跟随检定，角色行动跟随可见场景。复用 pipeline/interfaces.py 已有接口。出现跨模块重复校验时把规则移回所属服务，勿默认在回合末追加一次全量扫描。
 
 查字段看 [数据模型](DATA_MODEL.md)，查协议看 [平台契约](PLATFORM_SPEC.md)，查已知限制看 [技术债](TECH_DEBT.md)。
+
+## 标准交互
+
+interaction.py 是标准语法的唯一实现。TurnComposer 调用本地预览。graph.py 在原有门禁后分流，autonomy.py 根据在场、收件人和活动选择角色。authority.py 在发布正文前核验身份，失败不提交候选补丁。session.py 将合格命令交由原世界、资产与规则接口执行。见 [V0.2.1 验收矩阵](V0.2.1.md)。
