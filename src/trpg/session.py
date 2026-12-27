@@ -612,7 +612,8 @@ class TRPGSession:
                 chosen.update(patch=patch, reasoning="", steps=[], quality=None)
             msg.meta['segments']=parts
             if not parts: return patch
-            if getattr(self,'parts',[]):
+            if self.state.characters or getattr(self,'parts',[]):
+                # 同伴在场的会话不能发布未经同等审核的候选稿。
                 attempts=[chosen]; best_local_idx=0
             else:
                 from .authority import decode,display
