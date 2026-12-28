@@ -13,6 +13,7 @@ import type {
   GameClockSummary,
   HealthResponse,
   HumanizerConfig,
+  HumanizerConfigPatch,
   HumanizerPresetsResponse,
   LLMSettings,
   LLMSettingsUpdate,
@@ -21,8 +22,12 @@ import type {
   ModuleSummary,
   PatchGameClockRequest,
   PhasePacerPublicState,
+  PlaytraceExportResponse,
   PresetWikiSummary,
+  ProceduralArchetype,
+  ProceduralSeedResult,
   PublicAdversaryClock,
+  PublicSessionState,
   RoleTemplateSummary,
   RulesetInfo,
   SSEEvent,
@@ -222,7 +227,7 @@ export const getSessionHumanizer = (sessionId: string) =>
 
 export const patchSessionHumanizer = (
   sessionId: string,
-  body: { preset?: string; patch?: Partial<HumanizerConfig> } & Partial<HumanizerConfig>,
+  body: { preset?: string; patch?: HumanizerConfigPatch } & HumanizerConfigPatch,
 ) =>
   request<{
     humanizer: HumanizerConfig
@@ -232,6 +237,46 @@ export const patchSessionHumanizer = (
     method: 'PATCH',
     body: JSON.stringify(body),
   })
+
+export const listProceduralSeeds = (ruleset?: string) =>
+  request<{ archetypes: ProceduralArchetype[] }>(
+    ruleset
+      ? `/api/sessions/humanizer/seeds?ruleset=${encodeURIComponent(ruleset)}`
+      : '/api/sessions/humanizer/seeds',
+  )
+
+export const generateProceduralSeed = (body: {
+  ruleset: string
+  archetype_id?: string
+  pc_name?: string
+  seed?: number
+}) =>
+  request<ProceduralSeedResult>('/api/sessions/humanizer/seed', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const rateSession = (
+  sessionId: string,
+  body: { rating: number; feedback?: string },
+) =>
+  request<{
+    ok: boolean
+    session_rating: number
+    session_feedback: string
+    state: PublicSessionState
+  }>(`/api/sessions/${encodeURIComponent(sessionId)}/rating`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const exportSessionPlaytrace = (
+  sessionId: string,
+  format: 'json' | 'aid2_text' | 'jsonl' = 'aid2_text',
+) =>
+  request<PlaytraceExportResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/playtrace?format=${encodeURIComponent(format)}`,
+  )
 
 export const switchMessageSwipe = (
   sessionId: string,

@@ -27,23 +27,47 @@ from .hygiene import (
     DEFAULT_ANTI_SLOP_RULES,
     QualityReport,
     RegexScrubEngine,
+    compute_cross_turn_similarity,
+    cut_trailing_player_action,
     evaluate_output_quality,
     repair_markdown_storage,
     sanitize_output,
     strip_partial_stop_suffix,
     trim_to_end_sentence,
     truncate_godmoding,
+    truncate_turn_delimiters_and_eos,
+)
+from .input_normalizer import (
+    first_to_second_person,
+    normalize_player_input_for_prompt,
+    rewrite_outside_quotes,
+    strip_bpe_trailing_space,
 )
 from .memory_effects import (
     WikiTimedEffectEntry,
     apply_wiki_timed_effects,
     filter_protected_memories,
 )
+from .playtrace import (
+    PlaytraceDocument,
+    PlaytraceTurn,
+    extract_session_playtrace,
+    generate_role_split_playtrace,
+    linearize_playtrace_tree,
+)
 from .sampler import (
     StreamReasoningExtractor,
     TRPGHumanizedClient,
     build_sampling_kwargs,
     expand_logit_bias_terms,
+)
+from .seeder import (
+    PROCEDURAL_ARCHETYPES,
+    ProceduralSeedResult,
+    TraceryEngine,
+    generate_procedural_seed,
+    lint_tracery_grammar,
+    list_procedural_archetypes,
 )
 
 __all__ = [
@@ -74,12 +98,30 @@ __all__ = [
     "RegexScrubEngine",
     "strip_partial_stop_suffix",
     "truncate_godmoding",
+    "truncate_turn_delimiters_and_eos",
+    "cut_trailing_player_action",
     "trim_to_end_sentence",
     "repair_markdown_storage",
     "sanitize_output",
     "QualityReport",
+    "compute_cross_turn_similarity",
     "evaluate_output_quality",
     "WikiTimedEffectEntry",
     "apply_wiki_timed_effects",
     "filter_protected_memories",
+    "rewrite_outside_quotes",
+    "first_to_second_person",
+    "normalize_player_input_for_prompt",
+    "strip_bpe_trailing_space",
+    "PROCEDURAL_ARCHETYPES",
+    "ProceduralSeedResult",
+    "TraceryEngine",
+    "lint_tracery_grammar",
+    "list_procedural_archetypes",
+    "generate_procedural_seed",
+    "PlaytraceTurn",
+    "PlaytraceDocument",
+    "extract_session_playtrace",
+    "linearize_playtrace_tree",
+    "generate_role_split_playtrace",
 ]

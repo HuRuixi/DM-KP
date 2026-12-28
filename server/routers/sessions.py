@@ -28,7 +28,11 @@ from trpg.humanizer import (
     HumanizerConfig,
     apply_preset,
     detect_model_capabilities,
+    extract_session_playtrace,
+    generate_procedural_seed,
+    linearize_playtrace_tree,
     list_humanizer_presets,
+    list_procedural_archetypes,
 )
 from trpg.session import save_turn_snapshot
 from trpg.pipeline import DefaultPhasePacerController, DefaultTrajectoryController
@@ -88,8 +92,8 @@ class CreateSessionRequest(BaseModel):
     seed_wiki: bool = Field(default=False, description="开团时是否生成/融合初始 wiki")
     preset_wiki_id: str = Field(default="", description="可选：开团时导入的预埋基础世界观 Wiki ID")
     import_work_id: str = Field(default="", description="可选：从写作工坊导入的作品 ID")
-    humanizer: Optional[HumanizerConfig] = Field(
-        default=None, description="可选：五层拟人化与反 AI 腔配置"
+    humanizer: Optional[Union[Dict[str, Any], HumanizerConfig]] = Field(
+        default=None, description="可选：五层拟人化与反 AI 腔配置（支持完整对象、preset 或嵌套局部覆盖）"
     )
 
 
@@ -123,6 +127,22 @@ class BranchSessionRequest(BaseModel):
     message_id: str = Field(..., min_length=1, description="分支起点消息 ID")
     swipe_index: Optional[int] = Field(default=None, ge=0, description="可选：分支起点使用的候选回复索引")
     title: Optional[str] = Field(default=None, description="可选：新分支会话标题")
+
+
+class GenerateSeedRequest(BaseModel):
+    """生成程序化开局种子（Tracery 悬念起笔）请求体。"""
+
+    ruleset: str = Field(default="coc7", description="规则集 ID：coc7 / dnd5e / cpred / freeform")
+    archetype_id: str = Field(default="", description="可选：开局原型 ID，留空按规则集随机选取")
+    pc_name: str = Field(default="调查员", description="玩家角色名（绑定上下文实体）")
+    seed: Optional[int] = Field(default=None, description="可选：确定性随机种子")
+
+
+class RateSessionRequest(BaseModel):
+    """提交会话评分与体验反馈请求体。"""
+
+    rating: int = Field(..., ge=1, le=10, description="会话评分（1-10 分）")
+    feedback: str = Field(default="", description="可选：会话体验反馈说明")
 
 
 class AdversaryControlRequest(BaseModel):
@@ -414,6 +434,35 @@ def get_humanizer_presets() -> dict:
     }
 
 
+@router.get("/humanizer/seeds")
+def get_humanizer_seeds(ruleset: str = "") -> dict:
+    """列出可用的程序化开局种子原型（可按规则集过滤）。
+
+    注意：必须注册在 `GET /{session_id}` 之前，避免 FastAPI 将 `humanizer` 捕获为会话 ID。
+    """
+    return {
+        "archetypes": list_procedural_archetypes(ruleset),
+    }
+
+
+@router.post("/humanizer/seed")
+def create_humanizer_seed(body: GenerateSeedRequest) -> dict:
+    """基于 Tracery 文法生成一套跨段实体一致的程序化开局种子与悬念起笔。
+
+    注意：必须注册在 `GET /{session_id}` 之前，避免与 `/{session_id}` 路由冲突。
+    """
+    try:
+        result = generate_procedural_seed(
+            body.ruleset,
+            archetype_id=body.archetype_id,
+            pc_name=body.pc_name,
+            seed=body.seed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result.model_dump()
+
+
 @router.get("")
 def list_sessions() -> List[dict]:
     """列出全部跑团会话摘要（补充规则集、回合数、场景，绝不暴露私密字段）。"""
@@ -498,8 +547,13 @@ def create_session(body: CreateSessionRequest) -> dict:
         except ImportError:
             pass
 
-    humanizer_cfg = body.humanizer or HumanizerConfig()
-    _validate_humanizer_regex_rules(humanizer_cfg)
+    if isinstance(body.humanizer, HumanizerConfig):
+        humanizer_cfg = body.humanizer
+        _validate_humanizer_regex_rules(humanizer_cfg)
+    elif isinstance(body.humanizer, dict):
+        humanizer_cfg = _merge_humanizer_update(HumanizerConfig(), body.humanizer)
+    else:
+        humanizer_cfg = HumanizerConfig()
 
     state = SessionState(
         title=body.title.strip(),
@@ -884,6 +938,48 @@ def branch_session_from_message(session_id: str, body: BranchSessionRequest) -> 
         }
     finally:
         lock.release()
+
+
+@router.post("/{session_id}/rating")
+def rate_session(session_id: str, body: RateSessionRequest) -> dict:
+    """记录会话评分（1-10）与反馈意见，持锁持久化并返回脱敏会话状态。"""
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该会话正在处理回合，请稍后再提交评分。")
+    try:
+        store = get_trpg_store()
+        state = _load_session_or_404(session_id)
+        state.session_rating = int(body.rating)
+        state.session_feedback = (body.feedback or "").strip()
+        store.save_session(state)
+        return {
+            "ok": True,
+            "session_rating": state.session_rating,
+            "session_feedback": state.session_feedback,
+            "state": strip_private_state(state),
+        }
+    finally:
+        lock.release()
+
+
+@router.get("/{session_id}/playtrace")
+def get_session_playtrace(
+    session_id: str,
+    format: Literal["json", "aid2_text", "jsonl"] = "aid2_text",
+    normalize: bool = True,
+) -> dict:
+    """导出严格脱敏的会话交互轨迹及分支重置线性化样本（绝不泄露任何私密或幕后状态）。"""
+    state = _load_session_or_404(session_id)
+    doc = extract_session_playtrace(state, normalize_inputs=normalize)
+    if format == "jsonl":
+        linearized = linearize_playtrace_tree(doc, output_format="jsonl_messages")
+    else:
+        linearized = linearize_playtrace_tree(doc, output_format="aid2_text")
+    return {
+        "playtrace": doc.model_dump(),
+        "linearized": linearized,
+        "format": format,
+    }
 
 
 @router.patch("/{session_id}/pacer")

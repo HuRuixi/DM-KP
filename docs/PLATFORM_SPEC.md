@@ -13,9 +13,13 @@
 | GET /api/sessions/{id}/inspector | 检查阶段、上下文、上次校验、拟人化配置与最近报告 |
 | GET /api/sessions/{id}/terminal | 终端视图，包含资产和历史 |
 | GET /api/sessions/humanizer/presets | 拟人化预设列表、内置反 AI 腔正则与当前模型能力画像（注册在 `/{id}` 前） |
+| GET /api/sessions/humanizer/seeds | 列出程序化开局种子原型（支持 `?ruleset=` 过滤，注册在 `/{id}` 前） |
+| POST /api/sessions/humanizer/seed | 基于 Tracery 文法生成跨段实体一致的开局种子与悬念起笔（未知原型 400，注册在 `/{id}` 前） |
 | GET、PATCH /api/sessions/{id}/humanizer | 读取或深合并更新会话五层拟人化配置（写入撤销快照，校验自定义正则） |
 | POST /api/sessions/{id}/messages/{message_id}/swipe | 切换指定消息的候选回复索引（写入撤销快照，越界 400 / 缺失 404） |
 | POST /api/sessions/{id}/branch | 从指定消息（及可选 swipe 索引）分叉出独立新会话，源会话只读 |
+| POST /api/sessions/{id}/rating | 持锁写入会话评分（`rating: 1..10`）与 `feedback`，返回脱敏 `state` |
+| GET /api/sessions/{id}/playtrace | 导出脱敏交互轨迹与分支重置线性化样本（`format=aid2_text\|jsonl\|json`，`normalize=true`） |
 
 前端以 /play/:id 打开跑团桌面。其他入口包括 /new、/cards、/characters、/settings 和 /studio/*。规则、统一角色和旧卡片路由分别见 rulesets.py、characters.py、cards.py。API 版本变动同时检查 TS 类型、客户端和实际调用页面。
 
@@ -25,10 +29,11 @@ DM 先输出中文旁白，再单行输出 `<<<STATE>>>` 以及一个 JSON 对�
 
 ## 拟人化接口约定
 
-- `CreateSessionRequest` 支持可选 `humanizer` 初始配置；`PatchSessionRequest` 支持局部深合并更新 `humanizer`。
-- `PATCH /api/sessions/{id}/humanizer` 支持 `{ preset, patch, ...partial }`：先应用预设（`balanced`/`literary_cn`/`gritty_noir`/`fast_raw`），再深合并 `patch` 与顶层局部字段；参数非法或自定义正则无法编译时返回 HTTP 400。
+- `CreateSessionRequest` 支持完整或嵌套局部深合并的 `humanizer` 初始配置（含 `preset` 与 `framing.opening_cliffhanger_*`）；`PatchSessionRequest` 支持局部深合并更新 `humanizer`。
+- `PATCH /api/sessions/{id}/humanizer` 支持 `{ preset, patch, ...partial }`：先应用预设（`balanced`/`literary_cn`/`gritty_noir`/`classic_adventure`/`fast_raw`），再深合并 `patch` 与顶层局部字段；参数非法或自定义正则无法编译时返回 HTTP 400。
+- `POST /api/sessions/{id}/turn` 中 `{"type": "reopen", "veto": true}` 启用玩家终局否决权：先写入撤销快照，将归零的 `HP`/`SAN`/`HUM` 稳态保留至 1 点、清除致命状态并解除终局锁定；不带 `veto` 的普通 `reopen` 保持既有行为。
 - `capabilities` 由 `detect_model_capabilities(model_id, base_url)` 基于脱敏配置推断，绝不读取或暴露明文 `api_key`。
-- `/humanizer`、`/inspector`、`/branch` 均严格剥离 `secrets`、`dm_outline`、`turn_snapshots` 与反派未公开字段。
+- `/humanizer`、`/inspector`、`/branch`、`/rating`、`/playtrace` 均严格剥离 `secrets`、`dm_outline`、`turn_snapshots`、私有记忆、OOC 回合与反派未公开字段。
 
 世界字段分开提交。state_changes 管自定义变量，sheet_changes 管角色表，asset_updates 管编号资产，adversary_updates 管势力。其他字段包括 check_requests、scene、suggested_actions、wiki_notes。未完全接通的时间字段见 [技术债](TECH_DEBT.md)。
 

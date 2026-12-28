@@ -524,6 +524,8 @@ export interface PublicSessionState {
   pacer_state?: Partial<PhasePacerPublicState>
   humanizer?: HumanizerConfig
   last_humanizer_report?: HumanizerReport
+  session_rating?: number | null
+  session_feedback?: string
   assets?: TrackedAsset[]
   asset_seq?: number
   game_clock?: GameClock
@@ -610,7 +612,7 @@ export interface CreateSessionRequest {
   adversary_enabled?: boolean
   trajectory_enabled?: boolean
   pacer_enabled?: boolean
-  humanizer?: Partial<HumanizerConfig>
+  humanizer?: HumanizerConfigPatch
   auto_roll?: boolean
   seed_wiki?: boolean
   import_work_id?: string
@@ -634,7 +636,7 @@ export interface SessionPatchRequest {
   adversary_enabled?: boolean
   trajectory_enabled?: boolean
   pacer_enabled?: boolean
-  humanizer?: Partial<HumanizerConfig>
+  humanizer?: HumanizerConfigPatch
   auto_roll?: boolean
   muted?: string[]
   wiki_maintain_interval?: number
@@ -651,7 +653,7 @@ export type TurnAction =
   | { type: 'roll'; check_ids?: string[] }
   | { type: 'regenerate' }
   | { type: 'speak'; character: string }
-  | { type: 'reopen' }
+  | { type: 'reopen'; veto?: boolean }
 
 export type SSEEvent =
   | { type: 'message_start'; id: string; name: string; kind: MessageKind }
@@ -754,11 +756,12 @@ export interface HumanizerPresetItem {
 
 export interface HumanizerConfig {
   enabled: boolean
-  preset: 'balanced' | 'literary_cn' | 'gritty_noir' | 'fast_raw' | 'custom'
+  preset: 'balanced' | 'literary_cn' | 'gritty_noir' | 'classic_adventure' | 'fast_raw' | 'custom'
   sampling: {
     temperature: number | null
     top_p: number | null
     min_p: number | null
+    max_output_tokens?: number | null
     frequency_penalty: number | null
     presence_penalty: number | null
     dry_multiplier: number
@@ -780,6 +783,11 @@ export interface HumanizerConfig {
     boundary_nudge: string
     allow_assistant_prefill: boolean
     assistant_prefill: string
+    input_normalization_mode?: 'off' | 'adventure_2nd_person' | 'delimiter_only'
+    opening_cliffhanger_enabled?: boolean
+    opening_cliffhanger_prefill?: string
+    bpe_tail_hygiene?: boolean
+    target_beat_chars?: number | null
   }
   memory: {
     wiki_timed_effects: boolean
@@ -796,6 +804,8 @@ export interface HumanizerConfig {
     repair_markdown_storage: boolean
     anti_slop_regex_enabled: boolean
     custom_regex_rules: RegexScrubRule[]
+    stop_on_turn_delimiter?: boolean
+    cut_trailing_player_action?: boolean
   }
   cowriting: {
     enable_swipes: boolean
@@ -806,7 +816,20 @@ export interface HumanizerConfig {
     auto_swipe_max_retries: number
     smooth_streaming: boolean
     smooth_streaming_speed_ms: number
+    cross_turn_loop_window?: number
+    cross_turn_loop_threshold?: number
+    retry_temperature_boost?: number
   }
+}
+
+export interface HumanizerConfigPatch {
+  enabled?: boolean
+  preset?: HumanizerConfig['preset']
+  sampling?: Partial<HumanizerConfig['sampling']>
+  framing?: Partial<HumanizerConfig['framing']>
+  memory?: Partial<HumanizerConfig['memory']>
+  hygiene?: Partial<HumanizerConfig['hygiene']>
+  cowriting?: Partial<HumanizerConfig['cowriting']>
 }
 
 export interface HumanizerReport {
@@ -818,6 +841,9 @@ export interface HumanizerReport {
     slop_hits?: string[]
     repetition_ratio?: number
     score?: number
+    cross_turn_similarity?: number
+    matched_turn_offset?: number
+    loop_detected?: boolean
   }
   auto_swipe_attempts?: number
   sanitized_steps?: string[]
@@ -831,6 +857,50 @@ export interface HumanizerReport {
   role_normalization?: string
   scrubbed_history_count?: number
   [key: string]: unknown
+}
+
+export interface ProceduralArchetype {
+  id: string
+  label: string
+  ruleset: string
+  description: string
+}
+
+export interface ProceduralSeedResult {
+  archetype_id: string
+  archetype_label: string
+  ruleset: string
+  seed_used: number
+  pinned_context: string
+  opening_scene: string
+  cliffhanger_prefill: string
+  bound_vars?: Record<string, string>
+}
+
+export interface PlaytraceTurn {
+  turn_index: number
+  raw_action: string
+  normalized_action: string
+  result: string
+  swipes: string[]
+  active_swipe: number
+}
+
+export interface PlaytraceDocument {
+  session_id: string
+  title: string
+  ruleset: string
+  pinned_context: string
+  opening: string
+  turns: PlaytraceTurn[]
+  rating?: number | null
+  feedback?: string
+}
+
+export interface PlaytraceExportResponse {
+  playtrace: PlaytraceDocument
+  linearized: string[]
+  format: 'json' | 'aid2_text' | 'jsonl'
 }
 
 export interface SessionHumanizerResponse {

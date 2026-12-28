@@ -1,6 +1,6 @@
 """角色 Agent：以角色卡扮演的 NPC（支持非流式与防串戏流式）。"""
 
-from typing import Any, Iterator, List, Tuple
+from typing import Any, Iterator, List, Optional, Tuple
 
 from writing_assistant import DeepSeekClient
 
@@ -70,14 +70,26 @@ class CharacterAgent:
         self._humanized = TRPGHumanizedClient(self.client)
         return self._humanized
 
-    def act(self, state: SessionState, card: CharacterCard) -> str:
+    def act(
+        self,
+        state: SessionState,
+        card: CharacterCard,
+        temperature_boost: float = 0.0,
+    ) -> str:
         """以该角色身份产出一段发言（非流式）。"""
         messages = build_character_messages(state, card)
         cfg = _get_humanizer_cfg(state)
+        char_max_tokens: Optional[int] = (
+            int(cfg.sampling.max_output_tokens)
+            if (cfg.enabled and cfg.sampling.max_output_tokens is not None)
+            else None
+        )
         text, reasoning = self._hclient().complete(
             messages,
             config=cfg,
             default_temperature=0.85,
+            max_tokens=char_max_tokens,
+            temperature_boost=temperature_boost,
         )
         cut = _truncate_crosstalk(text.strip(), state, card.name)
         cleaned, steps = sanitize_output(
@@ -91,10 +103,20 @@ class CharacterAgent:
         self.last_sanitized_steps = list(steps)
         return cleaned
 
-    def act_stream(self, state: SessionState, card: CharacterCard) -> Iterator[Tuple[str, Any]]:
+    def act_stream(
+        self,
+        state: SessionState,
+        card: CharacterCard,
+        temperature_boost: float = 0.0,
+    ) -> Iterator[Tuple[str, Any]]:
         """以该角色身份流式发言，按需产出 ("reasoning", str)，逐项产出 ("token", str)，末尾产出 ("text", str)。"""
         messages = build_character_messages(state, card)
         cfg = _get_humanizer_cfg(state)
+        char_max_tokens: Optional[int] = (
+            int(cfg.sampling.max_output_tokens)
+            if (cfg.enabled and cfg.sampling.max_output_tokens is not None)
+            else None
+        )
         hclient = self._hclient()
         markers = _stop_markers(state, card.name)
         buf = ""
@@ -103,9 +125,21 @@ class CharacterAgent:
         reasoning_parts: List[str] = []
 
         if hasattr(self.client, "chat_completion_stream") or hclient._is_real_openai_client():
-            raw_source = hclient.stream(messages, config=cfg, default_temperature=0.85)
+            raw_source = hclient.stream(
+                messages,
+                config=cfg,
+                default_temperature=0.85,
+                max_tokens=char_max_tokens,
+                temperature_boost=temperature_boost,
+            )
         else:
-            raw_text, raw_reason = hclient.complete(messages, config=cfg, default_temperature=0.85)
+            raw_text, raw_reason = hclient.complete(
+                messages,
+                config=cfg,
+                default_temperature=0.85,
+                max_tokens=char_max_tokens,
+                temperature_boost=temperature_boost,
+            )
             items: List[Tuple[str, str]] = []
             if raw_reason:
                 items.append(("reasoning", raw_reason))

@@ -712,7 +712,7 @@ export default function TabletopPage() {
                 <strong style={{ color: '#fca5a5' }}>🏁 终局门禁已触发：</strong>
                 <span>{state.ended_reason || '主角已阵亡或战役已进入终局阶段'}</span>
               </div>
-              <div className="row" style={{ gap: 8 }}>
+              <div className="row-wrap" style={{ gap: 8 }}>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -720,6 +720,15 @@ export default function TabletopPage() {
                   onClick={undo}
                 >
                   ↶ 撤销至上一回合
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm hz-veto-btn"
+                  disabled={isStreaming}
+                  onClick={() => runAction({ type: 'reopen', veto: true })}
+                  title="否决本次终局：将归零的 HP / SAN / HUM 稳定拉回 1 点，解除终局锁并让故事继续推进"
+                >
+                  🛡️ 否决终局（我还没倒下！）
                 </button>
                 <button
                   type="button"
@@ -2013,6 +2022,8 @@ export default function TabletopPage() {
             <HumanizerPanel
               sessionId={state.session_id}
               lastReport={state.last_humanizer_report}
+              sessionRating={state.session_rating}
+              sessionFeedback={state.session_feedback}
               onSaved={applyHumanizerState}
             />
           )}

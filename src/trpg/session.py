@@ -18,7 +18,7 @@ from writing_assistant import (
 from .character_agent import CharacterAgent
 from .dm_agent import DMAgent, split_dm_output
 from .graph import build_trpg_turn_graph, run_trpg_turn, sync_session_phase
-from .humanizer import evaluate_output_quality
+from .humanizer import detect_model_capabilities, evaluate_output_quality
 from .models import (
     CampaignPrep,
     CharacterCard,
@@ -454,9 +454,17 @@ class TRPGSession:
         parsed_input: Optional[ParsedPlayerInput] = None,
     ) -> Tuple[List[Dict[str, str]], ContextInspectionReport]:
         """汇聚各路输入并执行上下文预算控制与健康检查（报告已脱敏）。"""
-        messages, report = self.pipeline.context_manager.build_dm_context(
-            self.state, parsed_input=parsed_input
-        )
+        model_id = str(getattr(self.client, "model_id", "") or "")
+        base_url = str(getattr(self.client, "base_url", "") or "")
+        caps = detect_model_capabilities(model_id=model_id, base_url=base_url)
+        try:
+            messages, report = self.pipeline.context_manager.build_dm_context(
+                self.state, parsed_input=parsed_input, capabilities=caps
+            )
+        except TypeError:
+            messages, report = self.pipeline.context_manager.build_dm_context(
+                self.state, parsed_input=parsed_input
+            )
         self.state.last_context_report = report.to_public_dict()
         return messages, report
 
@@ -534,6 +542,27 @@ class TRPGSession:
             msg = ChatMessage(name="DM", kind="dm", content="", meta=msg_meta)
         # 只在校验后发送正文
 
+        # 读取并准备消费开场悬念预填充（仅开场首回合，消费后立即清空防后续回合误拼）
+        opening_prefill = ""
+        h_report_init = getattr(self.state, "last_humanizer_report", None)
+        if (
+            not is_ooc
+            and self.state.round == 0
+            and not any(m.kind == "dm" for m in self.state.messages)
+            and isinstance(h_report_init, dict)
+        ):
+            raw_opening = h_report_init.get("opening_prefill_used", "")
+            if isinstance(raw_opening, str) and raw_opening.strip():
+                opening_prefill = raw_opening
+            h_report_init["opening_prefill_used"] = ""
+
+        def _stitch_opening_prefill(target_patch: SessionPatch) -> None:
+            if not opening_prefill:
+                return
+            nar = target_patch.narration or ""
+            if nar and not nar.startswith(opening_prefill) and not nar.lstrip().startswith(opening_prefill.strip()):
+                target_patch.narration = f"{opening_prefill}{nar}"
+
         # 1. 首稿实时流式输出
         first_patch: Optional[SessionPatch] = None
         reasoning_buf: List[str] = []
@@ -547,13 +576,33 @@ class TRPGSession:
                 first_patch = payload
         if first_patch is None:
             first_patch = SessionPatch(narration="（DM 陷入了沉思……）")
+        _stitch_opening_prefill(first_patch)
         first_reasoning = "".join(reasoning_buf).strip() or getattr(self.dm, "last_reasoning", "")
         first_steps = list(getattr(self.dm, "last_sanitized_steps", []))
 
-        # 2. 质量评估与可选 Auto-Swipe 重抽（仅限非 OOC 回合）
+        # 2. 质量评估与可选 Auto-Swipe 重抽（仅限非 OOC 回合，含跨回合复读检测与温度扰动）
         hcfg = getattr(self.state, "humanizer", None)
         h_enabled = bool(hcfg is not None and getattr(hcfg, "enabled", False))
-        first_qrep = evaluate_output_quality(first_patch.narration, hcfg, is_ooc=is_ooc) if hcfg is not None else None
+        recent_dm_texts: List[str] = []
+        if hcfg is not None:
+            loop_window = int(getattr(getattr(hcfg, "cowriting", None), "cross_turn_loop_window", 0) or 0)
+            if loop_window > 0:
+                dm_contents = [
+                    m.content
+                    for m in self.state.messages
+                    if m.kind == "dm" and not m.meta.get("ooc") and (m.content or "").strip()
+                ]
+                recent_dm_texts = dm_contents[-loop_window:]
+        first_qrep = (
+            evaluate_output_quality(
+                first_patch.narration,
+                hcfg,
+                is_ooc=is_ooc,
+                recent_texts=recent_dm_texts,
+            )
+            if hcfg is not None
+            else None
+        )
         attempts: List[Dict[str, Any]] = [
             {
                 "patch": first_patch,
@@ -571,19 +620,41 @@ class TRPGSession:
             and hcfg.cowriting.auto_swipe_max_retries > 0
         )
         if auto_swipe_on and first_qrep is not None and not first_qrep.passed:
-            for _ in range(int(hcfg.cowriting.auto_swipe_max_retries)):
+            for retry_idx in range(1, int(hcfg.cowriting.auto_swipe_max_retries) + 1):
+                t_boost = retry_idx * float(
+                    getattr(hcfg.cowriting, "retry_temperature_boost", 0.0) or 0.0
+                )
                 retry_patch: Optional[SessionPatch] = None
                 retry_reasoning_buf: List[str] = []
-                for kind, payload in self.dm.narrate_stream(self.state, messages=messages, is_ooc=False):
+                try:
+                    retry_stream = self.dm.narrate_stream(
+                        self.state,
+                        messages=messages,
+                        is_ooc=False,
+                        temperature_boost=t_boost,
+                    )
+                except TypeError:
+                    retry_stream = self.dm.narrate_stream(
+                        self.state,
+                        messages=messages,
+                        is_ooc=False,
+                    )
+                for kind, payload in retry_stream:
                     if kind == "reasoning":
                         retry_reasoning_buf.append(payload)
                     elif kind == "patch":
                         retry_patch = payload
                 if retry_patch is None:
                     continue
+                _stitch_opening_prefill(retry_patch)
                 retry_reasoning = "".join(retry_reasoning_buf).strip() or getattr(self.dm, "last_reasoning", "")
                 retry_steps = list(getattr(self.dm, "last_sanitized_steps", []))
-                retry_qrep = evaluate_output_quality(retry_patch.narration, hcfg, is_ooc=False)
+                retry_qrep = evaluate_output_quality(
+                    retry_patch.narration,
+                    hcfg,
+                    is_ooc=False,
+                    recent_texts=recent_dm_texts,
+                )
                 attempts.append(
                     {
                         "patch": retry_patch,

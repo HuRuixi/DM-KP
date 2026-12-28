@@ -4,6 +4,7 @@ import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from .config import HumanizerConfig, ModelCapabilities, detect_model_capabilities
+from .input_normalizer import strip_bpe_trailing_space
 
 # -------------------- Logit Bias 扩展 --------------------
 
@@ -50,22 +51,31 @@ def expand_logit_bias_terms(terms: Dict[str, float]) -> Dict[str, float]:
 # -------------------- 采样参数构造 --------------------
 
 
+def _apply_temperature_boost(base_temp: float, temperature_boost: float) -> float:
+    """将重试温度扰动叠加到基础温度并钳制在 [0.0, 1.6]。"""
+    if not temperature_boost:
+        return base_temp
+    return round(min(1.6, max(0.0, float(base_temp) + float(temperature_boost))), 4)
+
+
 def build_sampling_kwargs(
     config: HumanizerConfig,
     capabilities: ModelCapabilities,
     default_temperature: float = 0.8,
     stop: Optional[List[str]] = None,
+    temperature_boost: float = 0.0,
 ) -> Dict[str, Any]:
     """依据配置与模型能力构建安全的 OpenAI 兼容采样参数字典。"""
     kwargs: Dict[str, Any] = {}
     if not config.enabled:
-        kwargs["temperature"] = default_temperature
+        kwargs["temperature"] = _apply_temperature_boost(default_temperature, temperature_boost)
         if stop:
             kwargs["stop"] = list(stop)
         return kwargs
 
     s = config.sampling
-    kwargs["temperature"] = s.temperature if s.temperature is not None else default_temperature
+    base_temp = s.temperature if s.temperature is not None else default_temperature
+    kwargs["temperature"] = _apply_temperature_boost(base_temp, temperature_boost)
 
     if s.top_p is not None:
         kwargs["top_p"] = s.top_p
@@ -73,6 +83,8 @@ def build_sampling_kwargs(
         kwargs["frequency_penalty"] = s.frequency_penalty
     if s.presence_penalty is not None and capabilities.supports_frequency_penalty:
         kwargs["presence_penalty"] = s.presence_penalty
+    if s.max_output_tokens is not None:
+        kwargs["max_tokens"] = s.max_output_tokens
     if stop:
         kwargs["stop"] = list(stop)
 
@@ -272,12 +284,30 @@ class TRPGHumanizedClient:
         self,
         config: Optional[HumanizerConfig],
         default_temperature: float,
+        temperature_boost: float = 0.0,
     ) -> float:
         if config is None or not config.enabled:
-            return default_temperature
-        if config.sampling.temperature is not None:
-            return config.sampling.temperature
-        return default_temperature
+            return _apply_temperature_boost(default_temperature, temperature_boost)
+        base = config.sampling.temperature if config.sampling.temperature is not None else default_temperature
+        return _apply_temperature_boost(base, temperature_boost)
+
+    @staticmethod
+    def _prepare_outgoing_messages(
+        messages: List[Dict[str, str]],
+        config: HumanizerConfig,
+    ) -> List[Dict[str, str]]:
+        """启用 BPE 尾部空白卫生时，剥离外发消息末尾空格与制表符（保留换行符）。"""
+        if not config.enabled or not config.framing.bpe_tail_hygiene:
+            return messages
+        cleaned: List[Dict[str, str]] = []
+        for msg in messages:
+            if isinstance(msg.get("content"), str):
+                copied = dict(msg)
+                copied["content"] = strip_bpe_trailing_space(msg["content"])
+                cleaned.append(copied)
+            else:
+                cleaned.append(dict(msg))
+        return cleaned
 
     def complete(
         self,
@@ -286,14 +316,16 @@ class TRPGHumanizedClient:
         default_temperature: float = 0.8,
         stop: Optional[List[str]] = None,
         max_tokens: Optional[int] = None,
+        temperature_boost: float = 0.0,
     ) -> Tuple[str, str]:
         """非流式补全，返回 `(正文, 思考文本)`。"""
         cfg = config or HumanizerConfig()
         isolate = cfg.enabled and cfg.hygiene.isolate_reasoning
+        outgoing_messages = self._prepare_outgoing_messages(messages, cfg)
 
         if not self._is_real_openai_client():
-            temp = self._resolve_temperature(cfg, default_temperature)
-            raw = self.client.chat_completion(messages=messages, temperature=temp)
+            temp = self._resolve_temperature(cfg, default_temperature, temperature_boost=temperature_boost)
+            raw = self.client.chat_completion(messages=outgoing_messages, temperature=temp)
             if not isolate:
                 return raw, ""
             extractor = StreamReasoningExtractor()
@@ -303,16 +335,25 @@ class TRPGHumanizedClient:
 
         caps = self._detect_capabilities()
         sampling = build_sampling_kwargs(
-            cfg, caps, default_temperature=default_temperature, stop=stop
+            cfg,
+            caps,
+            default_temperature=default_temperature,
+            stop=stop,
+            temperature_boost=temperature_boost,
+        )
+        effective_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else (cfg.sampling.max_output_tokens if cfg.enabled else None)
         )
         params: Dict[str, Any] = {
             "model": self.client.model_id,
-            "messages": messages,
+            "messages": outgoing_messages,
             "stream": False,
             **sampling,
         }
-        if max_tokens is not None:
-            params["max_tokens"] = max_tokens
+        if effective_max_tokens is not None:
+            params["max_tokens"] = effective_max_tokens
 
         create_fn = self.client.client.chat.completions.create
         try:
@@ -322,12 +363,12 @@ class TRPGHumanizedClient:
                 raise
             minimal: Dict[str, Any] = {
                 "model": self.client.model_id,
-                "messages": messages,
+                "messages": outgoing_messages,
                 "temperature": sampling.get("temperature", default_temperature),
                 "stream": False,
             }
-            if max_tokens is not None:
-                minimal["max_tokens"] = max_tokens
+            if effective_max_tokens is not None:
+                minimal["max_tokens"] = effective_max_tokens
             response = create_fn(**minimal)
 
         message = response.choices[0].message
@@ -353,17 +394,21 @@ class TRPGHumanizedClient:
         default_temperature: float = 0.8,
         stop: Optional[List[str]] = None,
         max_tokens: Optional[int] = None,
+        temperature_boost: float = 0.0,
     ) -> Iterator[Tuple[str, str]]:
         """流式补全，依次产出 `("token", text)` / `("reasoning", text)`，末尾产出 `("done", full_prose)`。"""
         cfg = config or HumanizerConfig()
         isolate = cfg.enabled and cfg.hygiene.isolate_reasoning
+        outgoing_messages = self._prepare_outgoing_messages(messages, cfg)
         extractor = StreamReasoningExtractor()
         prose_parts: List[str] = []
         emitted_reasoning_len = 0
 
         if not self._is_real_openai_client():
-            temp = self._resolve_temperature(cfg, default_temperature)
-            for raw_chunk in self.client.chat_completion_stream(messages=messages, temperature=temp):
+            temp = self._resolve_temperature(cfg, default_temperature, temperature_boost=temperature_boost)
+            for raw_chunk in self.client.chat_completion_stream(
+                messages=outgoing_messages, temperature=temp
+            ):
                 if not raw_chunk:
                     continue
                 if not isolate:
@@ -392,16 +437,25 @@ class TRPGHumanizedClient:
 
         caps = self._detect_capabilities()
         sampling = build_sampling_kwargs(
-            cfg, caps, default_temperature=default_temperature, stop=stop
+            cfg,
+            caps,
+            default_temperature=default_temperature,
+            stop=stop,
+            temperature_boost=temperature_boost,
+        )
+        effective_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else (cfg.sampling.max_output_tokens if cfg.enabled else None)
         )
         params: Dict[str, Any] = {
             "model": self.client.model_id,
-            "messages": messages,
+            "messages": outgoing_messages,
             "stream": True,
             **sampling,
         }
-        if max_tokens is not None:
-            params["max_tokens"] = max_tokens
+        if effective_max_tokens is not None:
+            params["max_tokens"] = effective_max_tokens
 
         create_fn = self.client.client.chat.completions.create
         try:
@@ -411,12 +465,12 @@ class TRPGHumanizedClient:
                 raise
             minimal: Dict[str, Any] = {
                 "model": self.client.model_id,
-                "messages": messages,
+                "messages": outgoing_messages,
                 "temperature": sampling.get("temperature", default_temperature),
                 "stream": True,
             }
-            if max_tokens is not None:
-                minimal["max_tokens"] = max_tokens
+            if effective_max_tokens is not None:
+                minimal["max_tokens"] = effective_max_tokens
             raw_stream = create_fn(**minimal)
 
         for chunk in raw_stream:

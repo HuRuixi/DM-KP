@@ -13,7 +13,9 @@ from ..humanizer import (
     build_prose_steering_block,
     expand_deterministic_macros,
     normalize_messages,
+    normalize_player_input_for_prompt,
     splice_authors_note_into_history,
+    strip_bpe_trailing_space,
 )
 from ..state_policy import visible_variables
 from ..models import ChatMessage, SessionState
@@ -150,6 +152,11 @@ def _format_history_lines(
         if humanizer.hygiene.custom_regex_rules:
             scrub_rules.extend(humanizer.hygiene.custom_regex_rules)
 
+    norm_input_mode = (
+        humanizer.framing.input_normalization_mode
+        if (humanizer is not None and humanizer.enabled)
+        else "off"
+    )
     total_msgs = len(messages)
     chron_lines: List[str] = []
     scrubbed_count = 0
@@ -161,10 +168,20 @@ def _format_history_lines(
             if cleaned != content:
                 scrubbed_count += 1
                 content = cleaned
+        msg_meta = msg.meta if isinstance(msg.meta, dict) else {}
         if msg.kind == "system":
             line = f"【系统】{content}"
         elif msg.kind == "dm":
             line = f"【{gm_title}】{content}"
+        elif (
+            msg.kind == "user"
+            and norm_input_mode != "off"
+            and not msg_meta.get("ooc")
+            and not msg_meta.get("segments")
+            and not msg_meta.get("paint")
+        ):
+            normalized = normalize_player_input_for_prompt(content, mode=norm_input_mode)
+            line = normalized if normalized else f"{msg.name}：{content}"
         else:
             line = f"{msg.name}：{content}"
         chron_lines.append(line)
@@ -682,6 +699,30 @@ class DefaultContextManager(ContextManager):
             authors_note=an_note,
             authors_note_depth=an_depth,
         )
+        caps = capabilities if isinstance(capabilities, ModelCapabilities) else ModelCapabilities()
+        is_opening_turn = state.round == 0 and not any(m.kind == "dm" for m in state.messages)
+        opening_cliffhanger_active = bool(
+            is_opening_turn
+            and hcfg.enabled
+            and hcfg.framing.opening_cliffhanger_enabled
+            and hcfg.framing.opening_cliffhanger_prefill.strip()
+            and not is_any_ooc
+        )
+        opening_prefill_used = ""
+        opening_cliffhanger_guided = False
+        opening_prefill_candidate = ""
+        if opening_cliffhanger_active:
+            raw_opening_prefill = hcfg.framing.opening_cliffhanger_prefill
+            opening_prefill_candidate = (
+                strip_bpe_trailing_space(raw_opening_prefill)
+                if hcfg.framing.bpe_tail_hygiene
+                else raw_opening_prefill.strip()
+            )
+            if caps.supports_prefill and not caps.is_reasoning_model and caps.provider_hint != "fake":
+                opening_prefill_used = opening_prefill_candidate
+            else:
+                opening_cliffhanger_guided = True
+
         extra_hints: List[str] = []
         if world_view.pending_checks_summary:
             extra_hints.append("当前仍有待结算检定：" + "；".join(world_view.pending_checks_summary))
@@ -704,6 +745,14 @@ class DefaultContextManager(ContextManager):
                 "无状态变更则 state_changes/sheet_changes 留空，无需记录则 wiki_notes 留空，"
                 "发起技能检定时 target 必须来自合法技能清单，提供 2-4 条 suggested_actions 供玩家参考。"
             )
+            if hcfg.enabled and hcfg.framing.target_beat_chars:
+                post_instr += (
+                    f"\n本轮叙事篇幅控制在约 {hcfg.framing.target_beat_chars} 字以内，紧凑留白，把下一步行动权交还玩家。"
+                )
+            if opening_cliffhanger_guided and opening_prefill_candidate:
+                post_instr += (
+                    f"\n【开场悬念起笔】请直接承接以下未完半句开始第一句描写（保留【场景】前缀，勿重复半句前文）：{opening_prefill_candidate}"
+                )
             if hcfg.enabled and hcfg.framing.boundary_nudge.strip():
                 nudge = hcfg.framing.boundary_nudge.strip()
                 if use_macros:
@@ -765,19 +814,31 @@ class DefaultContextManager(ContextManager):
         ]
 
         # 角色序列规范化与能力守卫的末尾预填充
-        caps = capabilities if isinstance(capabilities, ModelCapabilities) else ModelCapabilities()
         norm_mode = hcfg.framing.role_normalization if hcfg.enabled else "standard"
-        prefill_text = (
-            hcfg.framing.assistant_prefill
-            if (hcfg.enabled and hcfg.framing.allow_assistant_prefill and not is_any_ooc)
-            else ""
-        )
+        if opening_prefill_used:
+            prefill_text = opening_prefill_used
+        elif hcfg.enabled and hcfg.framing.allow_assistant_prefill and not is_any_ooc:
+            prefill_text = hcfg.framing.assistant_prefill
+        else:
+            prefill_text = ""
         messages = normalize_messages(
             messages,
             mode=norm_mode,
             capabilities=caps,
             prefill=prefill_text,
         )
+        if hcfg.enabled and hcfg.framing.bpe_tail_hygiene:
+            messages = [
+                {
+                    **m,
+                    "content": (
+                        strip_bpe_trailing_space(m["content"])
+                        if isinstance(m.get("content"), str)
+                        else m.get("content", "")
+                    ),
+                }
+                for m in messages
+            ]
 
         # 更新拟人化上下文遥测（保留 wiki_timed_effects 等既有键）
         h_report = getattr(state, "last_humanizer_report", None)
@@ -786,6 +847,14 @@ class DefaultContextManager(ContextManager):
             h_report["authors_note_depth"] = an_depth if authors_note_applied else 0
             h_report["role_normalization"] = norm_mode
             h_report["scrubbed_history_count"] = scrubbed_history_count
+            h_report["input_normalization_mode"] = (
+                hcfg.framing.input_normalization_mode if hcfg.enabled else "off"
+            )
+            h_report["target_beat_chars"] = (
+                hcfg.framing.target_beat_chars if hcfg.enabled else None
+            )
+            h_report["opening_prefill_used"] = opening_prefill_used
+            h_report["opening_cliffhanger_guided"] = opening_cliffhanger_guided
 
         warnings = self._run_health_checks(state, world_view, trimmed, total_chars)
         # 粗估中文 token（约 1.5 字符 / token）
