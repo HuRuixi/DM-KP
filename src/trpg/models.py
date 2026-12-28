@@ -525,6 +525,10 @@ class SessionState(BaseModel):
     pending_checks: List[CheckRequest] = Field(default_factory=list, description="待玩家掷骰的检定请求")
     auto_roll: bool = Field(default=False, description="是否自动代掷玩家检定")
     suggested_actions: List[str] = Field(default_factory=list, description="当前行动建议")
+    session_rating: Optional[int] = Field(
+        default=None, ge=1, le=10, description="玩家对本局会话的主观评分（1-10）"
+    )
+    session_feedback: str = Field(default="", description="玩家对本局会话的反馈备注")
     turn_snapshots: List[Dict[str, Any]] = Field(
         default_factory=list, description="最近 ≤10 条撤销快照（严禁下发给玩家前端）"
     )

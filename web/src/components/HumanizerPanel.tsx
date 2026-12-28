@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { getSessionHumanizer, patchSessionHumanizer } from '../api/client'
+import {
+  exportSessionPlaytrace,
+  getSessionHumanizer,
+  patchSessionHumanizer,
+  rateSession,
+} from '../api/client'
 import type {
   HumanizerConfig,
   HumanizerPresetItem,
   HumanizerReport,
   ModelCapabilities,
+  PlaytraceExportResponse,
   PublicSessionState,
   RegexScrubRule,
 } from '../api/types'
@@ -23,10 +29,33 @@ const SCOPE_LABELS: Record<RegexScrubRule['scope'], string> = {
   permanent: '永久清洗',
 }
 
+const INPUT_NORM_OPTIONS: {
+  value: NonNullable<HumanizerConfig['framing']['input_normalization_mode']>
+  label: string
+}[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'adventure_2nd_person', label: '第二人称冒险改写（仅自由叙事提示词）' },
+  { value: 'delimiter_only', label: '仅 > 回合分隔符' },
+]
+
+const PLAYTRACE_FORMAT_OPTIONS: {
+  value: PlaytraceExportResponse['format']
+  label: string
+  ext: string
+  mime: string
+}[] = [
+  { value: 'aid2_text', label: 'AID2 分支重置 SFT 文本', ext: 'txt', mime: 'text/plain;charset=utf-8' },
+  { value: 'jsonl', label: 'JSONL 对话语料', ext: 'jsonl', mime: 'application/x-ndjson;charset=utf-8' },
+  { value: 'json', label: '完整结构化 JSON', ext: 'json', mime: 'application/json;charset=utf-8' },
+]
+
+const RATING_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
+
 const FALLBACK_PRESET_LABELS: Record<string, { label: string; description: string }> = {
   balanced: { label: '均衡叙事', description: '默认反 AI 腔与流畅度平衡' },
   literary_cn: { label: '中文文学', description: '更强文风约束与低模板化表达' },
   gritty_noir: { label: '冷硬黑色', description: '短句克制、去说教、冷峻质感' },
+  classic_adventure: { label: '经典文字冒险', description: 'AID2 第二人称语域、短节拍与跨轮防循环' },
   fast_raw: { label: '高速直出', description: '最小介入、关闭平滑缓冲与自动重骰' },
 }
 
@@ -58,6 +87,59 @@ function parseNumber(raw: string, fallback: number): number {
   return Number.isFinite(num) ? num : fallback
 }
 
+function clampInt(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+function clampFloat(value: number, min: number, max: number, digits = 2): number {
+  return Number(Math.max(min, Math.min(max, value)).toFixed(digits))
+}
+
+function clampConfigForSave(cfg: HumanizerConfig): HumanizerConfig {
+  const maxOutRaw = cfg.sampling.max_output_tokens
+  const maxOutputTokens =
+    maxOutRaw == null ? null : clampInt(maxOutRaw, 256, 4096)
+
+  const beatRaw = cfg.framing.target_beat_chars
+  const targetBeatChars =
+    beatRaw == null ? null : clampInt(beatRaw, 60, 1200)
+
+  const loopWindow =
+    cfg.cowriting.cross_turn_loop_window == null
+      ? undefined
+      : clampInt(cfg.cowriting.cross_turn_loop_window, 0, 8)
+  const loopThreshold =
+    cfg.cowriting.cross_turn_loop_threshold == null
+      ? undefined
+      : clampFloat(cfg.cowriting.cross_turn_loop_threshold, 0.5, 1.0, 2)
+  const retryTempBoost =
+    cfg.cowriting.retry_temperature_boost == null
+      ? undefined
+      : clampFloat(cfg.cowriting.retry_temperature_boost, 0.0, 0.6, 2)
+
+  return {
+    ...cfg,
+    sampling: {
+      ...cfg.sampling,
+      max_output_tokens: maxOutputTokens,
+    },
+    framing: {
+      ...cfg.framing,
+      authors_note_depth: clampInt(cfg.framing.authors_note_depth, 0, 12),
+      authors_note_interval: clampInt(cfg.framing.authors_note_interval, 1, 10),
+      target_beat_chars: targetBeatChars,
+    },
+    cowriting: {
+      ...cfg.cowriting,
+      auto_swipe_min_chars: clampInt(cfg.cowriting.auto_swipe_min_chars, 0, 500),
+      auto_swipe_max_retries: clampInt(cfg.cowriting.auto_swipe_max_retries, 0, 3),
+      ...(loopWindow !== undefined ? { cross_turn_loop_window: loopWindow } : {}),
+      ...(loopThreshold !== undefined ? { cross_turn_loop_threshold: loopThreshold } : {}),
+      ...(retryTempBoost !== undefined ? { retry_temperature_boost: retryTempBoost } : {}),
+    },
+  }
+}
+
 function makeRuleId(): string {
   return `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
 }
@@ -76,10 +158,18 @@ function validateRegex(pattern: string): string | null {
 interface HumanizerPanelProps {
   sessionId: string
   lastReport?: HumanizerReport
+  sessionRating?: number | null
+  sessionFeedback?: string
   onSaved?: (nextState: PublicSessionState) => void
 }
 
-export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: HumanizerPanelProps) {
+export function HumanizerPanel({
+  sessionId,
+  lastReport: propReport,
+  sessionRating,
+  sessionFeedback,
+  onSaved,
+}: HumanizerPanelProps) {
   const [draft, setDraft] = useState<HumanizerConfig | null>(null)
   const [presets, setPresets] = useState<HumanizerPresetItem[]>([])
   const [capabilities, setCapabilities] = useState<ModelCapabilities | null>(null)
@@ -99,6 +189,25 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
   const [newRuleScope, setNewRuleScope] = useState<RegexScrubRule['scope']>('prompt_only')
   const [newRuleCaseInsensitive, setNewRuleCaseInsensitive] = useState(true)
   const [newRuleError, setNewRuleError] = useState<string | null>(null)
+
+  // 会话评分与语料导出（Branch-Reset Playtrace）
+  const [rating, setRating] = useState<number | null>(sessionRating ?? null)
+  const [feedback, setFeedback] = useState<string>(sessionFeedback ?? '')
+  const [ratingSaving, setRatingSaving] = useState(false)
+  const [ratingMsg, setRatingMsg] = useState<string | null>(null)
+  const [ratingErr, setRatingErr] = useState<string | null>(null)
+
+  const [exportFormat, setExportFormat] = useState<PlaytraceExportResponse['format']>('aid2_text')
+  const [exporting, setExporting] = useState(false)
+  const [exportMsg, setExportMsg] = useState<string | null>(null)
+  const [exportErr, setExportErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    setRating(sessionRating ?? null)
+    setFeedback(sessionFeedback ?? '')
+    setRatingMsg(null)
+    setRatingErr(null)
+  }, [sessionId, sessionRating, sessionFeedback])
 
   const loadConfig = useCallback(async () => {
     if (!sessionId) return
@@ -151,11 +260,13 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
     setSaving(true)
     setError(null)
     setSavedMsg(null)
+    const clamped = clampConfigForSave(draft)
+    setDraft(clamped)
     try {
       const res = await patchSessionHumanizer(sessionId, {
-        ...draft,
-        preset: draft.preset,
-        patch: draft,
+        ...clamped,
+        preset: clamped.preset,
+        patch: clamped,
       })
       setDraft(res.humanizer)
       if (res.capabilities) setCapabilities(res.capabilities)
@@ -165,6 +276,70 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
       setError(err instanceof Error ? err.message : '保存润色配置失败')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleSaveRating = async () => {
+    if (!sessionId || rating == null || ratingSaving) return
+    setRatingSaving(true)
+    setRatingErr(null)
+    setRatingMsg(null)
+    try {
+      const res = await rateSession(sessionId, {
+        rating: clampInt(rating, 1, 10),
+        feedback: feedback.trim(),
+      })
+      setRating(res.session_rating)
+      setFeedback(res.session_feedback ?? '')
+      if (res.state) onSaved?.(res.state)
+      setRatingMsg(`已保存评分（${res.session_rating}/10）`)
+    } catch (err) {
+      setRatingErr(err instanceof Error ? err.message : '保存评分失败')
+    } finally {
+      setRatingSaving(false)
+    }
+  }
+
+  const handleExportPlaytrace = async () => {
+    if (!sessionId || exporting) return
+    setExporting(true)
+    setExportErr(null)
+    setExportMsg(null)
+    try {
+      const res = await exportSessionPlaytrace(sessionId, exportFormat)
+      const fmtMeta =
+        PLAYTRACE_FORMAT_OPTIONS.find((f) => f.value === res.format) ?? PLAYTRACE_FORMAT_OPTIONS[0]
+      let content = ''
+      if (res.format === 'json') {
+        content = JSON.stringify(res.playtrace, null, 2)
+      } else if (res.format === 'jsonl') {
+        content =
+          res.linearized && res.linearized.length > 0
+            ? res.linearized.join('\n')
+            : JSON.stringify(res.playtrace)
+      } else {
+        content = (res.linearized ?? []).join('\n\n')
+      }
+
+      const safeId = (res.playtrace?.session_id || sessionId).replace(/[^a-zA-Z0-9_-]/g, '_')
+      const filename = `playtrace_${safeId}_${res.format}.${fmtMeta.ext}`
+      const blob = new Blob([content], { type: fmtMeta.mime })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+
+      const turnCount = res.playtrace?.turns?.length ?? 0
+      const lineCount = res.linearized?.length ?? 0
+      setExportMsg(`已导出 ${filename}（${turnCount} 轮 / ${lineCount} 条）`)
+    } catch (err) {
+      setExportErr(err instanceof Error ? err.message : '导出语料失败')
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -488,6 +663,124 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
             placeholder="可选：紧贴最新输入前的轻量衔接提示"
           />
         </div>
+
+        <div className="hz-grid-2">
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 11 }}>
+              玩家输入规范化
+            </label>
+            <select
+              className="select input-sm"
+              value={draft.framing.input_normalization_mode ?? 'off'}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  framing: {
+                    ...prev.framing,
+                    input_normalization_mode: e.target.value as NonNullable<
+                      HumanizerConfig['framing']['input_normalization_mode']
+                    >,
+                  },
+                }))
+              }
+            >
+              {INPUT_NORM_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 11 }}>
+              <span>目标单轮字数</span>
+              <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
+                60..1200
+              </span>
+            </label>
+            <input
+              type="number"
+              min={60}
+              max={1200}
+              step={10}
+              className="input input-sm mono"
+              placeholder="不限"
+              value={draft.framing.target_beat_chars ?? ''}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  framing: {
+                    ...prev.framing,
+                    target_beat_chars: parseNullableNumber(e.target.value),
+                  },
+                }))
+              }
+              onBlur={() =>
+                updateDraft(
+                  (prev) => ({
+                    ...prev,
+                    framing: {
+                      ...prev.framing,
+                      target_beat_chars:
+                        prev.framing.target_beat_chars == null
+                          ? null
+                          : clampInt(prev.framing.target_beat_chars, 60, 1200),
+                    },
+                  }),
+                  false,
+                )
+              }
+            />
+          </div>
+        </div>
+
+        <label className="checkbox-row" style={{ fontSize: 11.5 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(draft.framing.opening_cliffhanger_enabled)}
+            onChange={(e) =>
+              updateDraft((prev) => ({
+                ...prev,
+                framing: { ...prev.framing, opening_cliffhanger_enabled: e.target.checked },
+              }))
+            }
+          />
+          <span>启用首轮悬念半句起笔（Opening Cliffhanger）</span>
+        </label>
+
+        {Boolean(draft.framing.opening_cliffhanger_enabled) && (
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 11 }}>
+              悬念起笔前缀（Prefill）
+            </label>
+            <input
+              className="input input-sm"
+              value={draft.framing.opening_cliffhanger_prefill ?? ''}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  framing: { ...prev.framing, opening_cliffhanger_prefill: e.target.value },
+                }))
+              }
+              placeholder="例如：雨滴敲打着锈蚀的铁门，你刚推开门缝便看见"
+            />
+          </div>
+        )}
+
+        <label className="checkbox-row" style={{ fontSize: 11.5 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(draft.framing.bpe_tail_hygiene)}
+            onChange={(e) =>
+              updateDraft((prev) => ({
+                ...prev,
+                framing: { ...prev.framing, bpe_tail_hygiene: e.target.checked },
+              }))
+            }
+          />
+          <span>BPE 尾字洁净（消除末尾残留空格与碎片前缀）</span>
+        </label>
       </div>
 
       {/* 采样参数 */}
@@ -607,7 +900,6 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
             className="field"
             style={{
               gap: 3,
-              gridColumn: '1 / -1',
               opacity: capabilities && !capabilities.supports_frequency_penalty ? 0.6 : 1,
             }}
           >
@@ -636,13 +928,58 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
               }
             />
           </div>
+
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 11 }}>
+              <span>Max Output Tokens</span>
+              <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
+                256..4096
+              </span>
+            </label>
+            <input
+              type="number"
+              min={256}
+              max={4096}
+              step={64}
+              className="input input-sm mono"
+              placeholder="默认"
+              value={draft.sampling.max_output_tokens ?? ''}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  sampling: {
+                    ...prev.sampling,
+                    max_output_tokens: parseNullableNumber(e.target.value),
+                  },
+                }))
+              }
+              onBlur={() =>
+                updateDraft(
+                  (prev) => ({
+                    ...prev,
+                    sampling: {
+                      ...prev.sampling,
+                      max_output_tokens:
+                        prev.sampling.max_output_tokens == null
+                          ? null
+                          : clampInt(prev.sampling.max_output_tokens, 256, 4096),
+                    },
+                  }),
+                  false,
+                )
+              }
+            />
+          </div>
+          <div className="field-hint" style={{ gridColumn: '1 / -1', fontSize: 10 }}>
+            Max Output Tokens 留空使用模型默认；DM 自动保底 512 保护状态补丁。
+          </div>
         </div>
       </div>
 
       {/* 反 AI 腔正则清洗规则 */}
       <div className="hz-card">
         <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
-          <span className="hz-section-title">反 AI 腔正则清洗</span>
+          <span className="hz-section-title">反 AI 腔正则清洗与截断</span>
           <label className="checkbox-row" style={{ fontSize: 11 }}>
             <input
               type="checkbox"
@@ -657,6 +994,34 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
             <span>启用</span>
           </label>
         </div>
+
+        <label className="checkbox-row" style={{ fontSize: 11.5 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(draft.hygiene.stop_on_turn_delimiter)}
+            onChange={(e) =>
+              updateDraft((prev) => ({
+                ...prev,
+                hygiene: { ...prev.hygiene, stop_on_turn_delimiter: e.target.checked },
+              }))
+            }
+          />
+          <span>遇回合分隔符（&gt;）截断，防止替玩家续写下一轮</span>
+        </label>
+
+        <label className="checkbox-row" style={{ fontSize: 11.5 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(draft.hygiene.cut_trailing_player_action)}
+            onChange={(e) =>
+              updateDraft((prev) => ({
+                ...prev,
+                hygiene: { ...prev.hygiene, cut_trailing_player_action: e.target.checked },
+              }))
+            }
+          />
+          <span>裁切末尾越权代写的玩家行动句</span>
+        </label>
 
         {/* 内置规则预览 */}
         {defaultRules.length > 0 && (
@@ -857,6 +1222,114 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
           </div>
         </div>
 
+        <div className="hz-grid-3">
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 10.5 }}>
+              跨轮循环窗口
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={8}
+              step={1}
+              className="input input-sm mono"
+              value={draft.cowriting.cross_turn_loop_window ?? 0}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  cowriting: {
+                    ...prev.cowriting,
+                    cross_turn_loop_window: clampInt(parseNumber(e.target.value, 0), 0, 8),
+                  },
+                }))
+              }
+              title="检测最近 N 轮回复相似度（0 表示关闭，最大 8）"
+            />
+          </div>
+
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 10.5 }}>
+              循环阈值
+            </label>
+            <input
+              type="number"
+              min={0.5}
+              max={1.0}
+              step={0.02}
+              className="input input-sm mono"
+              value={draft.cowriting.cross_turn_loop_threshold ?? 0.85}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  cowriting: {
+                    ...prev.cowriting,
+                    cross_turn_loop_threshold: parseNumber(e.target.value, 0.85),
+                  },
+                }))
+              }
+              onBlur={() =>
+                updateDraft(
+                  (prev) => ({
+                    ...prev,
+                    cowriting: {
+                      ...prev.cowriting,
+                      cross_turn_loop_threshold: clampFloat(
+                        prev.cowriting.cross_turn_loop_threshold ?? 0.85,
+                        0.5,
+                        1.0,
+                        2,
+                      ),
+                    },
+                  }),
+                  false,
+                )
+              }
+              title="跨轮相似度超过该阈值即判定复读循环（0.50..1.00）"
+            />
+          </div>
+
+          <div className="field" style={{ gap: 3 }}>
+            <label className="field-label" style={{ fontSize: 10.5 }}>
+              重骰升温
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={0.6}
+              step={0.02}
+              className="input input-sm mono"
+              value={draft.cowriting.retry_temperature_boost ?? 0.15}
+              onChange={(e) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  cowriting: {
+                    ...prev.cowriting,
+                    retry_temperature_boost: parseNumber(e.target.value, 0.15),
+                  },
+                }))
+              }
+              onBlur={() =>
+                updateDraft(
+                  (prev) => ({
+                    ...prev,
+                    cowriting: {
+                      ...prev.cowriting,
+                      retry_temperature_boost: clampFloat(
+                        prev.cowriting.retry_temperature_boost ?? 0.15,
+                        0.0,
+                        0.6,
+                        2,
+                      ),
+                    },
+                  }),
+                  false,
+                )
+              }
+              title="每次自动重骰递增的温度步长（0.00..0.60）"
+            />
+          </div>
+        </div>
+
         <label className="checkbox-row" style={{ fontSize: 11.5 }}>
           <input
             type="checkbox"
@@ -967,6 +1440,27 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
                   {report.role_normalization}
                 </span>
               )}
+              {typeof quality?.cross_turn_similarity === 'number' && (
+                <span
+                  className={`badge mono ${quality.loop_detected ? 'badge-warning' : ''}`}
+                  style={{ fontSize: 10 }}
+                  title={
+                    typeof quality.matched_turn_offset === 'number'
+                      ? `与前第 ${quality.matched_turn_offset} 轮最相似`
+                      : '跨回合最大相似度'
+                  }
+                >
+                  跨轮相似 {(quality.cross_turn_similarity * 100).toFixed(0)}%
+                </span>
+              )}
+              {quality?.loop_detected && (
+                <span className="badge badge-danger" style={{ fontSize: 10 }}>
+                  ⚠ 触发循环防线
+                  {typeof quality.matched_turn_offset === 'number'
+                    ? ` (-${quality.matched_turn_offset}轮)`
+                    : ''}
+                </span>
+              )}
             </div>
 
             {quality?.reason && (
@@ -1004,6 +1498,104 @@ export function HumanizerPanel({ sessionId, lastReport: propReport, onSaved }: H
               )}
           </div>
         )}
+      </div>
+
+      {/* 会话评分与语料导出（Branch-Reset Playtrace） */}
+      <div className="hz-card">
+        <span className="hz-section-title">会话评分与语料导出（Branch-Reset Playtrace）</span>
+
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="field-label" style={{ fontSize: 11 }}>
+            <span>本局叙事体验评分（1–10）</span>
+            <span className="mono" style={{ fontSize: 10.5, color: 'var(--accent-hover)' }}>
+              {rating != null ? `${rating} / 10` : '未评分'}
+            </span>
+          </div>
+          <div className="hz-rating-pills">
+            {RATING_VALUES.map((val) => (
+              <button
+                key={val}
+                type="button"
+                className={`hz-rating-pill${rating === val ? ' active' : ''}`}
+                onClick={() => {
+                  setRating(val)
+                  setRatingMsg(null)
+                  setRatingErr(null)
+                }}
+              >
+                {val}
+              </button>
+            ))}
+          </div>
+
+          <div className="row" style={{ gap: 6 }}>
+            <input
+              className="input input-sm"
+              style={{ flex: 1 }}
+              value={feedback}
+              onChange={(e) => {
+                setFeedback(e.target.value)
+                setRatingMsg(null)
+              }}
+              placeholder="简短反馈（如文风、节奏、分支体验...）"
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={rating == null || ratingSaving}
+              onClick={handleSaveRating}
+            >
+              {ratingSaving ? '保存中...' : '保存评分'}
+            </button>
+          </div>
+          {ratingErr && (
+            <div style={{ fontSize: 11, color: '#fca5a5' }}>{ratingErr}</div>
+          )}
+          {ratingMsg && (
+            <div style={{ fontSize: 11, color: '#86efac' }}>✓ {ratingMsg}</div>
+          )}
+        </div>
+
+        <div
+          className="stack"
+          style={{ gap: 6, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}
+        >
+          <label className="field-label" style={{ fontSize: 11 }}>
+            导出分支重置语料（Playtrace）
+          </label>
+          <div className="row" style={{ gap: 6 }}>
+            <select
+              className="select input-sm"
+              style={{ flex: 1 }}
+              value={exportFormat}
+              onChange={(e) => {
+                setExportFormat(e.target.value as PlaytraceExportResponse['format'])
+                setExportMsg(null)
+                setExportErr(null)
+              }}
+            >
+              {PLAYTRACE_FORMAT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={exporting}
+              onClick={handleExportPlaytrace}
+            >
+              {exporting ? '导出中...' : '导出语料'}
+            </button>
+          </div>
+          {exportErr && (
+            <div style={{ fontSize: 11, color: '#fca5a5' }}>{exportErr}</div>
+          )}
+          {exportMsg && (
+            <div style={{ fontSize: 11, color: '#86efac' }}>✓ {exportMsg}</div>
+          )}
+        </div>
       </div>
     </div>
   )

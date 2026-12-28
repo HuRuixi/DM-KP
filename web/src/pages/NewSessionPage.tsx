@@ -4,11 +4,13 @@ import {
   createSession,
   createSheetFromTemplate,
   forgeCardFromText,
+  generateProceduralSeed,
   getExperimentalFeatures,
   getModule,
   listCharacters,
   listModules,
   listPresetWikis,
+  listProceduralSeeds,
   listRulesetTemplates,
   listRulesets,
   listWorksSafe,
@@ -23,6 +25,8 @@ import type {
   ModuleSummary,
   PrepMode,
   PresetWikiSummary,
+  ProceduralArchetype,
+  ProceduralSeedResult,
   RoleTemplateSummary,
   RulesetInfo,
   SpeakerStrategy,
@@ -82,6 +86,14 @@ export default function NewSessionPage() {
   const [selectedRole, setSelectedRole] = useState('')
   const [validationResult, setValidationResult] = useState<BudgetValidationResult | null>(null)
 
+  // 程序化开局种子（Tracery 悬念起笔）
+  const [seedArchetypes, setSeedArchetypes] = useState<ProceduralArchetype[]>([])
+  const [selectedArchetypeId, setSelectedArchetypeId] = useState('')
+  const [seedBusy, setSeedBusy] = useState(false)
+  const [seedResult, setSeedResult] = useState<ProceduralSeedResult | null>(null)
+  const [cliffhangerEnabled, setCliffhangerEnabled] = useState(false)
+  const [cliffhangerPrefill, setCliffhangerPrefill] = useState('')
+
   useEffect(() => {
     let active = true
     Promise.all([
@@ -118,6 +130,28 @@ export default function NewSessionPage() {
     const matched = presetWikis.find((p) => p.ruleset === ruleset)
     setPresetWikiId(matched ? matched.id : '')
   }, [ruleset, presetWikis])
+
+  useEffect(() => {
+    let active = true
+    listProceduralSeeds(ruleset)
+      .then((res) => {
+        if (!active) return
+        const list = res.archetypes ?? []
+        setSeedArchetypes(list)
+        setSelectedArchetypeId((prev) =>
+          list.some((a) => a.id === prev) ? prev : list[0]?.id ?? '',
+        )
+      })
+      .catch(() => {
+        if (active) {
+          setSeedArchetypes([])
+          setSelectedArchetypeId('')
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [ruleset])
 
   const isRedRuleset = ruleset === 'cpred' || ruleset === 'cpred2049'
 
@@ -176,6 +210,30 @@ export default function NewSessionPage() {
       setIncludeModuleCompanions(true)
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载模组详情失败')
+    }
+  }
+
+  const handleGenerateSeed = async () => {
+    if (seedBusy) return
+    setSeedBusy(true)
+    setError(null)
+    try {
+      const res = await generateProceduralSeed({
+        ruleset,
+        archetype_id: selectedArchetypeId || undefined,
+        pc_name: pcName.trim() || undefined,
+      })
+      setSeedResult(res)
+      const combinedScenario = [res.pinned_context?.trim(), res.opening_scene?.trim()]
+        .filter(Boolean)
+        .join('\n\n')
+      setScenario(combinedScenario)
+      setCliffhangerPrefill(res.cliffhanger_prefill ?? '')
+      setCliffhangerEnabled(Boolean(res.cliffhanger_prefill?.trim()))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '生成程序化开局种子失败')
+    } finally {
+      setSeedBusy(false)
     }
   }
 
@@ -268,6 +326,9 @@ export default function NewSessionPage() {
         title.trim() ||
         (scenarioMode === 'module' && moduleDetail ? moduleDetail.title : `${pcName}的冒险`)
 
+      const armedCliffhanger =
+        scenarioMode === 'custom' && cliffhangerEnabled && cliffhangerPrefill.trim().length > 0
+
       const res = await createSession({
         title: finalTitle,
         ruleset,
@@ -283,6 +344,17 @@ export default function NewSessionPage() {
         speaker_strategy: speakerStrategy,
         prep_mode: prepMode,
         pacer_enabled: pacerEnabled,
+        ...(armedCliffhanger
+          ? {
+              humanizer: {
+                enabled: true,
+                framing: {
+                  opening_cliffhanger_enabled: true,
+                  opening_cliffhanger_prefill: cliffhangerPrefill.trim(),
+                },
+              },
+            }
+          : {}),
         auto_roll: autoRoll,
         seed_wiki: seedWiki,
         preset_wiki_id: presetWikiId || undefined,
@@ -452,6 +524,78 @@ export default function NewSessionPage() {
 
               {scenarioMode === 'custom' && (
                 <div className="stack">
+                  {/* 程序化开局种子（Tracery 悬念起笔） */}
+                  <div className="hz-seed-box stack" style={{ gap: 10 }}>
+                    <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                      <div className="panel-title" style={{ margin: 0 }}>
+                        🎲 程序化开局种子（Tracery 悬念起笔）
+                      </div>
+                      {seedResult && (
+                        <span className="badge badge-accent mono" style={{ fontSize: 10.5 }}>
+                          {seedResult.archetype_label} · #{seedResult.seed_used}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="row-wrap" style={{ gap: 8 }}>
+                      <select
+                        className="select input-sm"
+                        style={{ flex: 1, minWidth: 180 }}
+                        value={selectedArchetypeId}
+                        onChange={(e) => setSelectedArchetypeId(e.target.value)}
+                        disabled={seedBusy || seedArchetypes.length === 0}
+                      >
+                        {seedArchetypes.length === 0 ? (
+                          <option value="">默认随机原型（{formatRuleset(ruleset)}）</option>
+                        ) : (
+                          seedArchetypes.map((arch) => (
+                            <option key={arch.id} value={arch.id}>
+                              {arch.label}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={seedBusy}
+                        onClick={handleGenerateSeed}
+                      >
+                        {seedBusy ? <span className="spinner" /> : '🎲'} 生成开局种子
+                      </button>
+                    </div>
+
+                    {selectedArchetypeId &&
+                      (() => {
+                        const currentArch = seedArchetypes.find((a) => a.id === selectedArchetypeId)
+                        if (!currentArch?.description) return null
+                        return (
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                            {currentArch.description}
+                          </div>
+                        )
+                      })()}
+
+                    {(seedResult || cliffhangerPrefill.trim().length > 0) && (
+                      <div className="hz-seed-preview stack" style={{ gap: 8 }}>
+                        <label className="checkbox-row" style={{ fontSize: 12.5 }}>
+                          <input
+                            type="checkbox"
+                            checked={cliffhangerEnabled}
+                            onChange={(e) => setCliffhangerEnabled(e.target.checked)}
+                          />
+                          <span>启用悬念半句起笔（锁定首轮文风与镜头）</span>
+                        </label>
+                        <input
+                          className="input input-sm"
+                          value={cliffhangerPrefill}
+                          onChange={(e) => setCliffhangerPrefill(e.target.value)}
+                          placeholder="首轮叙事悬念半句前缀..."
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   <div className="field">
                     <label className="field-label">战役标题</label>
                     <input

@@ -208,14 +208,23 @@ class DMAgent:
         state: SessionState,
         messages: Optional[List[Dict[str, str]]] = None,
         is_ooc: bool = False,
+        temperature_boost: float = 0.0,
     ) -> SessionPatch:
         """非流式生成本轮旁白与状态补丁（复用同一 <<<STATE>>> 协议）。"""
         prompt_msgs = messages if messages is not None else build_dm_messages(state)
         cfg = _get_humanizer_cfg(state)
+        # 为 DM 保留 >= 512 的安全输出下限，防止 <<<STATE>>> JSON 补丁被截断
+        dm_max_tokens: Optional[int] = (
+            max(512, int(cfg.sampling.max_output_tokens))
+            if (cfg.enabled and cfg.sampling.max_output_tokens is not None)
+            else None
+        )
         raw, reasoning = self._hclient().complete(
             prompt_msgs,
             config=cfg,
             default_temperature=0.8,
+            max_tokens=dm_max_tokens,
+            temperature_boost=temperature_boost,
         )
         narration, data = split_dm_output(raw)
         # 仅净化旁白正文，绝不触碰 <<<STATE>>> JSON 或结构化补丁字段
@@ -235,6 +244,7 @@ class DMAgent:
         state: SessionState,
         messages: Optional[List[Dict[str, str]]] = None,
         is_ooc: bool = False,
+        temperature_boost: float = 0.0,
     ) -> Iterator[Tuple[str, Any]]:
         """流式生成本轮旁白与补丁。
 
@@ -244,6 +254,12 @@ class DMAgent:
         """
         prompt_msgs = messages if messages is not None else build_dm_messages(state)
         cfg = _get_humanizer_cfg(state)
+        # 为 DM 保留 >= 512 的安全输出下限，防止 <<<STATE>>> JSON 补丁被截断
+        dm_max_tokens: Optional[int] = (
+            max(512, int(cfg.sampling.max_output_tokens))
+            if (cfg.enabled and cfg.sampling.max_output_tokens is not None)
+            else None
+        )
         hclient = self._hclient()
         flt = StreamMarkerFilter()
         reasoning_parts: List[str] = []
@@ -253,6 +269,8 @@ class DMAgent:
                 prompt_msgs,
                 config=cfg,
                 default_temperature=0.8,
+                max_tokens=dm_max_tokens,
+                temperature_boost=temperature_boost,
             ):
                 if ev_kind == "reasoning":
                     if payload:
@@ -267,6 +285,8 @@ class DMAgent:
                 prompt_msgs,
                 config=cfg,
                 default_temperature=0.8,
+                max_tokens=dm_max_tokens,
+                temperature_boost=temperature_boost,
             )
             if reasoning:
                 reasoning_parts.append(reasoning)

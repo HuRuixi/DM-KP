@@ -382,6 +382,45 @@ def build_trpg_turn_graph(session: "TRPGSession"):
     # -------------------- 动作前置节点 --------------------
     def reopen_session(gstate: TurnGraphState) -> Dict[str, Any]:
         trace = list(gstate.get("trace", [])) + ["reopen_session"]
+        veto = bool((gstate.get("action") or {}).get("veto", False))
+        if veto:
+            # 先保存撤销快照，确保玩家否决权可被 undo 完整回退
+            session._save_snapshot()
+            session.state.ended_reason = ""
+            session.state.phase = "awaiting_roll" if session.state.pending_checks else "idle"
+            sheet = session.state.persona.sheet
+            if sheet is not None:
+                for key in ("HP", "SAN", "HUM"):
+                    if key in sheet.resources and sheet.resources[key].current <= 0:
+                        sheet.resources[key].current = (
+                            min(1, sheet.resources[key].max)
+                            if sheet.resources[key].max > 0
+                            else 1
+                        )
+                sheet.conditions = [
+                    cond
+                    for cond in sheet.conditions
+                    if not any(term in cond for term in PC_TERMINAL_CONDITIONS)
+                ]
+            pc_name = session.state.persona.name.strip()
+            status_map = session.state.variables.get("status")
+            if isinstance(status_map, dict) and pc_name and pc_name in status_map:
+                raw_status = str(status_map.get(pc_name, ""))
+                if any(term in raw_status for term in PC_TERMINAL_CONDITIONS):
+                    cleaned_status = raw_status
+                    for term in PC_TERMINAL_CONDITIONS:
+                        cleaned_status = cleaned_status.replace(term, "")
+                    cleaned_status = cleaned_status.strip(" 、，,;；/|")
+                    if cleaned_status:
+                        status_map[pc_name] = cleaned_status
+                    else:
+                        status_map.pop(pc_name, None)
+            msg = session.add_system_note(
+                "已行使玩家否决权（我还没倒下！）：主角死里逃生保留 1 点关键状态，冒险继续。"
+            )
+            _emit({"type": "message", "message": msg.model_dump()})
+            return {"trace": trace}
+
         session.state.ended_reason = ""
         session.state.phase = "awaiting_roll" if session.state.pending_checks else "idle"
         msg = session.add_system_note("已解除终局门禁锁定，战役继续。")

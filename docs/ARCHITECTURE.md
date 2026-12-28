@@ -15,11 +15,14 @@ DM-KP 使用 FastAPI、React 和 Python Pydantic。LangGraph 控制回合阶段�
 
 | 模块 | 负责 | 不负责 |
 |---|---|---|
-| humanizer/config.py | 五层配置模型、4 套中文预设与模型能力嗅探 | LLM 网络调用 |
-| humanizer/sampler.py | 采样参数构建、词项偏置、思考流剥离与不支持参数单次降级重试 | 存档写入 |
-| humanizer/framing.py | 去客服腔引导、确定性宏、作者注按深度插入与角色序列规范化 | 规则数值结算 |
+| humanizer/config.py | 五层配置模型、5 套中文预设（含 `classic_adventure`）与模型能力嗅探 | LLM 网络调用 |
+| humanizer/sampler.py | 采样参数构建、温度递增扰动、输出上限透传、词项偏置、思考流剥离、BPE 尾空白卫生与不支持参数单次降级重试 | 存档写入 |
+| humanizer/framing.py | 去客服腔引导、短节拍引导、开场悬念预填充、确定性宏、作者注按深度插入与角色序列规范化 | 规则数值结算 |
 | humanizer/memory_effects.py | Wiki 粘滞/冷却定时效应（含撤销回滚）与近期记忆去重保护 | 资产变更 |
-| humanizer/hygiene.py | 历史正则清洗、残缺停用词裁切、防越权截断、句尾修剪、Markdown 清理与质量评估 | 直接改写 `<<<STATE>>>` JSON |
+| humanizer/hygiene.py | 历史正则清洗、回合分隔符/EOS 截断、末尾玩家越权行动裁剪、残缺停用词裁切、防越权截断、句尾修剪、Markdown 清理、跨回合循环检测与质量评估 | 直接改写 `<<<STATE>>>` JSON |
+| humanizer/seeder.py | Tracery 无放回文法引擎、文法静态检查与八大中文程序化开局原型（悬念起笔） | 会话持久化 |
+| humanizer/input_normalizer.py | 引号保护词法扫描、中英文第一人称转第二人称与 BPE 尾部空白清理（仅作用于提示词副本） | 改写已存 `state.messages` |
+| humanizer/playtrace.py | 严格脱敏轨迹提取、Branch-Reset 分支重置树线性化（`aid2_text`/`jsonl_messages`）与双角色合成树生成 | 导出私密/OOC/幕后状态 |
 | asset_identity.py | 人物标识、归属解析、显示名同步 | 规则修正 |
 | assets.py | 编号、查询、命令、位置链、审计与加成 | 全局 NPC 日程 |
 | state_policy.py | 模组变量及受保护键 | 资产权威写入 |

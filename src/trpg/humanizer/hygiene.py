@@ -1,5 +1,6 @@
 """第 4/5 层：反 AI 腔正则清洗、防越权截断、半句裁剪、Markdown 修复与质量评估。"""
 
+import difflib
 import re
 from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -297,6 +298,72 @@ def repair_markdown_storage(text: str) -> str:
     return repaired
 
 
+# -------------------- 回合分隔符与末尾玩家越权裁剪 --------------------
+
+_TURN_DELIMITER_OR_EOS_RE = re.compile(
+    r"(?:<\|endoftext\|>|<\|im_end\|>|\r?\n[ \t]*[>＞])"
+)
+
+_AUTHORITY_TAGGED_LINE_RE = re.compile(
+    r"^【(?:NPC\s+[^｜|】]+[｜|])?(?:场景|动作|台词)】"
+)
+
+_TRAILING_PLAYER_HIJACK_RE = re.compile(
+    r"(?:你开口问|你问道|你说[：:]|你决定|接下来你打算|你准备怎么办|"
+    r"\bYou\s+say\b|\bYou\s+ask\b|\bWhat\s+do\s+you\s+do\b)",
+    re.IGNORECASE,
+)
+
+
+def truncate_turn_delimiters_and_eos(text: str) -> str:
+    """在首个 EOS 标记或新回合提示符（`\\n>` / `\\n＞`）之前截断文本，并清理残句。"""
+    if not text:
+        return text
+    match = _TURN_DELIMITER_OR_EOS_RE.search(text)
+    if match is None:
+        return text
+    cut = text[: match.start()].rstrip()
+    if not cut:
+        return ""
+    return trim_to_end_sentence(cut)
+
+
+def cut_trailing_player_action(text: str, pc_name: str = "") -> str:
+    """检查并丢弃末尾未带合法权威标签的玩家越权行动/提问行（绝不清空唯一正文行）。"""
+    if not text:
+        return text
+    lines = text.rstrip().splitlines()
+    if len(lines) <= 1:
+        return text
+
+    pc_re: Optional[re.Pattern[str]] = None
+    if pc_name and pc_name.strip():
+        pc_re = re.compile(rf"^{re.escape(pc_name.strip())}(?:说|问|决定)")
+
+    changed = False
+    while len(lines) > 1:
+        tail = lines[-1].strip()
+        if not tail:
+            lines.pop()
+            changed = True
+            continue
+        if _AUTHORITY_TAGGED_LINE_RE.match(tail):
+            break
+        if _TRAILING_PLAYER_HIJACK_RE.search(tail) or (
+            pc_re is not None and pc_re.match(tail) is not None
+        ):
+            lines.pop()
+            changed = True
+            continue
+        break
+
+    if not changed:
+        return text
+    while len(lines) > 1 and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
 # -------------------- 输出净化总管道 --------------------
 
 
@@ -343,11 +410,23 @@ def sanitize_output(
             prose = prose[label_m.end() :]
             applied.append("strip_self_label")
 
+    if config.hygiene.stop_on_turn_delimiter:
+        after = truncate_turn_delimiters_and_eos(prose)
+        if after != prose:
+            prose = after
+            applied.append("truncate_turn_delimiters_and_eos")
+
     if config.hygiene.anti_godmoding and (pc_name or other_names):
         after = truncate_godmoding(prose, pc_name=pc_name, other_names=other_names)
         if after != prose:
             prose = after
             applied.append("truncate_godmoding")
+
+    if config.hygiene.cut_trailing_player_action:
+        after = cut_trailing_player_action(prose, pc_name=pc_name)
+        if after != prose:
+            prose = after
+            applied.append("cut_trailing_player_action")
 
     if config.hygiene.repair_markdown_storage:
         after = repair_markdown_storage(prose)
@@ -398,7 +477,54 @@ class QualityReport(BaseModel):
     refusal_hit: bool = Field(default=False, description="是否命中拒绝/AI 身份泄露")
     slop_hits: List[str] = Field(default_factory=list, description="命中的黑名单/陈词列表")
     repetition_ratio: float = Field(default=0.0, ge=0.0, le=1.0, description="文本片段重复率")
+    cross_turn_similarity: float = Field(
+        default=0.0, ge=0.0, le=1.0, description="与近期历史回合的最高文本相似度"
+    )
+    matched_turn_offset: int = Field(
+        default=0, ge=0, description="命中最相似历史回合的偏移量（1 表示上一轮）"
+    )
+    loop_detected: bool = Field(default=False, description="是否检测到跨回合复读循环")
     score: float = Field(default=1.0, ge=0.0, le=1.0, description="综合质量分")
+
+
+def _normalize_prose_for_similarity(text: str) -> str:
+    """剥离 <<<STATE>>> 载荷并折叠空白，供跨回合相似度比对。"""
+    if not text:
+        return ""
+    prose = text.split(_STATE_MARKER, 1)[0]
+    return re.sub(r"\s+", "", prose)
+
+
+def compute_cross_turn_similarity(
+    text: str,
+    recent_texts: Sequence[str],
+    window: int = 4,
+) -> Tuple[float, int]:
+    """计算当前输出与最近 `window` 轮历史输出的最高相似度及 1-based 回合偏移量。
+
+    `recent_texts` 按时间从旧到新排列，因此偏移量 `1` 表示紧邻上一轮，`2` 表示前两轮（可捕获 A-B-A-B 循环）。
+    """
+    if not text or not recent_texts or window <= 0:
+        return 0.0, 0
+
+    norm_cur = _normalize_prose_for_similarity(text)
+    if not norm_cur:
+        return 0.0, 0
+
+    slice_recent = list(recent_texts)[-int(window) :]
+    max_ratio = 0.0
+    best_offset = 0
+
+    for offset, prev_text in enumerate(reversed(slice_recent), start=1):
+        norm_prev = _normalize_prose_for_similarity(str(prev_text or ""))
+        if not norm_prev:
+            continue
+        ratio = difflib.SequenceMatcher(None, norm_cur, norm_prev).ratio()
+        if ratio > max_ratio:
+            max_ratio = ratio
+            best_offset = offset
+
+    return round(min(1.0, max_ratio), 4), best_offset
 
 
 def _compute_repetition_ratio(text: str, gram_size: int = 6) -> float:
@@ -422,6 +548,7 @@ def evaluate_output_quality(
     text: str,
     config: HumanizerConfig,
     is_ooc: bool = False,
+    recent_texts: Optional[Sequence[str]] = None,
 ) -> QualityReport:
     """评估单次生成输出质量，供自动重抽（Auto-Swipe）与前端报告使用。"""
     prose = text.split(_STATE_MARKER, 1)[0].strip() if text else ""
@@ -435,6 +562,9 @@ def evaluate_output_quality(
             refusal_hit=False,
             slop_hits=[],
             repetition_ratio=0.0,
+            cross_turn_similarity=0.0,
+            matched_turn_offset=0,
+            loop_detected=False,
             score=1.0,
         )
 
@@ -448,6 +578,19 @@ def evaluate_output_quality(
             slop_hits.append(p)
 
     repetition_ratio = _compute_repetition_ratio(prose)
+    cross_turn_similarity = 0.0
+    matched_turn_offset = 0
+    loop_detected = False
+
+    loop_window = config.cowriting.cross_turn_loop_window
+    loop_threshold = config.cowriting.cross_turn_loop_threshold
+    if recent_texts and loop_window > 0:
+        cross_turn_similarity, matched_turn_offset = compute_cross_turn_similarity(
+            prose, recent_texts, window=loop_window
+        )
+        if cross_turn_similarity >= loop_threshold:
+            loop_detected = True
+
     min_chars = config.cowriting.auto_swipe_min_chars
     threshold = config.cowriting.auto_swipe_blacklist_threshold
 
@@ -460,6 +603,10 @@ def evaluate_output_quality(
         reasons.append(f"命中过多陈词/黑名单项（{len(slop_hits)} >= {threshold}）")
     if repetition_ratio >= 0.45:
         reasons.append(f"片段重复率过高（{repetition_ratio:.2f}）")
+    if loop_detected:
+        reasons.append(
+            f"检测到跨回合复读循环（与前第 {matched_turn_offset} 轮相似度 {cross_turn_similarity:.2f} >= {loop_threshold:.2f}）"
+        )
 
     score = 1.0
     if refusal_hit:
@@ -468,6 +615,8 @@ def evaluate_output_quality(
         score -= 0.4
     score -= min(0.4, len(slop_hits) * 0.08)
     score -= min(0.4, repetition_ratio * 0.6)
+    if loop_detected:
+        score -= 0.45
     score = round(max(0.0, min(1.0, score)), 3)
 
     return QualityReport(
@@ -477,5 +626,8 @@ def evaluate_output_quality(
         refusal_hit=refusal_hit,
         slop_hits=slop_hits,
         repetition_ratio=repetition_ratio,
+        cross_turn_similarity=cross_turn_similarity,
+        matched_turn_offset=matched_turn_offset,
+        loop_detected=loop_detected,
         score=score,
     )

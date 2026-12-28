@@ -23,36 +23,54 @@ from fastapi.testclient import TestClient
 from server.app import app
 from server.deps import reset_client_cache, update_llm_settings
 from trpg import ChatMessage, Persona, SessionState, TRPGSession, TRPGStore
+from trpg import authority
 from trpg.fake_llm import FakeLLMClient
 from trpg.humanizer import (
     DEFAULT_ANTI_SLOP_RULES,
     HUMANIZER_PRESETS,
+    PROCEDURAL_ARCHETYPES,
     HumanizerConfig,
     ModelCapabilities,
     RegexScrubEngine,
     RegexScrubRule,
     StreamReasoningExtractor,
     TRPGHumanizedClient,
+    TraceryEngine,
     apply_preset,
     apply_wiki_timed_effects,
     build_prose_steering_block,
     build_sampling_kwargs,
+    compute_cross_turn_similarity,
+    cut_trailing_player_action,
     detect_model_capabilities,
     evaluate_output_quality,
     expand_deterministic_macros,
     expand_logit_bias_terms,
+    extract_session_playtrace,
     filter_protected_memories,
+    first_to_second_person,
+    generate_procedural_seed,
+    generate_role_split_playtrace,
+    linearize_playtrace_tree,
+    lint_tracery_grammar,
     list_humanizer_presets,
+    list_procedural_archetypes,
     normalize_messages,
+    normalize_player_input_for_prompt,
     repair_markdown_storage,
+    rewrite_outside_quotes,
     sanitize_output,
     splice_authors_note_into_history,
+    strip_bpe_trailing_space,
     strip_partial_stop_suffix,
     trim_to_end_sentence,
     truncate_godmoding,
+    truncate_turn_delimiters_and_eos,
 )
+from trpg.dm_agent import DMAgent
+from trpg.models import CharacterCard, CharacterSheet, MemoryEntry, Resource
 from trpg.pipeline import ParsedPlayerInput, RetrievedMemory, RetrievedWikiSnippet, TRPGPipeline
-from writing_assistant import WikiPage, WorldWiki
+from writing_assistant import AdversaryClock, WikiPage, WorldWiki
 
 
 # -------------------- 辅助测试替身 --------------------
@@ -64,10 +82,12 @@ class _ScriptedFakeLLM:
     def __init__(self, responses: List[str]):
         self.responses = list(responses)
         self.calls: List[List[Dict[str, str]]] = []
+        self.temperatures: List[float] = []
         self._idx = 0
 
-    def _next(self, messages: List[Dict[str, str]]) -> str:
+    def _next(self, messages: List[Dict[str, str]], temperature: float = 0.7) -> str:
         self.calls.append(messages)
+        self.temperatures.append(temperature)
         if not self.responses:
             return ""
         val = self.responses[min(self._idx, len(self.responses) - 1)]
@@ -75,12 +95,12 @@ class _ScriptedFakeLLM:
         return val
 
     def chat_completion(self, messages: List[Dict[str, str]], temperature: float = 0.7) -> str:
-        return self._next(messages)
+        return self._next(messages, temperature=temperature)
 
     def chat_completion_stream(
         self, messages: List[Dict[str, str]], temperature: float = 0.7
     ) -> Iterator[str]:
-        text = self._next(messages)
+        text = self._next(messages, temperature=temperature)
         for i in range(0, len(text), 4):
             yield text[i : i + 4]
 
@@ -154,8 +174,9 @@ def test_layer1_capabilities_and_presets() -> None:
     assert fake_caps.provider_hint == "fake"
 
     presets = list_humanizer_presets()
-    assert len(presets) == 4
+    assert len(presets) == 5
     assert {p["id"] for p in presets} == set(HUMANIZER_PRESETS.keys())
+    assert "classic_adventure" in {p["id"] for p in presets}
 
     literary = apply_preset("literary_cn")
     assert literary.preset == "literary_cn"
@@ -637,7 +658,8 @@ def test_http_api_humanizer_swipe_branch_and_security() -> None:
             r_presets = client.get("/api/sessions/humanizer/presets")
             assert r_presets.status_code == 200, r_presets.text
             presets_body = r_presets.json()
-            assert len(presets_body["presets"]) == 4
+            assert len(presets_body["presets"]) == 5
+            assert "classic_adventure" in {p["id"] for p in presets_body["presets"]}
             assert len(presets_body["default_regex_rules"]) >= len(DEFAULT_ANTI_SLOP_RULES)
             assert "capabilities" in presets_body
             assert "sk-secret" not in r_presets.text
@@ -787,6 +809,636 @@ def test_http_api_humanizer_swipe_branch_and_security() -> None:
                 os.environ["DMKP_FAKE_LLM"] = prev_fake
 
 
+# -------------------- AI Dungeon 2 融合特性测试 --------------------
+
+
+def test_seeder_tracery_no_replacement_bound_vars_linter_and_authority() -> None:
+    """验证 Tracery 无放回抽样、跨段绑定变量、文法 Lint 与全部原型的叙事边界合规性。"""
+    # 1. 无放回抽样 + 重洗防边界连抽 + 修饰器
+    eng = TraceryEngine(
+        {
+            "item": ["apple", "box", "city"],
+            "hero": ["[pet:#item#]#pet.a# / #pet.capitalize# / #pet.s#"],
+        },
+        seed=123,
+    )
+    first_round = [eng.expand("#item#") for _ in range(3)]
+    assert set(first_round) == {"apple", "box", "city"}
+    fourth_draw = eng.expand("#item#")
+    assert fourth_draw != first_round[-1]
+
+    # 2. 绑定变量 [var:#rule#] 剥离并跨多次 expand 共享
+    eng2 = TraceryEngine(
+        {
+            "loc": ["黑锚码头", "白崖灯塔"],
+            "p1": ["[site:#loc#]目标地点在#site#"],
+            "p2": ["此刻正立于#site#门前"],
+        },
+        seed=7,
+    )
+    out_p1 = eng2.expand("#p1#")
+    out_p2 = eng2.expand("#p2#")
+    assert "[site:" not in out_p1
+    assert eng2.bound_vars["site"] in ("黑锚码头", "白崖灯塔")
+    assert eng2.bound_vars["site"] in out_p1
+    assert eng2.bound_vars["site"] in out_p2
+
+    # 3. 文法静态检查器拦截未定义符号、孤立 # 与直接自递归
+    assert lint_tracery_grammar({"a": ["#undef_sym#"]})
+    assert lint_tracery_grammar({"a": ["#broken_hash"]})
+    assert lint_tracery_grammar({"a": ["#a#"]})
+
+    # 4. 全部 8 个内建原型必须 Lint 清零且通过 authority 校验
+    assert len(PROCEDURAL_ARCHETYPES) == 8
+    assert len(list_procedural_archetypes("")) == 8
+    assert len(list_procedural_archetypes("cpred2049")) == 2
+    assert all(a["ruleset"] == "cpred" for a in list_procedural_archetypes("cpred2049"))
+
+    companion_state = SessionState(
+        title="边界核验",
+        ruleset="coc7",
+        persona=Persona(name="林默"),
+        characters=[CharacterCard(name="苏离", aliases=["阿离"])],
+    )
+    for arch_id, arch in PROCEDURAL_ARCHETYPES.items():
+        issues = lint_tracery_grammar(arch["rules"])
+        assert issues == [], f"{arch_id} 存在文法问题：{issues}"
+
+        res = generate_procedural_seed(
+            arch["ruleset"],
+            archetype_id=arch_id,
+            pc_name="林默",
+            seed=42,
+        )
+        assert res.archetype_id == arch_id
+        assert res.bound_vars.get("pc_name") == "林默"
+        place_val = res.bound_vars.get("place", "")
+        assert place_val and place_val in res.pinned_context
+        assert place_val in res.opening_scene
+        assert place_val in res.cliffhanger_prefill
+
+        assert res.cliffhanger_prefill.startswith("【场景】"), f"{arch_id}: {res.cliffhanger_prefill}"
+        assert res.cliffhanger_prefill[-1] not in "。！？!?.…", f"{arch_id}: {res.cliffhanger_prefill}"
+
+        completed_line = res.cliffhanger_prefill + "一丝微弱的荧光。"
+        assert authority.violates(completed_line, companion_state) is False, f"{arch_id} 越权: {completed_line}"
+        parts, _, _ = authority.decode(completed_line, companion_state)
+        assert parts and parts[0]["kind"] == "narration"
+
+
+def test_input_normalizer_quote_lexer_bilingual_and_non_mutation() -> None:
+    """验证引号保护词法器、中英人称改写、BPE 尾空白清理与上下文只读非变异不变量。"""
+    # 1. 缩写安全单引号与引号内容保护
+    en_quoted = "I don't think I'm wrong, 'I stay here' and \"I refuse\""
+    en_rewritten = first_to_second_person(en_quoted)
+    assert "You don't think You're wrong" in en_rewritten
+    assert "'I stay here'" in en_rewritten
+    assert '"I refuse"' in en_rewritten
+
+    # 2. 未闭合引号安全不崩溃
+    unclosed = 'I check "I am still inside'
+    unclosed_out = first_to_second_person(unclosed)
+    assert unclosed_out == 'You check "I am still inside'
+
+    # 3. 词边界保护（Inspect != I）与过去式 I was -> you were
+    assert normalize_player_input_for_prompt("Inspect the rusted lock", mode="adventure_2nd_person") == (
+        "> You inspect the rusted lock."
+    )
+    assert first_to_second_person("I was holding my lantern") == "You were holding your lantern"
+
+    # 4. 中文引号保护与复合词保护（保留「我是林墨」与自我）
+    cn_src = "我检视自我，对门口喊道「我是林墨，我自己来」。"
+    cn_out = first_to_second_person(cn_src)
+    assert cn_out == "你检视自我，对门口喊道「我是林墨，我自己来」。"
+
+    # 5. 纯台词快捷格式与空输入
+    assert normalize_player_input_for_prompt("「老板，来杯热茶。」", mode="adventure_2nd_person") == (
+        "> 你说：「老板，来杯热茶。」"
+    )
+    assert normalize_player_input_for_prompt('"Hold on!"', mode="adventure_2nd_person") == (
+        '> You say "Hold on!"'
+    )
+    assert normalize_player_input_for_prompt("   ", mode="adventure_2nd_person") == ""
+    assert normalize_player_input_for_prompt("", mode="delimiter_only") == ""
+    assert normalize_player_input_for_prompt("打开柜子", mode="delimiter_only") == "> 打开柜子"
+
+    # 6. BPE 尾空白卫生保留换行符
+    assert strip_bpe_trailing_space("灯影摇曳   \t") == "灯影摇曳"
+    assert strip_bpe_trailing_space("灯影摇曳\n") == "灯影摇曳\n"
+
+    # 7. DM 上下文规整只改提示词副本，严禁改写 state.messages 原文与 V0.2.1 segments 消息
+    free_orig = "我推开潮湿的木门"
+    structured_orig = "我径直走进屋里"
+    ooc_orig = "请问我还有多少理智"
+    state = SessionState(
+        title="输入规整只读测试",
+        persona=Persona(name="林默"),
+        humanizer=HumanizerConfig(
+            enabled=True,
+            framing={"input_normalization_mode": "adventure_2nd_person"},
+        ),
+    )
+    state.messages = [
+        ChatMessage(name="林默", kind="user", content=free_orig),
+        ChatMessage(name="DM", kind="dm", content="木门发出刺耳的吱呀声。"),
+        ChatMessage(
+            name="林默",
+            kind="user",
+            content=structured_orig,
+            meta={"segments": [{"kind": "action", "text": structured_orig}]},
+        ),
+        ChatMessage(name="林默", kind="user", content=ooc_orig, meta={"ooc": True}),
+    ]
+    cm = TRPGPipeline.default().context_manager
+    msgs, _ = cm.build_dm_context(
+        state,
+        parsed_input=ParsedPlayerInput(raw_text="我环顾房间", clean_text="我环顾房间", intent="in_character"),
+    )
+    assert state.messages[0].content == free_orig
+    assert state.messages[2].content == structured_orig
+    assert state.messages[3].content == ooc_orig
+    prompt_joined = "\n".join(m["content"] for m in msgs)
+    assert "> 你推开潮湿的木门。" in prompt_joined
+    assert "> 你径直走进屋里。" not in prompt_joined
+
+
+def test_short_burst_eos_hijack_and_cross_turn_loop_guard() -> None:
+    """验证 EOS/回合分隔截断、末尾越权裁剪、跨回合循环检测、重试升温与 DM max_tokens 安全下限。"""
+    # 1. EOS 与回合分隔符截断
+    assert (
+        truncate_turn_delimiters_and_eos("潮水漫过台阶。冷风贯入走廊。\n> 你转身拔枪。")
+        == "潮水漫过台阶。冷风贯入走廊。"
+    )
+    assert truncate_turn_delimiters_and_eos("油灯闪烁。<|endoftext|>多余碎片") == "油灯闪烁。"
+    assert truncate_turn_delimiters_and_eos("铁门合拢。<|im_end|>尾巴") == "铁门合拢。"
+
+    # 2. 末尾玩家越权行动裁剪（保护合法权威标签与单行正文）
+    assert (
+        cut_trailing_player_action("货舱深处传出低沉的回响。\n接下来你打算怎么做？", pc_name="林默")
+        == "货舱深处传出低沉的回响。"
+    )
+    assert (
+        cut_trailing_player_action("货舱深处传出低沉的回响。\n林默说：我去查看货箱。", pc_name="林默")
+        == "货舱深处传出低沉的回响。"
+    )
+    tagged = "【场景】门缝透出冷白灯光。\n【NPC 门卫｜台词】你准备怎么办？"
+    assert cut_trailing_player_action(tagged, pc_name="林默") == tagged
+    assert cut_trailing_player_action("你决定推门。", pc_name="林默") == "你决定推门。"
+
+    # 3. 跨回合循环检测（相邻 offset=1 与 A-B-A-B offset=2）
+    turn_a = "废弃码头的铁锚链条在海风里反复撞击木桩，远处雾号发出沉闷的低鸣。"
+    turn_b = "巷口霓虹在积水中倒映出破碎的红光，屋檐上的雨水顺着锈管滴落。"
+    sim1, off1 = compute_cross_turn_similarity(turn_a, [turn_b, turn_a], window=4)
+    assert sim1 >= 0.99 and off1 == 1
+
+    sim2, off2 = compute_cross_turn_similarity(turn_a, [turn_a, turn_b], window=4)
+    assert sim2 >= 0.99 and off2 == 2
+
+    cfg = HumanizerConfig(
+        sampling={"temperature": 0.8},
+        cowriting={
+            "auto_swipe_enabled": True,
+            "auto_swipe_max_retries": 1,
+            "cross_turn_loop_window": 4,
+            "cross_turn_loop_threshold": 0.80,
+            "retry_temperature_boost": 0.15,
+        },
+    )
+    q_loop = evaluate_output_quality(turn_a, cfg, recent_texts=[turn_a, turn_b])
+    assert q_loop.loop_detected is True
+    assert q_loop.matched_turn_offset == 2
+    assert q_loop.passed is False
+
+    # 4. Auto-Swipe 检测到跨回合循环后触发重抽并递增 temperature_boost
+    state = SessionState(title="防复读重抽", persona=Persona(name="林默"), humanizer=cfg)
+    state.messages.append(ChatMessage(name="DM", kind="dm", content=turn_a))
+    scripted = _ScriptedFakeLLM(
+        [
+            f"{turn_a}<<<STATE>>>{{}}",
+            "地下室铁门后传来短促的金属刮擦声，一张泛黄的货运单从门缝下缓缓滑出。<<<STATE>>>{}",
+        ]
+    )
+    session = TRPGSession(state, scripted)
+    list(session.play({"type": "say", "text": "我顺着楼梯走下去。"}))
+    assert len(scripted.temperatures) >= 2
+    assert scripted.temperatures[1] > scripted.temperatures[0]
+    assert "货运单" in [m for m in state.messages if m.kind == "dm"][-1].content
+    assert state.last_humanizer_report.get("auto_swipe_attempts", 0) >= 1
+
+    # 5. DM max_output_tokens 安全下限（>= 512，保护 <<<STATE>>> JSON 不被截断）
+    mock_oa = _make_mock_openai_client()
+    dm = DMAgent(mock_oa)
+    state_low = SessionState(
+        title="安全下限",
+        persona=Persona(name="林默"),
+        humanizer=HumanizerConfig(sampling={"max_output_tokens": 256}),
+    )
+    dm.narrate(state_low)
+    assert mock_oa._completions.invocations[0]["max_tokens"] == 512
+
+    state_high = SessionState(
+        title="高上限",
+        persona=Persona(name="林默"),
+        humanizer=HumanizerConfig(sampling={"max_output_tokens": 1024}),
+    )
+    dm.narrate(state_high)
+    assert mock_oa._completions.invocations[1]["max_tokens"] == 1024
+
+
+def test_human_veto_reopen_vs_plain_reopen() -> None:
+    """验证玩家否决终局（reopen veto=True）的保底回血、清状态、续玩与可撤销，以及普通 reopen 兼容。"""
+
+    def _make_fallen_state() -> SessionState:
+        sheet = CharacterSheet(
+            name="林默",
+            ruleset="coc7",
+            resources={
+                "HP": Resource(current=0, max=12),
+                "SAN": Resource(current=0, max=60),
+            },
+            conditions=["死亡", "重伤"],
+        )
+        return SessionState(
+            title="终局否决测试",
+            ruleset="coc7",
+            gate_mode="strict",
+            phase="ended",
+            ended_reason="主角「林默」陷入「死亡」",
+            persona=Persona(name="林默", sheet=sheet),
+            variables={"status": {"林默": "死亡"}},
+        )
+
+    # 1. 普通 reopen 保持历史行为：仅解除终局 phase，不改生命值与死亡状态
+    plain_state = _make_fallen_state()
+    plain_session = TRPGSession(plain_state, FakeLLMClient())
+    list(plain_session.play({"type": "reopen"}))
+    assert plain_state.phase == "idle"
+    assert plain_state.ended_reason == ""
+    assert plain_state.persona.sheet is not None
+    assert plain_state.persona.sheet.resources["HP"].current == 0
+    assert "死亡" in plain_state.persona.sheet.conditions
+
+    # 2. Human-Veto reopen(veto=True)：保底至 1 HP/SAN、清除死亡状态、可继续下一回合且可撤销
+    veto_state = _make_fallen_state()
+    veto_llm = _ScriptedFakeLLM(
+        ["【场景】冰冷的石阶上残留着斑驳水渍，潮湿的夜风穿过长廊，尽头那盏孤灯在薄雾里重新亮起。<<<STATE>>>{}"]
+    )
+    veto_session = TRPGSession(veto_state, veto_llm)
+    list(veto_session.play({"type": "reopen", "veto": True}))
+    assert veto_state.phase == "idle"
+    assert veto_state.ended_reason == ""
+    assert veto_state.persona.sheet is not None
+    assert veto_state.persona.sheet.resources["HP"].current == 1
+    assert veto_state.persona.sheet.resources["SAN"].current == 1
+    assert "死亡" not in veto_state.persona.sheet.conditions
+    assert "重伤" in veto_state.persona.sheet.conditions
+    assert "死亡" not in str((veto_state.variables.get("status") or {}).get("林默", ""))
+
+    # 撤销 veto 必须恢复原终局与 0 HP 状态
+    assert veto_session.undo_last_turn() is True
+    assert veto_state.phase == "ended"
+    assert veto_state.persona.sheet.resources["HP"].current == 0
+    assert "死亡" in veto_state.persona.sheet.conditions
+
+    # 重新行使 veto 后继续执行 say 回合，不应再次触发 pc_vital_gate 锁死
+    list(veto_session.play({"type": "reopen", "veto": True}))
+    say_events = list(veto_session.play({"type": "say", "text": "我扶着墙壁缓慢站起。"}))
+    assert not any(ev.get("type") == "gate_blocked" for ev in say_events)
+    assert veto_state.phase != "ended"
+
+
+def test_playtrace_branch_reset_and_role_split_generator() -> None:
+    """验证轨迹脱敏提取、Branch-Reset 线性化（Swipes 与递归树）及双角色合成树生成。"""
+    state = SessionState(
+        session_id="pt_001",
+        title="黑港密档",
+        ruleset="coc7",
+        scenario="一场关于失踪古籍的港城调查。",
+        secrets="TOP_SECRET_PLAYTRACE_RITUAL",
+        dm_outline="SECRET_DM_THREE_ACT_OUTLINE",
+        turn_snapshots=[{"snapshot_secret": "SHOULD_NEVER_EXPORT_SNAP"}],
+        persona=Persona(name="林默", description="谨慎的旧书修复师"),
+        adversary_clocks=[
+            AdversaryClock(
+                id="clk1",
+                name="潮汐密谋",
+                secret_agenda="UNREVEALED_CULT_AGENDA_999",
+            )
+        ],
+        memory_entries=[
+            MemoryEntry(content="PRIVATE_SECRET_MEMORY_777", visibility="private", owner="林默")
+        ],
+        session_rating=9,
+        session_feedback="节奏紧凑，分支很自然",
+    )
+    state.messages = [
+        ChatMessage(name="系统", kind="system", content="系统提示不应该导出"),
+        ChatMessage(name="DM", kind="dm", content="雨夜码头响起汽笛，老仓库大门虚掩。"),
+        ChatMessage(name="林默", kind="user", content="（OOC）我理智还剩多少？", meta={"ooc": True}),
+        ChatMessage(name="DM", kind="dm", content="OOC 回复：当前 60 点。", meta={"ooc": True}),
+        ChatMessage(name="林默", kind="user", content="我推开虚掩的大门。"),
+        ChatMessage(
+            name="DM",
+            kind="dm",
+            content="仓库内停着一艘覆盖帆布的小艇。",
+            meta={
+                "swipes": [
+                    "仓库内停着一艘覆盖帆布的小艇。",
+                    "仓库中央点着一盏摇曳的煤油灯。",
+                ],
+                "swipe_index": 0,
+            },
+        ),
+        ChatMessage(name="林默", kind="user", content="我掀开帆布查看。"),
+        ChatMessage(
+            name="DM",
+            kind="dm",
+            content="帆布下藏着一只刻有海潮徽记的木箱。",
+            meta={
+                "swipes": [
+                    "帆布下只有几卷发霉的渔网。",
+                    "帆布下藏着一只刻有海潮徽记的木箱。",
+                ],
+                "swipe_index": 1,
+            },
+        ),
+    ]
+
+    doc = extract_session_playtrace(state, normalize_inputs=True)
+    dumped = json.dumps(doc.model_dump(), ensure_ascii=False)
+    for forbidden in (
+        "TOP_SECRET_PLAYTRACE_RITUAL",
+        "SECRET_DM_THREE_ACT_OUTLINE",
+        "SHOULD_NEVER_EXPORT_SNAP",
+        "UNREVEALED_CULT_AGENDA_999",
+        "PRIVATE_SECRET_MEMORY_777",
+        "系统提示不应该导出",
+        "我理智还剩多少",
+        "OOC 回复",
+    ):
+        assert forbidden not in dumped, f"轨迹意外泄露：{forbidden}"
+
+    assert doc.rating == 9
+    assert doc.feedback == "节奏紧凑，分支很自然"
+    assert len(doc.turns) == 2
+
+    # 1. PlaytraceDocument Branch-Reset 线性化
+    aid2_samples = linearize_playtrace_tree(doc, output_format="aid2_text")
+    assert len(aid2_samples) == 3  # 1 主轨 + Turn0 备选 + Turn1 备选
+    assert aid2_samples[0].startswith("<|startoftext|>") and aid2_samples[0].endswith("<|endoftext|>")
+    assert "雨夜码头响起汽笛" in aid2_samples[0]
+    assert "覆盖帆布的小艇" in aid2_samples[0]
+    assert "刻有海潮徽记的木箱" in aid2_samples[0]
+
+    # Turn 1 备选分支必须重置前缀到直接父节点（Turn 0 主结果），不重复最开始的开场白
+    turn1_alt = [s for s in aid2_samples[1:] if "发霉的渔网" in s][0]
+    assert "覆盖帆布的小艇" in turn1_alt
+    assert "雨夜码头响起汽笛" not in turn1_alt
+
+    jsonl_samples = linearize_playtrace_tree(doc, output_format="jsonl_messages")
+    assert len(jsonl_samples) == 3
+    for row in jsonl_samples:
+        obj = json.loads(row)
+        assert isinstance(obj.get("messages"), list) and len(obj["messages"]) >= 2
+
+    # 2. 递归树字典 Branch-Reset 线性化
+    sample_tree = {
+        "pinned_context": "背景：雾港夜色",
+        "result": "根节点开场",
+        "children": [
+            {
+                "action": "> 你走进左廊。",
+                "result": "左廊分支一结果",
+                "children": [
+                    {"action": "> 你打开木箱。", "result": "深层主轨叶子", "children": []},
+                    {"action": "> 你踢开铁门。", "result": "深层兄弟分支叶子", "children": []},
+                ],
+            },
+            {
+                "action": "> 你走进右廊。",
+                "result": "右廊兄弟结果",
+                "children": [],
+            },
+        ],
+    }
+    tree_samples = linearize_playtrace_tree(sample_tree, output_format="aid2_text")
+    assert len(tree_samples) == 3
+    assert "根节点开场" in tree_samples[0] and "左廊分支一结果" in tree_samples[0] and "深层主轨叶子" in tree_samples[0]
+    # 深层兄弟分支仅保留直接父节点（左廊分支一结果），不重复根节点开场
+    assert "左廊分支一结果" in tree_samples[1] and "深层兄弟分支叶子" in tree_samples[1]
+    assert "根节点开场" not in tree_samples[1]
+    assert "根节点开场" in tree_samples[2] and "右廊兄弟结果" in tree_samples[2]
+
+    # 3. 双角色合成交互树生成器（离线 FakeLLMClient）
+    synth_tree = generate_role_split_playtrace(
+        FakeLLMClient(),
+        ruleset="coc7",
+        pinned_context="规则集：coc7\n公开背景：灯塔夜班失联事件。",
+        depth=2,
+        branching=2,
+    )
+    assert synth_tree["ruleset"] == "coc7"
+    assert len(synth_tree["children"]) == 2
+    assert all(len(c["children"]) == 2 for c in synth_tree["children"])
+    synth_aid2 = linearize_playtrace_tree(synth_tree, output_format="aid2_text")
+    synth_jsonl = linearize_playtrace_tree(synth_tree, output_format="jsonl_messages")
+    assert len(synth_aid2) == 4
+    assert len(synth_jsonl) == 4
+    assert all(s.startswith("<|startoftext|>") and s.endswith("<|endoftext|>") for s in synth_aid2)
+    assert all(isinstance(json.loads(s).get("messages"), list) for s in synth_jsonl)
+
+
+def test_fusion_http_endpoints_seeds_rating_playtrace_and_veto() -> None:
+    """使用临时 DMKP_DATA_DIR + DMKP_FAKE_LLM=1 验证种子、嵌套创建、评分、轨迹导出与否决终局路由。"""
+    prev_data = os.environ.get("DMKP_DATA_DIR")
+    prev_fake = os.environ.get("DMKP_FAKE_LLM")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["DMKP_DATA_DIR"] = tmp
+        os.environ["DMKP_FAKE_LLM"] = "1"
+        update_llm_settings(model_id="", base_url="", api_key="sk-secret-fusion-do-not-leak-888")
+        reset_client_cache()
+        try:
+            client = TestClient(app)
+
+            # 1. GET /api/sessions/humanizer/seeds（不得被 /{session_id} 抢占）
+            r_all = client.get("/api/sessions/humanizer/seeds")
+            assert r_all.status_code == 200, r_all.text
+            assert len(r_all.json()["archetypes"]) == 8
+
+            r_coc = client.get("/api/sessions/humanizer/seeds?ruleset=coc7")
+            assert r_coc.status_code == 200, r_coc.text
+            assert len(r_coc.json()["archetypes"]) == 2
+
+            # 2. POST /api/sessions/humanizer/seed 与未知原型 400
+            r_seed = client.post(
+                "/api/sessions/humanizer/seed",
+                json={
+                    "ruleset": "coc7",
+                    "archetype_id": "coc7_harbor_fog",
+                    "pc_name": "沈夜",
+                    "seed": 77,
+                },
+            )
+            assert r_seed.status_code == 200, r_seed.text
+            seed_body = r_seed.json()
+            assert seed_body["archetype_id"] == "coc7_harbor_fog"
+            assert seed_body["cliffhanger_prefill"].startswith("【场景】")
+            assert "sk-secret-fusion" not in r_seed.text
+
+            r_bad_seed = client.post(
+                "/api/sessions/humanizer/seed",
+                json={"ruleset": "coc7", "archetype_id": "no_such_archetype"},
+            )
+            assert r_bad_seed.status_code == 400
+
+            # 3. POST /api/sessions 支持嵌套局部 humanizer 悬念起笔配置
+            r_create = client.post(
+                "/api/sessions",
+                json={
+                    "title": "融合端到端测试团",
+                    "ruleset": "coc7",
+                    "scenario": seed_body["pinned_context"],
+                    "secrets": "FUSION_SECRET_CULT_999",
+                    "persona": {"name": "沈夜"},
+                    "humanizer": {
+                        "enabled": True,
+                        "framing": {
+                            "opening_cliffhanger_enabled": True,
+                            "opening_cliffhanger_prefill": seed_body["cliffhanger_prefill"],
+                        },
+                    },
+                },
+            )
+            assert r_create.status_code == 200, r_create.text
+            create_body = r_create.json()
+            sid = create_body["session_id"]
+            hz = create_body["state"]["humanizer"]
+            assert hz["enabled"] is True
+            assert hz["framing"]["opening_cliffhanger_enabled"] is True
+            assert hz["framing"]["opening_cliffhanger_prefill"] == seed_body["cliffhanger_prefill"]
+            assert hz["preset"] == "balanced"
+            assert "FUSION_SECRET_CULT_999" not in r_create.text
+
+            # 4. POST /api/sessions/{id}/rating 校验边界与持久化
+            r_rate_bad = client.post(f"/api/sessions/{sid}/rating", json={"rating": 11, "feedback": "越界"})
+            assert r_rate_bad.status_code == 422
+
+            r_rate = client.post(
+                f"/api/sessions/{sid}/rating",
+                json={"rating": 9, "feedback": "悬念起笔很有沉浸感"},
+            )
+            assert r_rate.status_code == 200, r_rate.text
+            rate_body = r_rate.json()
+            assert rate_body["ok"] is True
+            assert rate_body["session_rating"] == 9
+            assert rate_body["session_feedback"] == "悬念起笔很有沉浸感"
+            assert rate_body["state"]["session_rating"] == 9
+            assert "secrets" not in rate_body["state"]
+            assert "FUSION_SECRET_CULT_999" not in r_rate.text
+
+            # 5. 写入私密字段、OOC 与多候选消息，验证 GET /api/sessions/{id}/playtrace 零泄密
+            from server.deps import get_trpg_store
+
+            store = get_trpg_store()
+            st = store.load_session(sid)
+            assert st is not None
+            st.dm_outline = "FUSION_SECRET_OUTLINE_888"
+            st.turn_snapshots = [{"snap_secret": "FUSION_SNAP_777"}]
+            st.adversary_clocks = [
+                AdversaryClock(id="c_sec", name="暗潮", secret_agenda="FUSION_AGENDA_666")
+            ]
+            st.memory_entries = [
+                MemoryEntry(content="FUSION_PRIV_MEM_555", visibility="private", owner="沈夜")
+            ]
+            st.messages = [
+                ChatMessage(name="DM", kind="dm", content="海雾笼罩黑锚码头。"),
+                ChatMessage(name="沈夜", kind="user", content="（OOC）确认一下检定规则", meta={"ooc": True}),
+                ChatMessage(name="DM", kind="dm", content="OOC：按常规百分骰。", meta={"ooc": True}),
+                ChatMessage(name="沈夜", kind="user", content="我沿着栈桥走向仓库。"),
+                ChatMessage(
+                    name="DM",
+                    kind="dm",
+                    content="铁门虚掩，屋内飘出煤油味。",
+                    meta={
+                        "swipes": [
+                            "铁门虚掩，屋内飘出煤油味。",
+                            "门锁已被撬开，地板上留着湿脚印。",
+                        ],
+                        "swipe_index": 0,
+                    },
+                ),
+            ]
+            store.save_session(st)
+
+            for fmt in ("aid2_text", "jsonl", "json"):
+                r_pt = client.get(f"/api/sessions/{sid}/playtrace?format={fmt}")
+                assert r_pt.status_code == 200, r_pt.text
+                pt_body = r_pt.json()
+                assert pt_body["format"] == fmt
+                assert pt_body["playtrace"]["rating"] == 9
+                assert pt_body["playtrace"]["feedback"] == "悬念起笔很有沉浸感"
+                assert len(pt_body["linearized"]) == 2
+                if fmt == "jsonl":
+                    for line in pt_body["linearized"]:
+                        parsed = json.loads(line)
+                        assert isinstance(parsed["messages"], list)
+                else:
+                    assert pt_body["linearized"][0].startswith("<|startoftext|>")
+                for leaked in (
+                    "FUSION_SECRET_CULT_999",
+                    "FUSION_SECRET_OUTLINE_888",
+                    "FUSION_SNAP_777",
+                    "FUSION_AGENDA_666",
+                    "FUSION_PRIV_MEM_555",
+                    "sk-secret-fusion",
+                    "确认一下检定规则",
+                ):
+                    assert leaked not in r_pt.text, f"playtrace({fmt}) 泄露敏感信息：{leaked}"
+
+            # 6. POST /api/sessions/{id}/turn {"type": "reopen", "veto": true}
+            st2 = store.load_session(sid)
+            assert st2 is not None
+            st2.gate_mode = "strict"
+            st2.phase = "ended"
+            st2.ended_reason = "主角「沈夜」陷入「死亡」"
+            st2.persona.sheet = CharacterSheet(
+                name="沈夜",
+                ruleset="coc7",
+                resources={"HP": Resource(current=0, max=12)},
+                conditions=["死亡"],
+            )
+            store.save_session(st2)
+
+            r_veto = client.post(
+                f"/api/sessions/{sid}/turn",
+                json={"type": "reopen", "veto": True},
+            )
+            assert r_veto.status_code == 200, r_veto.text
+            sse_events = []
+            for raw_line in r_veto.text.splitlines():
+                if raw_line.startswith("data: "):
+                    sse_events.append(json.loads(raw_line[6:]))
+            state_events = [ev["state"] for ev in sse_events if ev.get("type") == "state"]
+            assert state_events, f"未收到 state SSE 事件：{sse_events}"
+            final_state = state_events[-1]
+            assert final_state["phase"] == "idle"
+            assert final_state["ended_reason"] == ""
+            assert final_state["persona"]["sheet"]["resources"]["HP"]["current"] == 1
+            assert "死亡" not in final_state["persona"]["sheet"]["conditions"]
+            assert "secrets" not in final_state
+        finally:
+            update_llm_settings(model_id="", base_url="", api_key="")
+            reset_client_cache()
+            if prev_data is None:
+                os.environ.pop("DMKP_DATA_DIR", None)
+            else:
+                os.environ["DMKP_DATA_DIR"] = prev_data
+            if prev_fake is None:
+                os.environ.pop("DMKP_FAKE_LLM", None)
+            else:
+                os.environ["DMKP_FAKE_LLM"] = prev_fake
+
+
 def main() -> None:
     tests = [
         test_layer1_capabilities_and_presets,
@@ -804,6 +1456,12 @@ def main() -> None:
         test_layer5_auto_swipe_regenerate_switch_branch_undo,
         test_legacy_session_json_backward_compat,
         test_http_api_humanizer_swipe_branch_and_security,
+        test_seeder_tracery_no_replacement_bound_vars_linter_and_authority,
+        test_input_normalizer_quote_lexer_bilingual_and_non_mutation,
+        test_short_burst_eos_hijack_and_cross_turn_loop_guard,
+        test_human_veto_reopen_vs_plain_reopen,
+        test_playtrace_branch_reset_and_role_split_generator,
+        test_fusion_http_endpoints_seeds_rating_playtrace_and_veto,
     ]
     for fn in tests:
         fn()

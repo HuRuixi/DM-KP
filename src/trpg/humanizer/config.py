@@ -190,6 +190,9 @@ class SamplingConfig(BaseModel):
     logit_bias_terms: Dict[str, float] = Field(
         default_factory=dict, description="词项/Token 偏置表（支持 {原样}、[token_id] 与普通词扩展）"
     )
+    max_output_tokens: Optional[int] = Field(
+        default=None, ge=256, le=4096, description="单轮输出最大 Token 预算（留空沿用模型默认）"
+    )
     extra_params: Dict[str, Any] = Field(
         default_factory=dict, description="透传给底层 API 的额外参数（最后合并）"
     )
@@ -209,6 +212,21 @@ class FramingConfig(BaseModel):
     boundary_nudge: str = Field(default="", description="紧贴生成前的边界轻推提示")
     allow_assistant_prefill: bool = Field(default=False, description="是否启用末尾 assistant 预填充")
     assistant_prefill: str = Field(default="", description="末尾 assistant 预填充文本")
+    input_normalization_mode: Literal["off", "adventure_2nd_person", "delimiter_only"] = Field(
+        default="off", description="玩家输入提示词规整模式"
+    )
+    opening_cliffhanger_enabled: bool = Field(
+        default=False, description="是否启用开场悬念半句预填充"
+    )
+    opening_cliffhanger_prefill: str = Field(
+        default="", description="开场悬念半句预填充文本"
+    )
+    bpe_tail_hygiene: bool = Field(
+        default=True, description="是否剥离外发消息末尾空格与制表符以避免 BPE 边界偏移"
+    )
+    target_beat_chars: Optional[int] = Field(
+        default=None, ge=60, le=1200, description="单轮节拍目标字数引导（留空不限定）"
+    )
 
 
 class MemoryHumanizerConfig(BaseModel):
@@ -234,6 +252,12 @@ class HygieneConfig(BaseModel):
     trim_incomplete_sentence: bool = Field(default=True, description="裁剪末尾被截断的半句话")
     repair_markdown_storage: bool = Field(default=True, description="修复星号/下划线内部多余空格")
     anti_slop_regex_enabled: bool = Field(default=True, description="启用内置反 AI 腔正则清洗规则")
+    stop_on_turn_delimiter: bool = Field(
+        default=True, description="截断模型越界续写的回合分隔符（\\n>）与 EOS 标记"
+    )
+    cut_trailing_player_action: bool = Field(
+        default=True, description="裁剪末尾越权续写的玩家行动或提问行"
+    )
     custom_regex_rules: List[RegexScrubRule] = Field(
         default_factory=list, description="用户自定义正则清洗规则"
     )
@@ -253,6 +277,15 @@ class CoWritingConfig(BaseModel):
         default=3, ge=1, le=20, description="触发自动重抽的黑名单命中次数阈值"
     )
     auto_swipe_max_retries: int = Field(default=1, ge=0, le=3, description="自动重抽最大重试次数")
+    cross_turn_loop_window: int = Field(
+        default=4, ge=0, le=8, description="跨回合复读循环检测窗口（最近 N 轮，0 表示关闭）"
+    )
+    cross_turn_loop_threshold: float = Field(
+        default=0.82, ge=0.5, le=1.0, description="跨回合相似度触发重抽阈值"
+    )
+    retry_temperature_boost: float = Field(
+        default=0.12, ge=0.0, le=0.6, description="自动重抽时递增的温度扰动幅度"
+    )
     smooth_streaming: bool = Field(default=True, description="启用前端平滑打字机节流")
     smooth_streaming_speed_ms: int = Field(default=18, ge=0, le=80, description="平滑流式单步间隔（毫秒）")
 
@@ -261,9 +294,9 @@ class HumanizerConfig(BaseModel):
     """五层 TRPG 拟人化与反 AI 腔总配置。"""
 
     enabled: bool = Field(default=True, description="是否启用拟人化引擎")
-    preset: Literal["balanced", "literary_cn", "gritty_noir", "fast_raw", "custom"] = Field(
-        default="balanced", description="当前选用的预设方案"
-    )
+    preset: Literal[
+        "balanced", "literary_cn", "gritty_noir", "classic_adventure", "fast_raw", "custom"
+    ] = Field(default="balanced", description="当前选用的预设方案")
     sampling: SamplingConfig = Field(default_factory=SamplingConfig)
     framing: FramingConfig = Field(default_factory=FramingConfig)
     memory: MemoryHumanizerConfig = Field(default_factory=MemoryHumanizerConfig)
@@ -368,6 +401,44 @@ HUMANIZER_PRESETS: Dict[str, Dict[str, Any]] = {
                 "auto_swipe_max_retries": 1,
                 "smooth_streaming": True,
                 "smooth_streaming_speed_ms": 14,
+            },
+        },
+    },
+    "classic_adventure": {
+        "label": "经典文字冒险",
+        "description": "融合 AI Dungeon 2 风格：第二人称行动规整、紧凑单轮节拍、回合分隔截断与跨回合防复读。",
+        "overrides": {
+            "enabled": True,
+            "sampling": {
+                "temperature": 0.85,
+                "min_p": 0.08,
+                "frequency_penalty": 0.25,
+                "presence_penalty": 0.15,
+                "dry_multiplier": 0.8,
+                "xtc_probability": 0.0,
+            },
+            "framing": {
+                "de_assistant_prose": True,
+                "input_normalization_mode": "adventure_2nd_person",
+                "target_beat_chars": 180,
+                "bpe_tail_hygiene": True,
+            },
+            "hygiene": {
+                "isolate_reasoning": True,
+                "anti_godmoding": True,
+                "trim_incomplete_sentence": True,
+                "anti_slop_regex_enabled": True,
+                "stop_on_turn_delimiter": True,
+                "cut_trailing_player_action": True,
+            },
+            "cowriting": {
+                "auto_swipe_enabled": True,
+                "auto_swipe_max_retries": 2,
+                "cross_turn_loop_window": 4,
+                "cross_turn_loop_threshold": 0.80,
+                "retry_temperature_boost": 0.15,
+                "smooth_streaming": True,
+                "smooth_streaming_speed_ms": 16,
             },
         },
     },
