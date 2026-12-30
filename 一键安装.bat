@@ -1,198 +1,163 @@
 @echo off
-setlocal
-cd /d "%~dp0"
-title DM-KP µ¥ÈËÅÜÍÅÆ½Ì¨ - Ò»¼ü°²×°
-set PYTHONIOENCODING=utf-8
-
-echo ============================================================
-echo        DM-KP µ¥ÈËÅÜÍÅÆ½Ì¨ ^& Ğ´×÷ÖúÀí - Ò»¼ü°²×°
-echo ============================================================
-echo.
-echo  ±¾½Å±¾½«×Ô¶¯Íê³ÉÒÔÏÂ²½Öè£¨Ö»ĞèÊ×´ÎÔËĞĞ£©£º
-echo    1. ¼ì²â±¾»ú Python 3.10+£¨Î´°²×°Ê±×Ô¶¯ÏÂÔØ£©
-echo    2. ´´½¨¶ÀÁ¢ĞéÄâ»·¾³ .venv
-echo    3. °²×° Python ºó¶ËÓëÅÜÍÅÒıÇæÒÀÀµ
-echo    4. °²×°²¢¹¹½¨Ç°¶Ë Web ½çÃæ£¨web\dist£©
-echo    5. ×¼±¸Ä¬ÈÏÅäÖÃÎÄ¼ş .env
-echo.
-echo  °²×°¹ı³ÌÖĞÇë²»Òª¹Ø±Õ±¾´°¿Ú£¬²¢±£³ÖÍøÂç³©Í¨¡£
-echo ------------------------------------------------------------
-echo.
-
-REM ---------------- µÚ 1 ²½£º¼ì²â/°²×° Python ----------------
-set "PY_CMD="
-set "PY_EXE="
-
-if exist ".venv\Scripts\python.exe" (
-    ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info>=(3,10) else 1)" >nul 2>nul
-    if not errorlevel 1 (
-        echo [1/5] ¼ì²âµ½ÏÖ³ÉµÄĞéÄâ»·¾³ .venv£¬Ìø¹ı Python °²×°Óë»·¾³´´½¨¡£
-        goto :venv_ready
-    )
-    echo [1/5] ¼ì²âµ½ÒÑÓĞ .venv µ«ÎŞ·¨Õı³£ÔËĞĞ£¬½«ÖØĞÂ´´½¨...
-)
-
-REM Öğ¸öºòÑ¡ÃüÁîÊµ²âÄÜ·ñÕæÕıÔËĞĞ£¨°æ±¾Ğè 3.10 ÒÔÉÏ£¬ÇÒ¾ß±¸ venv/ensurepip£©
-for %%P in ("py -3" "python" "python3") do (
-    if not defined PY_CMD (
-        %%~P -c "import sys,venv,ensurepip; sys.exit(0 if sys.version_info>=(3,10) else 1)" >nul 2>nul
-        if not errorlevel 1 set "PY_CMD=%%~P"
-    )
-)
-
-if defined PY_CMD goto :python_found
-
-echo [1/5] Î´¼ì²âµ½¿ÉÓÃµÄ Python 3.10+£¬ÕıÔÚ×Ô¶¯ÏÂÔØ Python 3.12£¨Ô¼ 30MB£©...
-set "PYVER=3.12.4"
-set "PYINST=%TEMP%\python-installer.exe"
-set "PYDIR=%~dp0runtime\python"
-
-powershell -NoProfile -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/%PYVER%/python-%PYVER%-amd64.exe' -OutFile '%PYINST%' -UseBasicParsing } catch { exit 1 }"
-if errorlevel 1 (
-    echo.
-    echo [³öÎÊÌâ] Python ÏÂÔØÊ§°Ü£¬¿ÉÄÜÊÇÍøÂçÎÊÌâ¡£
-    echo ½â¾ö°ì·¨£ºÊÖ¶¯µ½ https://www.python.org ÏÂÔØ°²×° Python 3.12£¬
-    echo           °²×°Ê±Îñ±Ø¹´Ñ¡ Add python.exe to PATH£¬È»ºóÖØĞÂË«»÷±¾½Å±¾¡£
-    echo.
-    goto :fail
-)
-
-echo        ÏÂÔØÍê³É£¬ÕıÔÚ¾²Ä¬°²×°£¨Ô¼ 1-3 ·ÖÖÓ£©...
-"%PYINST%" /quiet InstallAllUsers=0 TargetDir="%PYDIR%" PrependPath=0 Include_pip=1 Include_test=0 AssociateFiles=0 Shortcuts=0
-if errorlevel 1 (
-    echo.
-    echo [³öÎÊÌâ] Python ×Ô¶¯°²×°Ê§°Ü¡£
-    echo ½â¾ö°ì·¨£ºÊÖ¶¯µ½ https://www.python.org ÏÂÔØ°²×° Python 3.12£¬
-    echo           °²×°Ê±Îñ±Ø¹´Ñ¡ Add python.exe to PATH£¬È»ºóÖØĞÂË«»÷±¾½Å±¾¡£
-    echo.
-    goto :fail
-)
-del "%PYINST%" >nul 2>nul
-
-if not exist "%PYDIR%\python.exe" (
-    echo.
-    echo [³öÎÊÌâ] °²×°ºóÎ´ÕÒµ½ Python£¬ÇëÖØÆôµçÄÔºóÔÙË«»÷Ò»´Î±¾½Å±¾¡£
-    echo.
-    goto :fail
-)
-set "PY_EXE=%PYDIR%\python.exe"
-echo        Python °²×°Íê³É¡£
-goto :venv_create
-
-:python_found
-echo [1/5] Python ÒÑ¾ÍĞ÷£¨%PY_CMD%£©¡£
-
-REM ---------------- µÚ 2 ²½£º´´½¨ĞéÄâ»·¾³ ----------------
-:venv_create
-echo [2/5] ÕıÔÚ´´½¨¶ÀÁ¢ÔËĞĞ»·¾³ .venv...
-if exist ".venv" rmdir /s /q ".venv" >nul 2>nul
-if defined PY_EXE (
-    "%PY_EXE%" -m venv .venv
-) else (
-    %PY_CMD% -m venv .venv
-)
-if errorlevel 1 (
-    echo        µÚÒ»´Î´´½¨Ê§°Ü£¬ÇåÀí²ĞÁôºó×Ô¶¯ÖØÊÔÒ»´Î...
-    rmdir /s /q ".venv" >nul 2>nul
-    if defined PY_EXE (
-        "%PY_EXE%" -m venv .venv
-    ) else (
-        %PY_CMD% -m venv .venv
-    )
-)
-if errorlevel 1 (
-    echo.
-    echo [³öÎÊÌâ] ÔËĞĞ»·¾³´´½¨Ê§°Ü£¬Çë³¢ÊÔÒÔÏÂ°ì·¨ºóÖØĞÂË«»÷±¾½Å±¾£º
-    echo           1. ÖØÆôµçÄÔ£»
-    echo           2. ÔİÊ±¹Ø±ÕÉ±¶¾Èí¼ş/°²È«¹Ü¼Ò£»
-    echo           3. °Ñ±¾Èí¼şÎÄ¼ş¼ĞÒÆµ½ÎŞÖĞÎÄ/ÎŞ¿Õ¸ñµÄ¼òµ¥Â·¾¶£¨Èç D:\DM-KP£©ÔÙÊÔ¡£
-    echo.
-    goto :fail
-)
-
-REM ---------------- µÚ 3 ²½£º°²×° Python ÒÀÀµ ----------------
-:venv_ready
-set "VENVPY=.venv\Scripts\python.exe"
-
-echo [3/5] ÕıÔÚ°²×° Python ºó¶ËÓëÒıÇæÒÀÀµ£¨Ô¼ 1-5 ·ÖÖÓ£¬È¡¾öÓÚÍøËÙ£©...
-"%VENVPY%" -m pip install --upgrade pip --quiet --disable-pip-version-check
-"%VENVPY%" -m pip install -r requirements.txt --disable-pip-version-check
-if errorlevel 1 (
-    echo.
-    echo        Ä¬ÈÏÔ´°²×°Ê§°Ü£¬ÕıÔÚÇĞ»»Çå»ª¾µÏñÔ´ÖØÊÔ...
-    "%VENVPY%" -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --disable-pip-version-check
-    if errorlevel 1 (
-        echo.
-        echo [³öÎÊÌâ] Python ×é¼ş°²×°Ê§°Ü£¬Çë¼ì²éÍøÂçºóÖØĞÂË«»÷±¾½Å±¾¡£
-        echo.
-        goto :fail
-    )
-)
-
-REM ---------------- µÚ 4 ²½£º°²×°²¢¹¹½¨Ç°¶Ë SPA ----------------
-echo [4/5] ÕıÔÚ¼ì²é Node.js ²¢¹¹½¨Ç°¶Ë Web ½çÃæ...
-where npm >nul 2>nul
-if errorlevel 1 (
-    if exist "web\dist\index.html" (
-        echo        [ÌáÊ¾] Î´¼ì²âµ½ Node.js/npm£¬µ«ÒÑ´æÔÚÏÖ³ÉµÄÇ°¶Ë²úÎï web\dist£¬Ìø¹ı¹¹½¨¡£
-        goto :prepare_env
-    )
-    echo.
-    echo [³öÎÊÌâ] Î´¼ì²âµ½ Node.js / npm£¬ÎŞ·¨¹¹½¨Ç°¶Ë½çÃæ¡£
-    echo ½â¾ö°ì·¨£ºÇëµ½ https://nodejs.org ÏÂÔØ°²×° Node.js 18+£¨LTS °æ±¾£©£¬
-    echo           °²×°Íê³ÉºóÖØĞÂ´ò¿ª´°¿Ú²¢Ë«»÷±¾½Å±¾¡£
-    echo.
-    goto :fail
-)
-
-pushd web
-if not exist "node_modules" (
-    echo        ÕıÔÚ°²×°Ç°¶ËÒÀÀµ£¨npm install£©...
-    call npm install
-    if errorlevel 1 (
-        echo        Ä¬ÈÏ npm Ô´Ê§°Ü£¬ÕıÔÚÇĞ»»¹úÄÚ¾µÏñÔ´ÖØÊÔ...
-        call npm install --registry=https://registry.npmmirror.com
-        if errorlevel 1 (
-            popd
-            echo.
-            echo [³öÎÊÌâ] Ç°¶ËÒÀÀµ°²×°Ê§°Ü£¬Çë¼ì²éÍøÂçºóÖØÊÔ¡£
-            echo.
-            goto :fail
-        )
-    )
-)
-echo        ÕıÔÚ¹¹½¨Ç°¶ËÉú²ú°ü£¨npm run build£©...
-call npm run build
-if errorlevel 1 (
-    popd
-    echo.
-    echo [³öÎÊÌâ] Ç°¶Ë¹¹½¨Ê§°Ü£¬Çë¼ì²éÉÏ·½±¨´íĞÅÏ¢¡£
-    echo.
-    goto :fail
-)
+setlocal EnableExtensions DisableDelayedExpansion
+pushd "%~dp0" || exit /b 1
+set "DMKP_INSTALL_FILE=%~f0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+set "PYTHONHOME="
+set "PYTHONPATH="
+powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$t=[IO.File]::ReadAllText($env:DMKP_INSTALL_FILE); & ([scriptblock]::Create(($t -split '(?m)^#@@(?:PS|PY)@@\r?$')[1]))"
+set "rc=%errorlevel%"
 popd
-
-REM ---------------- µÚ 5 ²½£º×¼±¸ÅäÖÃÎÄ¼ş ----------------
-:prepare_env
-echo [5/5] ÕıÔÚ×¼±¸ÅäÖÃÎÄ¼ş...
-if not exist ".env" (
-    if exist ".env.example" copy /y ".env.example" ".env" >nul
-)
-
-echo.
-echo ============================================================
-echo   [OK] °²×°Íê³É£¡
-echo.
-echo   ¡¤ Æô¶¯ Web µ¥ÈËÅÜÍÅÆ½Ì¨£¨º¬Ğ´×÷¹¤·»£©£ºË«»÷ Æô¶¯ÅÜÍÅÆ½Ì¨.bat
-echo   ¡¤ Æô¶¯Ô­°æ Streamlit Ğ´×÷ÖúÀí£ºË«»÷ Æô¶¯Ğ´×÷ÖúÀí.bat
-echo.
-echo   Ğ¡ÌáÊ¾£ºÊ×´ÎÊ¹ÓÃĞèÔÚ .env »òä¯ÀÀÆ÷¡¸ÉèÖÃ¡¹Ò³ÌîĞ´ API Key£»
-echo   ÈôÏëÎŞÃÜÔ¿ÀëÏßÌåÑé£¬¿ÉÉèÖÃ»·¾³±äÁ¿ DMKP_FAKE_LLM=1 ºóÆô¶¯¡£
-echo ============================================================
-echo.
+if not "%rc%"=="0" echo [ERROR] Installation failed. Check the message above.
 if not "%DMKP_NO_PAUSE%"=="1" pause
-exit /b 0
-
-:fail
-if not "%DMKP_NO_PAUSE%"=="1" pause
-exit /b 1
+exit /b %rc%
+#@@PS@@
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$log=Join-Path $env:TEMP ('DMKP-install-'+[guid]::NewGuid().ToString('N')+'.log')
+$env:DMKP_INSTALL_LOG=$log
+function Note($s) {
+    Write-Host $s
+    [IO.File]::AppendAllText($log, "$s"+[Environment]::NewLine)
+}
+function TestPython($exe,$opts) {
+    $ErrorActionPreference='Continue'
+    try {
+        & $exe @opts -c "import sys,venv,ensurepip;sys.exit(sys.version_info < (3,10))" *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+try {
+    Note "å®‰è£…æ—¥å¿— $log"
+    Note '[1/5] æ£€æŸ¥é¡¹ç›®å’Œ Python ç¯å¢ƒ'
+    foreach ($f in 'requirements.txt','server/app.py','web/package.json','web/package-lock.json') {
+        if (!(Test-Path -LiteralPath $f -PathType Leaf)) { throw "ç¼ºå°‘ $fï¼Œè¯·å®Œæ•´è§£å‹é¡¹ç›®å¹¶å°† BAT æ”¾åœ¨æ ¹ç›®å½•ã€‚" }
+    }
+    $py='.\.venv\Scripts\python.exe'
+    if (!(TestPython $py @())) {
+        $base=$null
+        $opts=@()
+        $local=Join-Path $env:LOCALAPPDATA 'DM-KP\Python312'
+        foreach ($p in @("$local\python.exe",'.\runtime\python\python.exe','py.exe','python.exe','python3.exe')) {
+            $opts=@()
+            if ($p -eq 'py.exe') { $opts=@('-3') }
+            if (TestPython $p $opts) { $base=$p; break }
+        }
+        if (!$base) {
+            Note 'ä¸‹è½½ Python 3.12.10ï¼Œè‹¥å¤±è´¥è¯·æ‰‹åŠ¨å®‰è£… Python 3.12 åé‡è¯•ã€‚'
+            $arch=$env:PROCESSOR_ARCHITECTURE
+            if ($env:PROCESSOR_ARCHITEW6432) { $arch=$env:PROCESSOR_ARCHITEW6432 }
+            if ($arch -notin 'AMD64','ARM64') { throw 'è¯·æ‰‹åŠ¨å®‰è£… 64 ä½ Pythonã€‚' }
+            $url='https://www.python.org/ftp/python/3.12.10/python-3.12.10-'+$arch.ToLowerInvariant()+'.exe'
+            $installer=$log+'.exe'
+            [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $installer -TimeoutSec 240
+            $sig=Get-AuthenticodeSignature -LiteralPath $installer
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Python Software Foundation') { throw 'Python å®‰è£…ç¨‹åºç­¾åæ ¡éªŒå¤±è´¥ã€‚' }
+            $flags='/quiet InstallAllUsers=0 PrependPath=0 Include_pip=1 Include_test=0 Include_launcher=0 AssociateFiles=0 Shortcuts=0 TargetDir="'+$local+'"'
+            $proc=Start-Process -FilePath $installer -ArgumentList $flags -Wait -PassThru
+            Remove-Item -LiteralPath $installer
+            $base="$local\python.exe"
+            $opts=@()
+            if (!(TestPython $base $opts)) { throw "Python è‡ªåŠ¨å®‰è£…å¤±è´¥ï¼Œé€€å‡ºç  $($proc.ExitCode)ï¼Œè¯·æ‰‹åŠ¨å®‰è£…åé‡è¯•ã€‚" }
+        }
+        if (Test-Path -LiteralPath '.venv') {
+            $backup='.venv.bak-'+[guid]::NewGuid().ToString('N')
+            Note "æ—§ç¯å¢ƒä¸å¯ç”¨ï¼Œä¿ç•™åœ¨ $backupï¼Œå‹¿æäº¤åˆ° Gitã€‚"
+            Rename-Item -LiteralPath '.venv' -NewName $backup
+        }
+        & $base @opts -m venv .venv
+        if ($LASTEXITCODE -ne 0) { throw 'åˆ›å»ºè™šæ‹Ÿç¯å¢ƒå¤±è´¥ï¼Œè¯·æ£€æŸ¥æ–‡ä»¶å¤¹æƒé™å’Œç£ç›˜ç©ºé—´ã€‚' }
+    }
+    & $py -c "import os,pathlib; p=pathlib.Path(os.environ['DMKP_INSTALL_FILE']);exec(compile(p.read_text(encoding='utf8').rsplit('#@@PY@@',1)[1],str(p),'exec'))"
+    exit $LASTEXITCODE
+} catch {
+    Note ("å¤±è´¥ "+$_.Exception.Message)
+    exit 1
+}
+#@@PY@@
+import hashlib, os, platform, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
+from pathlib import Path
+root=Path.cwd()
+web=root/'web'
+log=Path(os.environ['DMKP_INSTALL_LOG'])
+def note(s):
+    print(s,flush=True)
+    with log.open('a',encoding='utf8') as f: print(s,file=f)
+def run(cmd,cwd=root,env=None):
+    with log.open('ab') as f:
+        return subprocess.run(cmd,cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT).returncode==0
+def require(ok,msg):
+    if not ok: raise RuntimeError(msg)
+def check_folder(folder):
+    folder.mkdir(exist_ok=True,parents=True)
+    with tempfile.NamedTemporaryFile(dir=folder) as f:
+        f.write(b'OK')
+def node_tools(exe):
+    if not exe or not Path(exe).is_file(): return None
+    cli=Path(exe).parent/'node_modules/npm/bin/npm-cli.js'
+    if not cli.is_file(): return None
+    try:
+        v=subprocess.check_output([exe,'-v'],timeout=10,text=True).strip()
+        if int(v[1:].split('.')[0])<22 or not run([exe,cli,'-v']): return None
+    except (OSError,ValueError,subprocess.SubprocessError): return None
+    note('ä½¿ç”¨ Node.js '+v)
+    return [str(exe),str(cli)]
+def get_node():
+    arch='arm64' if platform.machine().lower() in ('arm64','aarch64') else 'x64'
+    cache=Path(os.environ['LOCALAPPDATA'])/'DM-KP'/('node22-'+arch)
+    tools=node_tools(shutil.which('node.exe')) or node_tools(cache/'node.exe')
+    if tools: return tools
+    note('ä¸‹è½½ Node.js 22 ä¾¿æºç‰ˆã€‚è‹¥ä¸‹è½½å¤±è´¥ï¼Œè¯·æ‰‹åŠ¨å®‰è£… Node.js 22 æˆ– 24 LTSï¼ˆå« npmï¼‰åé‡è¯•ã€‚')
+    url='https://nodejs.org/dist/latest-v22.x/'
+    with urllib.request.urlopen(url+'SHASUMS256.txt',timeout=60) as r:
+        manifest=r.read().decode('ascii')
+    match=re.search(r'(?m)^([a-f0-9]{64})\s+(node-v22\.\d+\.\d+-win-'+arch+r'\.zip)\s*$',manifest)
+    require(match,'æœªæ‰¾åˆ°å¯¹åº”æ¶æ„çš„ Node.js æ ¡éªŒè®°å½•')
+    digest,name=match.groups()
+    cache.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache.parent) as tmp:
+        archive=Path(tmp)/name
+        with urllib.request.urlopen(url+name,timeout=180) as r,archive.open('wb') as f:
+            shutil.copyfileobj(r,f)
+        require(hashlib.sha256(archive.read_bytes()).hexdigest()==digest,'Node.js æ–‡ä»¶æ ¡éªŒå¤±è´¥')
+        with zipfile.ZipFile(archive) as z: z.extractall(tmp)
+        src=Path(tmp)/name[:-4]
+        require(node_tools(src/'node.exe'),'Node.js è§£å‹åæ— æ³•è¿è¡Œ')
+        if cache.exists(): cache.rename(cache.with_name(cache.name+'-old-'+log.stem))
+        src.rename(cache)
+    return node_tools(cache/'node.exe')
+def install():
+    note('[2/5] æ£€æŸ¥æ•°æ®ç›®å½•å¹¶å®‰è£… Python ä¾èµ–ï¼Œå¯èƒ½éœ€è¦å‡ åˆ†é’Ÿ')
+    data=Path(os.getenv('DMKP_DATA_DIR','').strip() or root/'data')
+    for folder in (root,web,data,data/'trpg',data/'works'): check_folder(folder)
+    pip=[sys.executable,'-m','pip']
+    require(run(pip+['--version']) or run([sys.executable,'-m','ensurepip','--upgrade']),'pip ä¸å¯ç”¨')
+    cmd=pip+['install','--disable-pip-version-check','-r','requirements.txt']
+    if not run(cmd):
+        note('é»˜è®¤æºå¤±è´¥ï¼Œæ”¹ç”¨æ¸…åé•œåƒ')
+        require(run(cmd+['-i','https://pypi.tuna.tsinghua.edu.cn/simple']),'Python ä¾èµ–å®‰è£…å¤±è´¥')
+    require(run(pip+['check']),'Python ä¾èµ–å†²çª')
+    note('[3/5] æ£€æŸ¥ Node.js å’Œ npmï¼ŒæŒ‰é”æ–‡ä»¶é‡æ–°å®‰è£…å‰ç«¯ä¾èµ–')
+    npm=get_node()
+    require(npm,'Node.js ä¸å¯ç”¨')
+    os.environ['PATH']=str(Path(npm[0]).parent)+os.pathsep+os.environ['PATH']
+    cmd=npm+['ci','--include=dev','--no-audit','--no-fund','--fetch-retries=1']
+    if not run(cmd,web):
+        note('npm ci å¤±è´¥ï¼Œæ”¹ç”¨å›½å†…é•œåƒé‡è¯•')
+        require(run(cmd+['--registry=https://registry.npmmirror.com'],web),'å‰ç«¯ä¾èµ–å®‰è£…å¤±è´¥ï¼Œè¯·æŸ¥çœ‹æ—¥å¿—')
+    note('[4/5] æ„å»ºå‰ç«¯')
+    require(run(npm+['run','build'],web) and (web/'dist/index.html').is_file(),'å‰ç«¯æ„å»ºå¤±è´¥')
+    note('[5/5] æ£€æŸ¥é…ç½®åŠåç«¯å¥åº·æ¥å£')
+    if not Path('.env').exists() and Path('.env.example').is_file():
+        with open('.env','xb') as f: f.write(Path('.env.example').read_bytes())
+    code="from fastapi.testclient import TestClient; from server.app import app; import sys; sys.exit(TestClient(app).get('/api/health').status_code!=200)"
+    with tempfile.TemporaryDirectory() as d:
+        require(run([sys.executable,'-c',code],env=dict(os.environ,DMKP_FAKE_LLM='1',DMKP_DATA_DIR=d)),'åç«¯å¥åº·æ£€æŸ¥å¤±è´¥')
+    note('[OK] å®‰è£…å®Œæˆï¼Œè¯·åŒå‡» å¯åŠ¨è·‘å›¢å¹³å°.bat')
+try: install()
+except Exception as exc:
+    note('å®‰è£…å¤±è´¥ '+str(exc))
+    note('è¯¦ç»†æ—¥å¿— '+str(log))
+    sys.exit(1)
