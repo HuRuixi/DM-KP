@@ -75,6 +75,9 @@ def record_work(state, changes):
                 task.appointment_id = appt.id
             appt.due_minute = cmd.due_minute
             appt.status = 'pending'
+        if state.catalog and task.done:
+            from .hq import complete_mission
+            yield from complete_mission(state,task,cmd)
         yield f'{task.title} · {cmd.phase}（{cmd.reason}）'
 
 

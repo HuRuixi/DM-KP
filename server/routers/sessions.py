@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from trpg.loadout import Command as LoadoutCommand
 from trpg import (
     CharacterCard,
     ChatMessage,
@@ -1474,6 +1475,8 @@ def delete_session_asset(session_id: str, asset_id: str) -> dict:
             raise HTTPException(status_code=404, detail=f"未找到资产：{asset_id}")
         if existing.template_id and state.catalog[existing.template_id].implant:
             raise HTTPException(409, '不能直接删除植入物')
+        if existing.installed_at:
+            raise HTTPException(409, '请先从总部拆下设备')
         if any(t.asset_id == asset_id for t in state.terminal.todos):
             raise HTTPException(409, '仍有事务引用这件资产')
         if any(a.location.strip().casefold() == "@" + existing.asset_id.casefold() for a in state.assets):
@@ -1838,5 +1841,36 @@ def terminal_operation(session_id: str, body: TerminalOperation) -> dict:
         return {'ok': True}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    finally:
+        lock.release()
+
+
+@router.post('/{session_id}/loadout')
+def manage_loadout(session_id: str, body: Optional[LoadoutCommand] = None) -> dict:
+    from trpg.loadout import execute, view
+    from trpg.gear import project_gear
+    lock = get_session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, '请等当前操作结束')
+    try:
+        state = _load_session_or_404(session_id)
+        if not state.catalog or state.ruleset not in ('cpred','cpred2049'):
+            raise HTTPException(422, '此战役未配置 RED 装备目录')
+        project_gear(state)
+        result = view(state)
+        if body is None:
+            return result
+        if body.revision != result['revision']:
+            raise HTTPException(409, '库存已变化，请重新打开队伍管理')
+        if body.preview and body.op != 'equip':
+            raise ValueError('仅换装支持预览')
+        if not body.preview:
+            save_turn_snapshot(state)
+        execute(state,body)
+        if not body.preview:
+            get_trpg_store().save_session(state)
+        return view(state)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
     finally:
         lock.release()

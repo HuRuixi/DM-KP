@@ -100,7 +100,7 @@ export function AssetManager({ state, disabled, refresh }: Props) {
       <span>{locationText(current, assets)} · {current.status} {product.price ? ' · ' + product.price + ' eb' : ''}</span>
       {product.damage && <span>{product.skill} · {product.damage} · ROF {product.rof} · 容量 {product.capacity} · 品质 +{product.quality}</span>}
       {!!(product.head || product.body) && <span>头部 SP {product.head} · 躯干 SP {product.body}</span>}
-      {product.stack && <button disabled={locked || !current.quantity} className="btn btn-sm" onClick={()=>operate('consume')}>消耗 · 余 {current.quantity}</button>}
+      {product.stack && !product.ammo_type && <button disabled={locked || !current.quantity} className="btn btn-sm" onClick={()=>operate('consume')}>消耗 · 余 {current.quantity}</button>}
       {product.power && <button disabled={locked} className="btn btn-sm" onClick={()=>operate('power')}>{current.powered?'关闭助力':'恢复助力'}</button>}
       {product.smart && <button disabled={locked || !current.equipped} className="btn btn-sm" onClick={()=>operate('connect')}>{current.connected?'断开智能连接':'接入智能武器（需启用）'}</button>}
       {product.implant && <span>已植入 · 不可通过普通物品栏转移</span>}

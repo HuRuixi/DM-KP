@@ -23,6 +23,8 @@ def launch_campaign(state, mod):
     state.scene.location = cfg['location']
     state.scene.time = format_game_time(clock)['formatted']
     state.catalog = {key: Product(**v) for key, v in cfg['catalog'].items()}
+    from .models import Place
+    state.places = {k: Place(**v) for k,v in cfg.get('places',{}).items()}
     state.accounts = Accounts(balances=cfg['balances'], monthly=cfg['monthly'],
                               settled_month=clock.start_date[:7])
     state.wallet_refs[contact.asset_actor_id]=['k_cash','k_bank']
@@ -50,6 +52,8 @@ def launch_campaign(state, mod):
 
 
 def project_gear(state):
+    from .loadout import reconcile
+    reconcile(state)
     if not state.catalog:
         return
     for ref, actor in actors(state):
@@ -61,8 +65,8 @@ def project_gear(state):
         links = {p.implant for a,p in equipped if a.location == '植入'}
         linked = '神经连接' in links and bool({'智能握把','腕部接口'} & links)
         d = actor.sheet.derived
-        d['护甲SP_头部'] = max((p.head for a,p in equipped), default=0)
-        d['护甲SP_躯干'] = max((p.body for a,p in equipped), default=0)
+        d['护甲SP_头部'] = max((max(0,p.head - a.head_loss) for a,p in equipped), default=0)
+        d['护甲SP_躯干'] = max((max(0,p.body - a.body_loss) for a,p in equipped), default=0)
         d['有效力量'] = actor.sheet.attributes['BODY']
         d['移动修正'] = d['REF修正'] = d['DEX修正'] = 0
         for a,p in equipped:
@@ -93,6 +97,8 @@ def validate_equipment(state, asset, upd):
     if not asset or not asset.template_id:
         return
     p = state.catalog[asset.template_id]
+    if asset.installed_at and any(getattr(upd,k) is not None for k in ('owner','holder','location','equipped')):
+        raise ValueError('请先从总部拆下设备')
     if p.implant and any(getattr(upd,k) is not None for k in ('owner','holder','location','equipped')):
         raise ValueError('植入物不能通过普通转移或穿脱操作处理')
     if upd.category and upd.category != p.category:
@@ -102,13 +108,18 @@ def validate_equipment(state, asset, upd):
             raise ValueError('请先取出到随身位置')
         if not _is_asset_usable(asset) or not asset.quantity:
             raise ValueError('当前物品不可用')
+        from .loadout import WEAPONS, holder, sockets
+        if p.category == 'weapon' and not asset.slot and sum(
+            x.slot in WEAPONS and holder(x) == holder(asset) for x in state.assets
+        ) >= len(WEAPONS):
+            raise ValueError('三个武器槽已满，请先卸下武器')
         for other in state.assets:
             if other is asset or not other.template_id or not other.equipped:
                 continue
             if (asset.holder_ref or asset.owner_ref) != (other.holder_ref or other.owner_ref):
                 continue
             q = state.catalog[other.template_id]
-            if (p.body and q.body) or (p.head and q.head) or p.category == q.category == 'weapon':
+            if set(sockets(asset,p)).intersection(sockets(other,q)):
                 raise ValueError('装备位置已占用，请先卸下' + other.name)
 
 
@@ -121,7 +132,7 @@ def operate(state, aid, op, count=1):
         field, value = 'powered', not a.powered
     elif op == 'connect' and p.smart and a.equipped:
         field, value = 'connected', not a.connected
-    elif op == 'consume' and p.stack and 0 < count <= a.quantity:
+    elif op == 'consume' and p.stack and not p.ammo_type and 0 < count <= a.quantity:
         field, value = 'quantity', a.quantity-count
     else:
         raise ValueError('不支持该操作或数量不足')

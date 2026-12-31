@@ -675,3 +675,10 @@ export const terminalOperation = (id: string, op: string, target: string, amount
   request<{ok:boolean}>(`/api/sessions/${encodeURIComponent(id)}/terminal/operations`, {
     method: 'POST', body: JSON.stringify({op, target, amount, reason}),
   })
+
+export const loadout = (id:string, command?: {
+  op:import('./types').KitOp; actor:string; target:string; dest:string
+  count:number; preview:boolean; revision:string; value?:string
+}) => request<import('./types').LoadoutView>(`/api/sessions/${encodeURIComponent(id)}/loadout`, {
+  method:'POST', body:command && JSON.stringify(command),
+})

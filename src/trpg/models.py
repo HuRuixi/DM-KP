@@ -122,7 +122,30 @@ class AssetChangeRecord(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
 
 
+class Place(BaseModel):
+    name: str
+    location: str
+    nearby: List[str] = Field(default_factory=list)
+    levels: Dict[str,int] = Field(default_factory=dict)
+    decor: Dict[str,str] = Field(default_factory=dict)
+    controlled: bool = True
+
+
+class HQEntry(BaseModel):
+    source: str
+    title: str
+    delta: int
+
+
 class Product(BaseModel):
+    storage: bool = False
+    ammo: str = ''
+    ammo_type: str = ''
+    sockets: List[str] = Field(default_factory=list)
+    seats: int = 0
+    sdp: Optional[int] = None
+    combat_move: Optional[int] = None
+    speed_kph: Optional[int] = None
     name: str
     category: str = 'item'
     kind: str = ''
@@ -151,7 +174,13 @@ class Accounts(BaseModel):
 
 class TrackedAsset(BaseModel):
     """重要资产记录（分配唯一编号 AST-xxxx，追踪归属、位置、状态与装备加成）。"""
+    installed_at: str = ""
+    facility: str = ""
 
+    slot: str = ''  # 携行槽；武器 equipped 只表示当前手持
+    loaded: int = Field(default=0, ge=0)
+    head_loss: int = Field(default=0, ge=0)
+    body_loss: int = Field(default=0, ge=0)
     template_id: str = ''
     quantity: int = Field(default=1, ge=0)
     powered: bool = True
@@ -366,6 +395,9 @@ class StatePatch(BaseModel):
 
 
 class WorkChange(BaseModel):
+    group_ip: Literal[0,10,20,30,40,50,60,70,80] = 0
+    secured_site: str = Field(default="",max_length=80)
+    lost_site: str = Field(default="",max_length=80)
     id: str = ''
     title: str = Field(default='', max_length=120)
     detail: str = Field(default='', max_length=800)
@@ -512,6 +544,8 @@ class SessionState(BaseModel):
         default_factory=list, description="唯一编号重要资产台账（含归属/位置/状态/变更历史）"
     )
     asset_seq: int = Field(default=0, ge=0, description="资产唯一编号自增序列")
+    hq_log: List[HQEntry] = Field(default_factory=list)
+    places: Dict[str, Place] = Field(default_factory=dict)
     catalog: Dict[str, Product] = Field(default_factory=dict)
     accounts: Accounts = Field(default_factory=Accounts)
     wallet_refs: Dict[str, List[str]] = Field(default_factory=dict)

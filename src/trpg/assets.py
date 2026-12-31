@@ -268,6 +268,10 @@ def apply_asset_updates(
             if field not in ("owner_ref", "holder_ref"):
                 field_changes.append(f"{field}: {old}→{value}")
 
+        if upd.equipped is False or (
+            any(k in changes for k in ('owner_ref','holder_ref','location')) and not existing.equipped
+        ):
+            existing.slot = ''
         if field_changes:
             summaries.append(
                 f"更新资产 {existing.asset_id}「{existing.name}」：{'、'.join(field_changes)}（{reason}）"
@@ -322,6 +326,10 @@ def format_assets_brief(state: Any, max_items: int = 12, query: str = "") -> str
             product = state.catalog[asset.template_id]
             if product.damage:
                 parts.append(f"{product.skill} {product.damage} ROF{product.rof}")
+            if product.capacity:
+                parts.append(f'弹量{asset.loaded}/{product.capacity}')
+            if asset.slot:
+                parts.append('槽位'+asset.slot)
             if asset.connected:
                 parts.append('智能连接')
         if asset.quantity != 1:
@@ -465,6 +473,8 @@ def compute_equipment_modifiers(
     grouped: Dict[str, List[Dict[str, Any]]] = {}
 
     for asset in assets:
+        if req.kind == 'damage' and asset.template_id and asset.category == 'weapon':
+            continue  # 型号的品质与智能连接只修正命中
         if not asset.modifiers or not asset.equipped or not actor_name:
             continue
         if key(asset.holder or asset.owner) != key(actor_name):

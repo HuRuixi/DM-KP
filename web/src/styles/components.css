@@ -1489,3 +1489,14 @@
   border-color: #f59e0b;
   color: #fffbeb;
 }
+
+.dm-split,.dm-fold-btn.btn{display:none}
+@media(min-width:961px){
+.tabletop-layout{grid-template-columns:minmax(0,1fr) clamp(320px,var(--panel-size,390px),50vw)}
+.tabletop-side{position:relative;min-width:0}
+.dm-split{display:block;position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;touch-action:none;z-index:4}
+.dm-split:hover{background:#ff704330}
+.dm-fold-btn.btn{display:block;position:absolute;top:50%;left:-12px;z-index:5;padding:10px 5px}
+.dm-fold{grid-template-columns:minmax(0,1fr) 32px}
+.dm-fold .tabletop-side>:not(.dm-fold-btn,.dm-split){display:none}
+}

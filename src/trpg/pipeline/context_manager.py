@@ -491,6 +491,9 @@ class DefaultContextManager(ContextManager):
         state_blocks: List[str] = []
         if state.characters:
             state_blocks.append("独立同伴（禁止代演）：" + "、".join(x.name for x in state.characters))
+        if state.catalog:
+            from ..hq import brief
+            state_blocks.append(brief(state))
         if state.terminal.todos:
             active = [f"{x.id} {x.title}({x.phase})" for x in state.terminal.todos
                       if not x.done and x.phase not in ("已取消", "已失效")]

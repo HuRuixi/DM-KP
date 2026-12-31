@@ -577,6 +577,23 @@ class CyberpunkRedRuleset(Ruleset):
             detail=detail,
         )
 
+    def check_parts(self, req, sheet, assets, scene_location, resolved_target):
+        """检定与装备界面共用，排除本次临时修正和骰点。"""
+        if sheet and '有效力量' in sheet.derived:
+            adj = sheet.derived
+            physical = {k:sheet.attributes[k] + adj.get(k+'修正',0) for k in ('REF','DEX')}
+            physical['MOVE'] = sheet.attributes['MOVE'] + adj['移动修正']
+            if req.kind == 'attribute' and req.target.upper() in ('BODY','体格','力量'):
+                physical['BODY'] = adj['有效力量']
+            sheet = sheet.model_copy(update={'attributes':{**sheet.attributes,**physical}})
+        bonus, bonus_desc, untrained = self._bonus_for(req, sheet)
+        wound_pen, wound_label = _wound_penalty(sheet)
+        equip_bonus, breakdown = compute_equipment_modifiers(
+            req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
+        )
+
+        return bonus, bonus_desc, wound_pen, wound_label, equip_bonus, breakdown, untrained
+
     def resolve(
         self,
         req: CheckRequest,
@@ -682,18 +699,8 @@ class CyberpunkRedRuleset(Ruleset):
             rolls = [d10]
             roll_desc = f"1d10[{d10}]"
 
-        if sheet and '有效力量' in sheet.derived:
-            adj = sheet.derived
-            physical = {k:sheet.attributes[k] + adj.get(k+'修正',0) for k in ('REF','DEX')}
-            physical['MOVE'] = sheet.attributes['MOVE'] + adj['移动修正']
-            if req.kind == 'attribute' and req.target.upper() in ('BODY','体格','力量'):
-                physical['BODY'] = adj['有效力量']
-            sheet = sheet.model_copy(update={'attributes':{**sheet.attributes,**physical}})
-        bonus, bonus_desc, _ = self._bonus_for(req, sheet)
-        wound_pen, wound_label = _wound_penalty(sheet)
-        equip_bonus, breakdown = compute_equipment_modifiers(
-            req, sheet, assets=assets, scene_location=scene_location, resolved_target=resolved_target
-        )
+        bonus, bonus_desc, wound_pen, wound_label, equip_bonus, breakdown, untrained = self.check_parts(
+            req, sheet, assets, scene_location, resolved_target)
 
         adv_mod = 0
         adv_note = ""

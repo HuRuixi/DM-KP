@@ -1,3 +1,4 @@
+import { Loadout } from '../components/Loadout'
 import {TurnComposer,TurnBody,color} from '../components/TurnComposer'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -122,7 +123,9 @@ export default function TabletopPage() {
 
 
   const [oocMode, setOocMode] = useState(false)
-  const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary' | 'terminal' | 'inspector' | 'humanizer'>('sheet')
+  const [sideWidth,resizeSide]=useState(()=>Number(localStorage.getItem('trpg-side'))||390)
+  const [fold,foldSide]=useState(false)
+  const [sideTab, setSideTab] = useState<'sheet' | 'party' | 'summary' | 'terminal' | 'inspector' | 'humanizer'>('terminal')
   const [branchingId, setBranchingId] = useState<string | null>(null)
   const [wikiOpen, setWikiOpen] = useState(false)
   const [mobileSideOpen, setMobileSideOpen] = useState(false)
@@ -359,7 +362,7 @@ export default function TabletopPage() {
   const mutedList = state.muted ?? []
 
   return (
-    <div className="tabletop-layout">
+    <div className={'tabletop-layout'+(fold?' dm-fold':'')} style={{'--panel-size':sideWidth+'px'} as React.CSSProperties}>
       {/* 左侧主叙事区 */}
       <section className="tabletop-main">
         {/* 场景顶栏 */}
@@ -367,6 +370,7 @@ export default function TabletopPage() {
           <div style={{ minWidth: 0 }}>
             <div className="row-wrap" style={{ gap: 8 }}>
               <h1 className="scene-title">{state.title}</h1>
+
               <span className="badge badge-accent">{formatRuleset(state.ruleset)}</span>
               <span className="badge">第 {state.round} 回合</span>
               {isEndedLocked ? (
@@ -869,6 +873,12 @@ export default function TabletopPage() {
 
       {/* 右侧角色 / 队伍 / 摘要侧栏 + 自由骰盘 */}
       <aside className={`tabletop-side${mobileSideOpen ? ' mobile-open' : ''}`}>
+        <div className="dm-split" title="拖动调整宽度 · 双击复位" onDoubleClick={()=>{resizeSide(390);localStorage.removeItem('trpg-side')}}
+        onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId)){
+          foldSide(false);resizeSide(Math.max(320,Math.min(window.innerWidth/2,window.innerWidth-e.clientX)))}}}
+        onPointerUp={()=>localStorage.setItem('trpg-side',String(sideWidth))}/>
+        <button className="btn btn-xs dm-fold-btn" title={fold?'展开侧栏':'收起侧栏'} onClick={()=>foldSide(!fold)}>{fold?'‹':'›'}</button>
         <div className="tabs" style={{ overflowX: 'auto' }}>
           <button
             type="button"
@@ -1099,6 +1109,7 @@ export default function TabletopPage() {
                 </div>
               )}
 
+              {!!Object.keys(state.catalog ?? {}).length && <Loadout key={state.session_id} id={state.session_id} locked={isStreaming || isLoading || isRollLocked || isEndedLocked} refresh={async()=>{await loadSession(state.session_id); await loadTerminal()}} />}
               {/* 统一游戏时钟 */}
               <div
                 style={{
@@ -1380,7 +1391,8 @@ export default function TabletopPage() {
                 )}
               </div>
 
-              {/* 重要资产台账 */}
+              <details open={!Object.keys(state.catalog ?? {}).length}>
+                <summary style={{cursor:'pointer',color:'var(--text-muted)'}}>高级 · 资产检查与纠错</summary>
               <div
                 style={{
                   padding: 10,
@@ -1477,6 +1489,7 @@ export default function TabletopPage() {
                 )}
               </div>
 
+              </details>
               {/* 智能助理问答 */}
               <div
                 style={{

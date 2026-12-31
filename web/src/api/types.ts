@@ -151,6 +151,7 @@ export interface AssetChangeRecord {
 }
 
 export interface Product {
+  ammo: string; ammo_type: string; storage: boolean; auto: number; seats: number; sdp?: number; combat_move?: number; speed_kph?: number
   name: string
   kind: string
   implant: string
@@ -916,3 +917,20 @@ export interface HumanizerPresetsResponse {
   default_regex_rules: RegexScrubRule[]
   capabilities: ModelCapabilities
 }
+
+export type KitItem = Omit<TrackedAsset, 'history'> & {
+  installed_at:string; facility:string; quantity: number; slot: string; sockets: string[]; loaded: number; usable: boolean
+  head_loss: number; body_loss: number
+}
+export interface LoadoutView {
+  revision: string
+  here: string
+  assets: KitItem[]
+  catalog: Record<string, Product>
+  actors: {ref:string; name:string; stats:Record<string,number>; skills:Record<string,{value:number;detail:string}>}[]
+  boxes: Record<string,{vehicle?:boolean;site?:string;name:string;location:string;here:boolean}>
+  facilities:Record<string,{name:string;en:string;role:string;subtitle:string;tools:string[];cost:number;effects:string[]}>
+  hq_ip:number;hq_log:{source:string;title:string;delta:number}[]
+  places: Record<string,{name:string;location:string;controlled:boolean;levels:Record<string,number>;decor:Record<string,string>}>
+}
+export type KitOp = 'transfer'|'equip'|'remove'|'hold'|'stow'|'reload'|'power'|'connect'|'build'|'decorate'|'install'|'uninstall'|'consume'
